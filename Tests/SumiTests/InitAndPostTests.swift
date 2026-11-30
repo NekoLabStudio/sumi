@@ -112,8 +112,13 @@ final class InitAndPostTests: XCTestCase {
             site: SiteConfig(title: "My Website", url: "https://example.com", author: "Your Name"),
             ci: CiConfig(provider: .forgejoActions)
         )))
-        for workflow in [github.content, gitlab.content, forgejo.content] {
+        for workflow in [github.content, forgejo.content] {
             XCTAssertTrue(workflow.contains("./sumi publish"))
+        }
+        XCTAssertTrue(gitlab.content.contains("./sumi build"))
+        XCTAssertTrue(gitlab.content.contains("./sumi deploy"))
+        XCTAssertTrue(gitlab.content.contains("./sumi syndicate --commit"))
+        for workflow in [github.content, gitlab.content, forgejo.content] {
             XCTAssertTrue(workflow.contains(".cache/sumi"))
             XCTAssertFalse(workflow.contains("releases/download"))
             XCTAssertFalse(workflow.contains("npm"))

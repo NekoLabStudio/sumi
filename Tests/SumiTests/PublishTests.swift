@@ -209,6 +209,54 @@ final class PublishTests: XCTestCase {
         }
     }
 
+    func testSyndicateAfterDeployCommitsAndWritesGitHubOutputWhenChanged() async throws {
+        let root = try TemporaryDirectory()
+        let githubOutput = root.url.appendingPathComponent("github-output.txt")
+        var events: [String] = []
+
+        let result = try await Publish.syndicateAfterDeploy(
+            root: root.url,
+            config: config,
+            env: ["GITHUB_OUTPUT": githubOutput.path],
+            syndicate: { _, _ in
+                events.append("syndicate")
+                return SyndicationSummary(changed: true, published: 1, failed: 0)
+            },
+            commit: { _, _ in
+                events.append("commit")
+            },
+            log: { _ in }
+        )
+
+        XCTAssertEqual(result, SyndicationSummary(changed: true, published: 1, failed: 0))
+        XCTAssertEqual(events, ["syndicate", "commit"])
+        XCTAssertEqual(try String(contentsOf: githubOutput, encoding: .utf8), "changed=true\n")
+    }
+
+    func testSyndicateAfterDeploySkipsCommitAndWritesFalseOutputWhenUnchanged() async throws {
+        let root = try TemporaryDirectory()
+        let githubOutput = root.url.appendingPathComponent("github-output.txt")
+        var events: [String] = []
+
+        let result = try await Publish.syndicateAfterDeploy(
+            root: root.url,
+            config: config,
+            env: ["GITHUB_OUTPUT": githubOutput.path],
+            syndicate: { _, _ in
+                events.append("syndicate")
+                return SyndicationSummary(changed: false, published: 0, failed: 0)
+            },
+            commit: { _, _ in
+                XCTFail("Should not commit when syndication made no changes.")
+            },
+            log: { _ in }
+        )
+
+        XCTAssertEqual(result, SyndicationSummary(changed: false, published: 0, failed: 0))
+        XCTAssertEqual(events, ["syndicate"])
+        XCTAssertEqual(try String(contentsOf: githubOutput, encoding: .utf8), "changed=false\n")
+    }
+
     private func commandLine(_ command: DeployCommand) -> String {
         ([command.executable] + command.arguments).joined(separator: " ")
     }
