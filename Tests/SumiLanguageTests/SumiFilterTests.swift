@@ -212,4 +212,72 @@ final class SumiFilterTests: XCTestCase {
             XCTAssertTrue(message.contains("Did you mean upcase?"))
         }
     }
+
+    func testFiltersWorkInLoopsConditionalsTernariesAndComponents() {
+        let posts: [[String: Any]] = [
+            ["title": "C", "published": true],
+            ["title": "A", "published": true],
+            ["title": "B", "published": false],
+        ]
+        assertRenders([
+            // Filtered @for loop expressions.
+            ("@for item in items | slice(0, 2) {{item}}", ["items": ["a", "b", "c"]], "ab"),
+            (
+                "@for p in posts | where(\"published\") | sort(\"title\") {{p.title}}",
+                ["posts": posts], "AC"
+            ),
+            // Filtered @if comparisons and @if let bindings.
+            (
+                "@if posts | where(\"published\") | size > 1 {yes} else {no}",
+                ["posts": posts], "yes"
+            ),
+            (
+                "@if posts | where(\"published\", false) | size == 1 {one} else {other}",
+                ["posts": posts], "one"
+            ),
+            (
+                "@if let first = items | first {First: {first}} else {Empty}",
+                ["items": ["x", "y"]], "First: x"
+            ),
+            (
+                "@if let first = items | first {First: {first}} else {Empty}",
+                ["items": [Any]()], "Empty"
+            ),
+            // Filters inside ternary branches vs applied to a parenthesised ternary.
+            (
+                "{same ? title : title | append(\" · Site\")}",
+                ["same": true, "title": "Home"], "Home"
+            ),
+            (
+                "{same ? title : title | append(\" · Site\")}",
+                ["same": false, "title": "News"], "News · Site"
+            ),
+            (
+                "{(flag ? \"yes\" : \"no\") | upcase}",
+                ["flag": true], "YES"
+            ),
+            // raw inside a ternary branch and through @let preserves safe HTML.
+            (
+                "{trusted ? html | raw : html}",
+                ["trusted": true, "html": "<em>ok</em>"], "<em>ok</em>"
+            ),
+            (
+                "{trusted ? html | raw : html}",
+                ["trusted": false, "html": "<em>ok</em>"], "&lt;em&gt;ok&lt;/em&gt;"
+            ),
+            (
+                "@let safe = html | raw\n{safe}",
+                ["html": "<b>hi</b>"], "<b>hi</b>"
+            ),
+            // Filtered expressions inside component arguments and parenthesised method chains.
+            (
+                "@component Badge(label) {<span>{label}</span>}@Badge(label: name | upcase)",
+                ["name": "sumi"], "<span>SUMI</span>"
+            ),
+            (
+                "@if (name | downcase).hasPrefix(\"su\") {yes} else {no}",
+                ["name": "SUMI"], "yes"
+            ),
+        ])
+    }
 }
