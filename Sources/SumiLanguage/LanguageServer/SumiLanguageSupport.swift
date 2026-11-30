@@ -65,7 +65,40 @@ public struct SumiDocumentSymbol: Equatable, Sendable {
 }
 
 public enum SumiLanguageSupport {
-    private static let componentCache = SumiMemoCache<[String: SumiComponent]?>(limit: 256)
+    private final class ParsedComponentCache: @unchecked Sendable {
+        private struct Entry {
+            var source: String
+            var components: [String: SumiComponent]?
+        }
+        private let lock = NSLock()
+        private var entries: [String: Entry] = [:]
+
+        func components(name: String, source: String) -> [String: SumiComponent]? {
+            lock.lock()
+            if let cached = entries[name], cached.source == source {
+                lock.unlock()
+                return cached.components
+            }
+            lock.unlock()
+
+            var parser = SumiParser(source, sourceName: name)
+            let parsed = (try? parser.parseTemplate()).map { SumiTemplate.collectComponents(from: $0) }
+
+            lock.lock()
+            entries[name] = Entry(source: source, components: parsed)
+            lock.unlock()
+            return parsed
+        }
+    }
+
+    private static let componentCache = ParsedComponentCache()
+
+    private static let componentSymbolRegex = try! NSRegularExpression(pattern: #"@component\s+([A-Z][A-Za-z0-9_]*)"#)
+    private static let stateSymbolRegex = try! NSRegularExpression(pattern: #"@state\s+([A-Za-z_][A-Za-z0-9_]*)"#)
+    private static let letSymbolRegex = try! NSRegularExpression(pattern: #"@let\s+([A-Za-z_][A-Za-z0-9_]*)"#)
+    private static let navigationSymbolRegex = try! NSRegularExpression(pattern: #"@navigation\b"#)
+    private static let styleSymbolRegex = try! NSRegularExpression(pattern: #"@style\b"#)
+    private static let scriptSymbolRegex = try! NSRegularExpression(pattern: #"@script\b"#)
 
     public static func diagnostics(
         for source: String,
@@ -106,11 +139,7 @@ public enum SumiLanguageSupport {
     }
 
     private static func parsedComponents(name: String, source: String) -> [String: SumiComponent]? {
-        componentCache.value(for: name + "\u{1F}" + source) {
-            var parser = SumiParser(source, sourceName: name)
-            guard let nodes = try? parser.parseTemplate() else { return nil }
-            return SumiTemplate.collectComponents(from: nodes)
-        }
+        componentCache.components(name: name, source: source)
     }
 
     public static func format(_ source: String) -> String {
@@ -124,14 +153,15 @@ public enum SumiLanguageSupport {
     public static func symbols(in source: String) -> [SumiDocumentSymbol] {
         let lines = source.components(separatedBy: .newlines)
         return lines.enumerated().flatMap { index, line -> [SumiDocumentSymbol] in
+            guard line.contains("@") else { return [] }
             let lineNumber = index + 1
             return [
-                symbol(in: line, lineNumber: lineNumber, pattern: #"@component\s+([A-Z][A-Za-z0-9_]*)"#, detail: "component", kind: 5),
-                symbol(in: line, lineNumber: lineNumber, pattern: #"@state\s+([A-Za-z_][A-Za-z0-9_]*)"#, detail: "state", kind: 13),
-                symbol(in: line, lineNumber: lineNumber, pattern: #"@let\s+([A-Za-z_][A-Za-z0-9_]*)"#, detail: "local", kind: 13),
-                symbol(in: line, lineNumber: lineNumber, pattern: #"@navigation\b"#, name: "navigation", detail: "navigation", kind: 12),
-                symbol(in: line, lineNumber: lineNumber, pattern: #"@style\b"#, name: "style", detail: "style", kind: 12),
-                symbol(in: line, lineNumber: lineNumber, pattern: #"@script\b"#, name: "script", detail: "script", kind: 12)
+                symbol(in: line, lineNumber: lineNumber, regex: componentSymbolRegex, detail: "component", kind: 5),
+                symbol(in: line, lineNumber: lineNumber, regex: stateSymbolRegex, detail: "state", kind: 13),
+                symbol(in: line, lineNumber: lineNumber, regex: letSymbolRegex, detail: "local", kind: 13),
+                symbol(in: line, lineNumber: lineNumber, regex: navigationSymbolRegex, name: "navigation", detail: "navigation", kind: 12),
+                symbol(in: line, lineNumber: lineNumber, regex: styleSymbolRegex, name: "style", detail: "style", kind: 12),
+                symbol(in: line, lineNumber: lineNumber, regex: scriptSymbolRegex, name: "script", detail: "script", kind: 12)
             ].compactMap { $0 }
         }
     }
@@ -166,13 +196,12 @@ public enum SumiLanguageSupport {
     private static func symbol(
         in line: String,
         lineNumber: Int,
-        pattern: String,
+        regex: NSRegularExpression,
         name explicitName: String? = nil,
         detail: String,
         kind: Int
     ) -> SumiDocumentSymbol? {
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else {
+        guard let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else {
             return nil
         }
         let name: String

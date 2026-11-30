@@ -6,6 +6,8 @@ public final class SumiLanguageServer {
     private let fileManager: FileManager
     private var documents: [String: String] = [:]
     private var diskCache: [String: (modified: Date, contents: String)] = [:]
+    private var readBuffer = Data()
+    private static let headerTerminator = Data([13, 10, 13, 10])
     private var rootURL: URL?
     private var shouldExit = false
 
@@ -92,9 +94,10 @@ public final class SumiLanguageServer {
             ]
             respond(id: id, result: edits)
         case "textDocument/completion":
+            let directiveRange = directiveCompletionReplacementRange(params: params)
             respond(id: id, result: [
                 "isIncomplete": false,
-                "items": SumiLanguageSupport.completions().map { completionItem($0, params: params) }
+                "items": SumiLanguageSupport.completions().map { completionItem($0, directiveRange: directiveRange) }
             ])
         case "textDocument/documentSymbol":
             guard let uri = textDocumentURI(from: params), let source = source(for: uri) else {
@@ -147,6 +150,7 @@ public final class SumiLanguageServer {
         }
 
         guard let rootURL else { return sources }
+        let rootPath = rootURL.standardizedFileURL.path
         let currentPath = fileURL(from: currentURI)?.standardizedFileURL.path
         guard let enumerator = fileManager.enumerator(
             at: rootURL,
@@ -167,7 +171,7 @@ public final class SumiLanguageServer {
                   values.isRegularFile == true else {
                 continue
             }
-            let name = relativePath(file, root: rootURL)
+            let name = relativePath(file, rootPath: rootPath)
             guard sources[name] == nil,
                   let source = cachedContents(of: file, modified: values.contentModificationDate) else {
                 continue
@@ -197,7 +201,7 @@ public final class SumiLanguageServer {
         return [".build", ".cache", ".git", "dist", "node_modules"].contains(url.lastPathComponent)
     }
 
-    private func completionItem(_ completion: SumiCompletion, params: [String: Any]) -> [String: Any] {
+    private func completionItem(_ completion: SumiCompletion, directiveRange: [String: Any]?) -> [String: Any] {
         var item: [String: Any] = [
             "label": completion.label,
             "detail": completion.detail,
@@ -207,7 +211,7 @@ public final class SumiLanguageServer {
         if completion.isSnippet {
             item["insertTextFormat"] = 2
         }
-        if let range = completionReplacementRange(for: completion, params: params) {
+        if completion.label.hasPrefix("@"), let range = directiveRange {
             item.removeValue(forKey: "insertText")
             item["textEdit"] = [
                 "range": range,
@@ -217,9 +221,8 @@ public final class SumiLanguageServer {
         return item
     }
 
-    private func completionReplacementRange(for completion: SumiCompletion, params: [String: Any]) -> [String: Any]? {
-        guard completion.label.hasPrefix("@"),
-              let uri = textDocumentURI(from: params),
+    private func directiveCompletionReplacementRange(params: [String: Any]) -> [String: Any]? {
+        guard let uri = textDocumentURI(from: params),
               let source = source(for: uri),
               let position = params["position"] as? [String: Any],
               let lineIndex = position["line"] as? Int,
@@ -349,7 +352,10 @@ public final class SumiLanguageServer {
     }
 
     private func relativePath(_ url: URL, root: URL) -> String {
-        let rootPath = root.standardizedFileURL.path
+        relativePath(url, rootPath: root.standardizedFileURL.path)
+    }
+
+    private func relativePath(_ url: URL, rootPath: String) -> String {
         let path = url.standardizedFileURL.path
         guard path.hasPrefix(rootPath) else { return url.lastPathComponent }
         return path
@@ -393,11 +399,10 @@ public final class SumiLanguageServer {
         guard let header = readHeader() else {
             return .endOfStream
         }
-        guard let length = contentLength(in: header) else {
+        guard let length = contentLength(in: header), length >= 0 else {
             return .malformed
         }
-        let body = input.readData(ofLength: length)
-        guard body.count == length else {
+        guard let body = readExactBytes(length) else {
             return .endOfStream
         }
         guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
@@ -406,17 +411,31 @@ public final class SumiLanguageServer {
         return .message(object)
     }
 
+    private func fillReadBuffer() -> Bool {
+        let chunk = input.availableData
+        guard !chunk.isEmpty else { return false }
+        readBuffer.append(chunk)
+        return true
+    }
+
     private func readHeader() -> String? {
-        var data = Data()
-        let terminator = Data([13, 10, 13, 10])
         while true {
-            let byte = input.readData(ofLength: 1)
-            if byte.isEmpty { return nil }
-            data.append(byte)
-            if data.count >= terminator.count, data.suffix(terminator.count) == terminator {
-                return String(data: data, encoding: .utf8)
+            if let range = readBuffer.range(of: Self.headerTerminator) {
+                let headerData = readBuffer[..<range.upperBound]
+                readBuffer.removeSubrange(..<range.upperBound)
+                return String(data: headerData, encoding: .utf8)
             }
+            if !fillReadBuffer() { return nil }
         }
+    }
+
+    private func readExactBytes(_ length: Int) -> Data? {
+        while readBuffer.count < length {
+            if !fillReadBuffer() { return nil }
+        }
+        let body = Data(readBuffer.prefix(length))
+        readBuffer.removeSubrange(..<length)
+        return body
     }
 
     private func contentLength(in header: String) -> Int? {

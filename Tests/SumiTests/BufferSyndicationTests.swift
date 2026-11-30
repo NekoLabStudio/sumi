@@ -45,12 +45,13 @@ final class BufferSyndicationTests: XCTestCase {
         XCTAssertTrue(BufferChannels.isOffered(service: "twitter"))
         XCTAssertTrue(BufferChannels.isOffered(service: "linkedin"))
         XCTAssertTrue(BufferChannels.isOffered(service: "instagram"))
+        XCTAssertTrue(BufferChannels.isOffered(service: "tiktok"))
+        XCTAssertTrue(BufferChannels.isOffered(service: "youtube"))
         // Connected directly, so offering them here would post twice.
         XCTAssertFalse(BufferChannels.isOffered(service: "mastodon"))
         XCTAssertFalse(BufferChannels.isOffered(service: "bluesky"))
-        // Video, or publishes by pushing a reminder to a phone.
-        XCTAssertFalse(BufferChannels.isOffered(service: "tiktok"))
-        XCTAssertFalse(BufferChannels.isOffered(service: "youtube"))
+        // Local business listings are not personal posts.
+        XCTAssertFalse(BufferChannels.isOffered(service: "googlebusiness"))
     }
 
     // MARK: - What each channel accepts

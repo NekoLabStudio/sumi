@@ -225,6 +225,9 @@ public enum ThemeChecker {
             "canonicalUrl": "\(config.site.url)/sample-post/",
             "photos": ["https://example.com/photo.jpg"],
             "firstImage": "https://example.com/photo.jpg",
+            "videos": ["https://example.com/clip.mp4"],
+            "firstVideo": "https://example.com/clip.mp4",
+            "poster": "https://example.com/poster.jpg",
             "alt": "Sample image",
             "categories": ["Sample"],
             "categoryLinks": [["name": "Sample", "slug": "sample", "url": "/categories/sample/"]],
@@ -257,7 +260,9 @@ public enum ThemeChecker {
             "contentHTML": SumiSafeHTML("<p>Sample post</p>"),
             "contentText": "Sample post",
             "datePublished": "2026-05-25T00:00:00Z",
-            "dateModified": "2026-05-25T00:00:00Z"
+            "dateModified": "2026-05-25T00:00:00Z",
+            "enclosure": ["url": "https://example.com/clip.mp4", "type": "video/mp4", "length": 1024],
+            "attachments": [["url": "https://example.com/clip.mp4", "mime_type": "video/mp4", "size_in_bytes": 1024]]
         ]
         let sampleFeed: [String: Any] = [
             "format": "xml",
@@ -310,13 +315,15 @@ public enum ThemeChecker {
                 "posts": [samplePost],
                 "pages": [samplePage],
                 "categories": [sampleCategory],
-                "photoPosts": [samplePost]
+                "photoPosts": [samplePost],
+                "videoPosts": [samplePost]
             ],
             "data": [:],
             "posts": [samplePost],
             "pages": [samplePage],
             "categories": [sampleCategory],
             "photoPosts": [samplePost],
+            "videoPosts": [samplePost],
             "post": samplePost,
             "page": samplePage,
             "category": sampleCategory,

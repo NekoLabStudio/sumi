@@ -49,34 +49,51 @@ public enum MarkdownRenderer {
         return String(cString: rendered)
     }
 
+    private static let voidElementRegex = try! NSRegularExpression(pattern: #"<(br|hr|img|input)(\b[^>]*?)\s*/>"#)
+    private static let markdownImageRegex = try! NSRegularExpression(pattern: #"!\[[^\]]*\]\([^)]*\)"#)
+    private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)]+)\)"#)
+    private static let inlineCodeRegex = try! NSRegularExpression(pattern: #"`([^`]+)`"#)
+    private static let boldRegex = try! NSRegularExpression(pattern: #"\*\*([^*]+)\*\*"#)
+    private static let italicUnderscoreRegex = try! NSRegularExpression(pattern: #"_([^_]+)_"#)
+    private static let htmlTagRegex = try! NSRegularExpression(pattern: #"<[^>]+>"#)
+    private static let multiNewlineRegex = try! NSRegularExpression(pattern: #"\n{3,}"#)
+
     private static func normalizeVoidElements(_ html: String) -> String {
-        html.replacingOccurrences(of: #"<(br|hr|img|input)(\b[^>]*?)\s*/>"#, with: "<$1$2>", options: .regularExpression)
+        guard html.contains("/>") else { return html }
+        return voidElementRegex.stringByReplacingMatches(
+            in: html,
+            range: NSRange(html.startIndex..., in: html),
+            withTemplate: "<$1$2>"
+        )
     }
 
     public static func plainTextForSyndication(_ markdown: String) -> String {
         let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
-        let withoutImages = replace(pattern: #"!\[[^\]]*\]\([^)]*\)"#, in: normalized) { _ in "" }
-        var text = replace(pattern: #"\[([^\]]+)\]\(([^)]+)\)"#, in: withoutImages) { match in
+        let withoutImages = replace(regex: markdownImageRegex, in: normalized) { _ in "" }
+        var text = replace(regex: markdownLinkRegex, in: withoutImages) { match in
             "\(match[1]) (\(match[2]))"
         }
-        text = replace(pattern: #"`([^`]+)`"#, in: text) { $0[1] }
-        text = replace(pattern: #"\*\*([^*]+)\*\*"#, in: text) { $0[1] }
-        text = replace(pattern: #"_([^_]+)_"#, in: text) { $0[1] }
-        text = replace(pattern: #"<[^>]+>"#, in: text) { _ in "" }
-        return text
+        text = replace(regex: inlineCodeRegex, in: text) { $0[1] }
+        text = replace(regex: boldRegex, in: text) { $0[1] }
+        text = replace(regex: italicUnderscoreRegex, in: text) { $0[1] }
+        text = replace(regex: htmlTagRegex, in: text) { _ in "" }
+        let joined = text
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .joined(separator: "\n")
-            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return multiNewlineRegex.stringByReplacingMatches(
+            in: joined,
+            range: NSRange(joined.startIndex..., in: joined),
+            withTemplate: "\n\n"
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func replace(pattern: String, in value: String, transform: ([String]) -> String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return value }
+    private static func replace(regex: NSRegularExpression, in value: String, transform: ([String]) -> String) -> String {
         let ns = value as NSString
-        let matches = regex.matches(in: value, range: NSRange(location: 0, length: ns.length)).reversed()
+        let matches = regex.matches(in: value, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return value }
         var output = value
-        for match in matches {
+        for match in matches.reversed() {
             let groups = (0..<match.numberOfRanges).map { index -> String in
                 let range = match.range(at: index)
                 if range.location == NSNotFound { return "" }

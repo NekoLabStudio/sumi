@@ -1,5 +1,4 @@
 import Foundation
-import WebP
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -54,7 +53,15 @@ public enum Mime {
         if lower.hasSuffix(".png") { return "image/png" }
         if lower.hasSuffix(".gif") { return "image/gif" }
         if lower.hasSuffix(".webp") { return "image/webp" }
+        if lower.hasSuffix(".mp4") || lower.hasSuffix(".m4v") { return "video/mp4" }
+        if lower.hasSuffix(".webm") { return "video/webm" }
+        if lower.hasSuffix(".mov") { return "video/quicktime" }
+        if lower.hasSuffix(".ogv") { return "video/ogg" }
         return "application/octet-stream"
+    }
+
+    public static func isVideo(_ path: String) -> Bool {
+        fromPath(path).hasPrefix("video/")
     }
 }
 
@@ -248,36 +255,40 @@ public enum SyndicationMedia {
     }
 
     private static func jpegDimensions(_ data: Data) -> (width: Int, height: Int)? {
-        let bytes = [UInt8](data)
-        guard bytes.count > 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else { return nil }
-        var index = 2
-        while index + 8 < bytes.count {
-            guard bytes[index] == 0xFF else { return nil }
-            let marker = bytes[index + 1]
-            index += 2
-            while index < bytes.count, bytes[index] == 0xFF { index += 1 }
-            if marker == 0xD9 || marker == 0xDA { return nil }
-            guard index + 2 <= bytes.count else { return nil }
-            let length = Int(bytes[index]) << 8 | Int(bytes[index + 1])
-            guard length >= 2, index + length <= bytes.count else { return nil }
-            if [0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF].contains(marker), index + 7 < bytes.count {
-                let height = Int(bytes[index + 3]) << 8 | Int(bytes[index + 4])
-                let width = Int(bytes[index + 5]) << 8 | Int(bytes[index + 6])
-                return (width, height)
+        data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            guard bytes.count > 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else { return nil }
+            var index = 2
+            while index + 8 < bytes.count {
+                guard bytes[index] == 0xFF else { return nil }
+                let marker = bytes[index + 1]
+                index += 2
+                while index < bytes.count, bytes[index] == 0xFF { index += 1 }
+                if marker == 0xD9 || marker == 0xDA { return nil }
+                guard index + 2 <= bytes.count else { return nil }
+                let length = Int(bytes[index]) << 8 | Int(bytes[index + 1])
+                guard length >= 2, index + length <= bytes.count else { return nil }
+                if [0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF].contains(marker), index + 7 < bytes.count {
+                    let height = Int(bytes[index + 3]) << 8 | Int(bytes[index + 4])
+                    let width = Int(bytes[index + 5]) << 8 | Int(bytes[index + 6])
+                    return (width, height)
+                }
+                index += length
             }
-            index += length
+            return nil
         }
-        return nil
     }
 
     private static func webpDimensions(_ data: Data) -> (width: Int, height: Int)? {
-        guard let image = try? WebP.decode([UInt8](data)) else { return nil }
-        return (image.width, image.height)
+        guard let dimensions = ImageEncoder.webpDimensions(in: data) else { return nil }
+        return (dimensions.width, dimensions.height)
     }
 
     private static func bigEndianUInt32(_ data: Data, _ offset: Int) -> UInt32 {
-        let bytes = [UInt8](data)
-        return UInt32(bytes[offset]) << 24 | UInt32(bytes[offset + 1]) << 16 | UInt32(bytes[offset + 2]) << 8 | UInt32(bytes[offset + 3])
+        data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            return UInt32(bytes[offset]) << 24 | UInt32(bytes[offset + 1]) << 16 | UInt32(bytes[offset + 2]) << 8 | UInt32(bytes[offset + 3])
+        }
     }
 }
 

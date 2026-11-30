@@ -40,14 +40,15 @@ extension SumiRenderer {
         case "sort", "sortNatural":
             guard let values = value as? [Any] else { return value }
             let key = argument(evaluated).map(stringify)
-            return values.sorted { left, right in
-                let leftValue = stringify(key.flatMap { propertyPath($0, of: left) } ?? left)
-                let rightValue = stringify(key.flatMap { propertyPath($0, of: right) } ?? right)
-                if name == "sortNatural" {
-                    return leftValue.localizedStandardCompare(rightValue) == .orderedAscending
-                }
-                return leftValue < rightValue
+            let keyed = values.map { item in
+                (item: item, sortKey: stringify(key.flatMap { propertyPath($0, of: item) } ?? item))
             }
+            if name == "sortNatural" {
+                return keyed.sorted {
+                    $0.sortKey.localizedStandardCompare($1.sortKey) == .orderedAscending
+                }.map(\.item)
+            }
+            return keyed.sorted { $0.sortKey < $1.sortKey }.map(\.item)
         case "reverse":
             if let values = value as? [Any] { return Array(values.reversed()) }
             return String(stringify(value).reversed())
@@ -91,11 +92,13 @@ extension SumiRenderer {
         case "strip":
             return stringify(value).trimmingCharacters(in: .whitespacesAndNewlines)
         case "lstrip":
-            return stringify(value).replacingOccurrences(
-                of: #"^\s+"#, with: "", options: .regularExpression)
+            let text = stringify(value)
+            guard let start = text.firstIndex(where: { !$0.isWhitespace }) else { return "" }
+            return String(text[start...])
         case "rstrip":
-            return stringify(value).replacingOccurrences(
-                of: #"\s+$"#, with: "", options: .regularExpression)
+            let text = stringify(value)
+            guard let end = text.lastIndex(where: { !$0.isWhitespace }) else { return "" }
+            return String(text[...end])
         case "stripNewlines":
             return stringify(value).replacingOccurrences(of: "\n", with: "").replacingOccurrences(
                 of: "\r", with: "")
@@ -103,8 +106,10 @@ extension SumiRenderer {
             return SumiSafeHTML(
                 escapeHTML(stringify(value)).replacingOccurrences(of: "\n", with: "<br>\n"))
         case "stripHTML":
-            return stringify(value).replacingOccurrences(
-                of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            let text = stringify(value)
+            guard text.contains("<") else { return text }
+            return Self.stripHTMLRegex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
         case "urlEncode":
             return urlEncode(stringify(value))
         case "urlDecode":
@@ -158,35 +163,36 @@ extension SumiRenderer {
             return numeric(min(number(value), number(argument(evaluated))))
         default:
             throw SumiTemplateError.template(
-                "Unsupported Sumi filter: \(name).\(suggestion(for: name, in: knownFilters))")
+                "Unsupported Sumi filter: \(name).\(suggestion(for: name, in: Self.knownFilters))")
         }
     }
 
-    var knownMethods: [String] {
-        [
-            "contains", "startsWith", "hasPrefix", "endsWith", "hasSuffix", "replace", "replacing",
-            "replaceFirst", "split", "lowercased", "downcase", "uppercased", "upcase", "slugify",
-            "slug",
-        ]
-    }
+    private static let stripHTMLRegex = try! NSRegularExpression(pattern: #"<[^>]+>"#)
 
-    var knownFilters: [String] {
-        [
-            "default", "date", "dateToXMLSchema", "dateToRFC822", "dateToString",
-            "dateToLongString",
-            "split", "last", "first", "map", "where", "sort", "sortNatural", "reverse", "unique",
-            "compact",
-            "concat", "join", "replace", "replaceFirst", "remove", "removeFirst", "append",
-            "prepend",
-            "upcase", "downcase", "capitalize", "strip", "lstrip", "rstrip", "stripNewlines",
-            "newlineToBR",
-            "stripHTML", "urlEncode", "urlDecode", "json", "slice", "truncate", "truncateWords",
-            "slugify", "slug",
-            "size", "abs", "ceil", "floor", "round", "plus", "minus", "times", "dividedBy",
-            "modulo",
-            "atLeast", "atMost", "raw", "escape", "escape_once",
-        ]
-    }
+    static let knownMethods: [String] = [
+        "contains", "startsWith", "hasPrefix", "endsWith", "hasSuffix", "replace", "replacing",
+        "replaceFirst", "split", "lowercased", "downcase", "uppercased", "upcase", "slugify",
+        "slug",
+    ]
+
+    static let knownFilters: [String] = [
+        "default", "date", "dateToXMLSchema", "dateToRFC822", "dateToString",
+        "dateToLongString",
+        "split", "last", "first", "map", "where", "sort", "sortNatural", "reverse", "unique",
+        "compact",
+        "concat", "join", "replace", "replaceFirst", "remove", "removeFirst", "append",
+        "prepend",
+        "upcase", "downcase", "capitalize", "strip", "lstrip", "rstrip", "stripNewlines",
+        "newlineToBR",
+        "stripHTML", "urlEncode", "urlDecode", "json", "slice", "truncate", "truncateWords",
+        "slugify", "slug",
+        "size", "abs", "ceil", "floor", "round", "plus", "minus", "times", "dividedBy",
+        "modulo",
+        "atLeast", "atMost", "raw", "escape", "escape_once",
+    ]
+
+    var knownMethods: [String] { Self.knownMethods }
+    var knownFilters: [String] { Self.knownFilters }
 
     func jsonString(_ value: Any?) -> String {
         let ready = jsonReady(value)

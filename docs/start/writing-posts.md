@@ -4,7 +4,7 @@ Every post on your site is a Markdown file in `content/posts`. This page covers 
 
 In this guide you will learn:
 
-- how articles, notes and photo notes differ
+- how articles, notes, photo notes and video notes differ
 - how permalinks, categories and pagination work
 - how excerpts are chosen for index pages and feeds
 - which frontmatter fields posts understand
@@ -30,19 +30,20 @@ To create a post locally with the right filename and frontmatter:
 
 Sumi asks whether the post is a long article or a note. Articles get a `title` field and an empty body; notes use the text you enter as the body and omit `title`.
 
-If [syndication](../syndication/index.md) is enabled for the site, new articles and notes include the enabled text-capable providers in `syndicate` by default. Photo-only providers are skipped for text posts.
+If [syndication](../syndication/index.md) is enabled for the site, new articles and notes include the enabled text-capable providers in `syndicate` by default. Media-only providers are skipped for text posts.
 
 The paths on this page use the default site structure. You can change the content folders in [Site Configuration](site-configuration.md).
 
-## Articles, notes and photo notes
+## Articles, notes, photo notes and video notes
 
 You never declare a kind of post. Sumi infers it from the content:
 
 - Posts with a `title` are articles.
 - Posts without a `title` are notes.
 - Untitled posts with images are photo notes.
+- Untitled posts with videos are video notes.
 
-Sumi infers photo notes from Markdown or HTML images in the body.
+Sumi infers photo notes from `photos` frontmatter or Markdown/HTML images in the body, and video notes from `videos` (or `video`) frontmatter or `<video>` elements in the body.
 
 Pages live in `content/pages` and never syndicate.
 
@@ -112,6 +113,26 @@ You can tune or disable this in `sumi.json`:
   }
 }
 ```
+
+## Videos
+
+To attach one or more videos to a post, place the video files (such as `.mp4`, `.mov` or `.webm`) in `content/media` and reference them in `videos` frontmatter:
+
+```md
+---
+date: 2026-05-10T18:30:00+01:00
+videos:
+  - /media/walk.mp4
+poster: /media/walk-poster.jpg
+alt: Walking along the coast at dusk.
+---
+
+Evening walk by the sea.
+```
+
+The default theme renders each video with native playback controls (`<video controls playsinline>`), and RSS and JSON feeds include video enclosures and attachments automatically. Sumi copies video files to `/media/` untouched and serves them with byte-range support in `./sumi dev`.
+
+> **Note:** Git repositories and some static hosts enforce file-size limits (for example, 25 MiB per file on Cloudflare Workers Static Assets and 100 MiB on GitHub), so keep self-hosted clips short and compressed.
 
 ## Categories
 
@@ -184,7 +205,9 @@ Posts understand these frontmatter fields. Everything except `date` is optional.
 | `status` | Set to `draft` to keep the post out of builds. |
 | `url` | A custom permalink that replaces the default dated URL. |
 | `photos` | Image paths to treat as the post's photos, in addition to images in the body. |
-| `alt` | Alt text for the post's primary image, available to themes as `post.alt`. |
+| `videos` | Video paths to attach to the post (a single `video` string is also accepted). |
+| `poster` | Optional poster image path shown before a video plays, and sent as a thumbnail on supported syndication providers. |
+| `alt` | Alt text for the post's primary image or video, available to themes as `post.alt`. |
 | `syndicate` | The providers this post should syndicate to. See [Syndication](../syndication/index.md). |
 | `syndication` | Written by Sumi after [syndication](../syndication/index.md), recording each provider's status and link. You normally never edit this. |
 

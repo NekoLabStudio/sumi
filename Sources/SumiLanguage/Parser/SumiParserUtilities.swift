@@ -1,30 +1,49 @@
 import Foundation
 
-extension SumiParser {
+struct HTMLTagTextState {
+    private var inOpenTag = false
+    private var quote: UInt8 = 0
+    private var lastSignificant: UInt8 = 0
+
+    /// True when the literal so far sits inside an open quoted attribute value
+    /// of an open tag (`<a class="…` with the quote still open).
+    var insideQuotedAttribute: Bool {
+        inOpenTag && quote != 0
+    }
+
     /// True when the literal so far ends inside an open tag with an unquoted attribute
     /// value about to be interpolated (`<a href=` → the next `{...}` is unquoted). Used
     /// to reject that form, since escaping can't make an unquoted value safe.
-    func endsInUnquotedAttribute(_ text: String) -> Bool {
-        let bytes = Array(text.utf8)
-        var lastLt = -1, lastGt = -1
-        for i in bytes.indices {
-            if bytes[i] == 0x3C { lastLt = i } else if bytes[i] == 0x3E { lastGt = i }
-        }
-        guard lastLt > lastGt else { return false }   // not inside an open tag
-        var quote: UInt8 = 0
-        var lastSignificant: UInt8 = 0
-        var i = lastLt + 1
-        while i < bytes.count {
-            let b = bytes[i]
-            if quote != 0 { if b == quote { quote = 0 } }
-            else if b == 0x22 || b == 0x27 { quote = b }
-            if b != 0x20 && b != 0x09 && b != 0x0A && b != 0x0D { lastSignificant = b }
-            i += 1
-        }
-        return quote == 0 && lastSignificant == 0x3D   // ends with `=` outside a quote
+    var endsInUnquotedAttribute: Bool {
+        inOpenTag && quote == 0 && lastSignificant == 0x3D
     }
 
-    func shouldParseOutputExpression(_ text: String) -> Bool {
+    mutating func consume(_ character: Character) {
+        for b in character.utf8 {
+            if b == 0x3C {
+                inOpenTag = true
+                quote = 0
+                lastSignificant = 0
+            } else if b == 0x3E {
+                inOpenTag = false
+                quote = 0
+                lastSignificant = 0
+            } else if inOpenTag {
+                if quote != 0 {
+                    if b == quote { quote = 0 }
+                } else if b == 0x22 || b == 0x27 {
+                    quote = b
+                }
+                if b != 0x20 && b != 0x09 && b != 0x0A && b != 0x0D {
+                    lastSignificant = b
+                }
+            }
+        }
+    }
+}
+
+extension SumiParser {
+    func shouldParseOutputExpression(insideQuotedAttribute: Bool) -> Bool {
         let next = source.index(after: index)
         guard next < source.endIndex else { return false }
         let character = source[next]
@@ -57,28 +76,7 @@ extension SumiParser {
         // prose literal — but a `{` inside a QUOTED ATTRIBUTE VALUE is
         // unambiguously an interpolation (`class="app-header{extraClass}"`), where
         // such braces never occur. So relax the guard there.
-        return insideQuotedAttributeValue(text)
-    }
-
-    /// Whether `text` currently sits inside an OPEN quoted attribute value of an
-    /// open tag (`<a class="…␣` with the quote still open). Mirrors the tag/quote
-    /// scan in `endsInUnquotedAttribute`.
-    func insideQuotedAttributeValue(_ text: String) -> Bool {
-        let bytes = Array(text.utf8)
-        var lastLt = -1, lastGt = -1
-        for i in bytes.indices {
-            if bytes[i] == 0x3C { lastLt = i } else if bytes[i] == 0x3E { lastGt = i }
-        }
-        guard lastLt > lastGt else { return false }   // not inside an open tag
-        var quote: UInt8 = 0
-        var i = lastLt + 1
-        while i < bytes.count {
-            let b = bytes[i]
-            if quote != 0 { if b == quote { quote = 0 } }
-            else if b == 0x22 || b == 0x27 { quote = b }
-            i += 1
-        }
-        return quote != 0   // still inside an open quoted attribute value
+        return insideQuotedAttribute
     }
 
     private func shouldParseQuotedOutputExpression() -> Bool {

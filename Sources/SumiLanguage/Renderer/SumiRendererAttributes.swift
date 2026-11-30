@@ -21,6 +21,10 @@ extension SumiRenderer {
         pattern: #"\sclass="([^"]*)""#)
 
     mutating func renderAttributeHelpers(_ html: String) throws -> String {
+        let hasBindings = !bindings.isEmpty
+        if !hasBindings && !html.contains(":") && !html.contains("?=") && !html.contains("+=") {
+            return html
+        }
         let regex = Self.tagRegex
         let ns = html as NSString
         var output = html
@@ -28,6 +32,7 @@ extension SumiRenderer {
             .reversed()
         {
             let tag = ns.substring(with: match.range)
+            guard tagMayNeedProcessing(tag, hasBindings: hasBindings) else { continue }
             let processed = processTag(tag)
             if processed != tag, let range = Range(match.range, in: output) {
                 output.replaceSubrange(range, with: processed)
@@ -36,16 +41,39 @@ extension SumiRenderer {
         return replaceTextBindings(output)
     }
 
+    private func tagMayNeedProcessing(_ tag: String, hasBindings: Bool) -> Bool {
+        if hasBindings && tag.contains(Self.bindingMarkerPrefix) {
+            return true
+        }
+        var quote: UInt8 = 0
+        var previous: UInt8 = 0
+        for b in tag.utf8 {
+            if quote != 0 {
+                if b == quote { quote = 0 }
+                previous = b
+                continue
+            }
+            if b == 0x22 || b == 0x27 {
+                quote = b
+            } else if b == 0x3A {
+                // Unquoted ':' (on:, style:, class:, attr:val=)
+                return true
+            } else if b == 0x3D && (previous == 0x3F || previous == 0x2B) {
+                // Unquoted '?=' or '+='
+                return true
+            }
+            previous = b
+        }
+        return false
+    }
+
     mutating func processTag(_ tag: String) -> String {
-        guard
-            tag.contains(":") || tag.contains("?=") || tag.contains("+=")
-                || tag.contains(Self.bindingMarkerPrefix)
-        else {
+        guard tagMayNeedProcessing(tag, hasBindings: !bindings.isEmpty) else {
             return tag
         }
         var output = tag
         var activeClasses: [String] = []
-        do {
+        if output.contains("on:") {
             let regex = Self.eventRegex
             let ns = output as NSString
             for match in regex.matches(in: output, range: NSRange(location: 0, length: ns.length))
@@ -61,7 +89,7 @@ extension SumiRenderer {
             }
         }
 
-        do {
+        if output.contains("style:") {
             let regex = Self.styleHelperRegex
             let ns = output as NSString
             for match in regex.matches(in: output, range: NSRange(location: 0, length: ns.length))
@@ -87,7 +115,7 @@ extension SumiRenderer {
             }
         }
 
-        do {
+        if output.contains("class+=") {
             let regex = Self.classAppendRegex
             let ns = output as NSString
             for match in regex.matches(in: output, range: NSRange(location: 0, length: ns.length))
@@ -108,7 +136,7 @@ extension SumiRenderer {
             }
         }
 
-        do {
+        if output.contains("class:") {
             let regex = Self.classHelperRegex
             let ns = output as NSString
             for match in regex.matches(in: output, range: NSRange(location: 0, length: ns.length))
@@ -131,14 +159,14 @@ extension SumiRenderer {
             }
         }
 
-        do {
+        if output.contains(":") {
             let regex = Self.conditionalAttributeRegex
             let ns = output as NSString
             for match in regex.matches(in: output, range: NSRange(location: 0, length: ns.length))
                 .reversed()
             {
                 let name = ns.substring(with: match.range(at: 1))
-                guard name != "class", !xmlNamespaceAttributePrefixes.contains(name) else {
+                guard name != "class", !Self.xmlNamespaceAttributePrefixes.contains(name) else {
                     continue
                 }
                 let activeValue = ns.substring(with: match.range(at: 2))
@@ -160,7 +188,7 @@ extension SumiRenderer {
             }
         }
 
-        do {
+        if output.contains("?=") {
             let regex = Self.optionalAttributeRegex
             let ns = output as NSString
             for match in regex.matches(in: output, range: NSRange(location: 0, length: ns.length))
@@ -172,7 +200,7 @@ extension SumiRenderer {
                 if let binding = binding(for: value) {
                     if truthyString(binding.rendered) {
                         replacement =
-                            booleanAttributes.contains(name) && binding.rendered == "true"
+                            Self.booleanAttributes.contains(name) && binding.rendered == "true"
                             ? #" \#(name) data-sumi-attr-\#(name)="\#(escapeAttribute(binding.expression))""#
                             : #" \#(name)="\#(escapeAttribute(binding.rendered))" data-sumi-attr-\#(name)="\#(escapeAttribute(binding.expression))""#
                     } else {
@@ -181,7 +209,7 @@ extension SumiRenderer {
                     }
                 } else if truthyString(value) {
                     replacement =
-                        booleanAttributes.contains(name) && value == "true"
+                        Self.booleanAttributes.contains(name) && value == "true"
                         ? " \(name)" : #" \#(name)="\#(escapeAttribute(value))""#
                 } else {
                     replacement = ""
@@ -212,17 +240,15 @@ extension SumiRenderer {
         return output
     }
 
-    var booleanAttributes: Set<String> {
-        [
-            "allowfullscreen", "async", "autofocus", "autoplay", "checked", "controls", "defer",
-            "disabled", "hidden", "loop", "multiple", "muted", "open", "readonly", "required",
-            "selected",
-        ]
-    }
+    static let booleanAttributes: Set<String> = [
+        "allowfullscreen", "async", "autofocus", "autoplay", "checked", "controls", "defer",
+        "disabled", "hidden", "loop", "multiple", "muted", "open", "readonly", "required",
+        "selected",
+    ]
 
-    var xmlNamespaceAttributePrefixes: Set<String> {
-        ["xmlns", "xml", "xlink", "epub"]
-    }
+    static let xmlNamespaceAttributePrefixes: Set<String> = [
+        "xmlns", "xml", "xlink", "epub",
+    ]
 
     func setAttribute(_ name: String, value: String, in tag: String) -> String {
         var output = tag
@@ -313,17 +339,32 @@ extension SumiRenderer {
     }
 
     func styleBindingTemplate(for value: String) -> (rendered: String, expression: String)? {
-        var rendered = value
-        var expression = value
+        guard !bindings.isEmpty, value.contains(Self.bindingMarkerPrefix) else { return nil }
+        var rendered = ""
+        var expression = ""
         var foundBinding = false
-        for (marker, binding) in bindings where rendered.contains(marker) {
-            guard !binding.action else { continue }
+        var segmentStart = value.startIndex
+        var index = value.startIndex
+        while index < value.endIndex {
+            guard value[index] == "_",
+                  let match = bindingMarker(in: value, at: index),
+                  let binding = bindings[match.marker],
+                  !binding.action else {
+                index = value.index(after: index)
+                continue
+            }
             foundBinding = true
-            rendered = rendered.replacingOccurrences(of: marker, with: binding.rendered)
-            expression = expression.replacingOccurrences(
-                of: marker, with: "{\(binding.expression)}")
+            rendered += value[segmentStart..<index]
+            expression += value[segmentStart..<index]
+            rendered += binding.rendered
+            expression += "{\(binding.expression)}"
+            index = match.end
+            segmentStart = index
         }
-        return foundBinding ? (rendered, expression) : nil
+        guard foundBinding else { return nil }
+        rendered += value[segmentStart...]
+        expression += value[segmentStart...]
+        return (rendered, expression)
     }
 
     func replaceAttributeBindings(_ tag: String) -> String {

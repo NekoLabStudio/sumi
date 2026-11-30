@@ -169,13 +169,32 @@ extension SumiRenderer {
     }
 
     func referencesState(_ expression: String) -> Bool {
-        for name in stateNames {
-            if expression.range(
-                of:
-                    #"(?<![A-Za-z0-9_])\#(NSRegularExpression.escapedPattern(for: name))(?![A-Za-z0-9_])"#,
-                options: .regularExpression) != nil
-            {
-                return true
+        guard !stateNames.isEmpty else { return false }
+        var index = expression.startIndex
+        while index < expression.endIndex {
+            let scalar = expression.unicodeScalars[index]
+            let isIdent = (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                || (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || scalar.value == 0x5F
+            if isIdent {
+                let start = index
+                var cursor = expression.unicodeScalars.index(after: index)
+                while cursor < expression.unicodeScalars.endIndex {
+                    let s = expression.unicodeScalars[cursor]
+                    let ok = (s.value >= 0x41 && s.value <= 0x5A)
+                        || (s.value >= 0x61 && s.value <= 0x7A)
+                        || (s.value >= 0x30 && s.value <= 0x39)
+                        || s.value == 0x5F
+                    if !ok { break }
+                    cursor = expression.unicodeScalars.index(after: cursor)
+                }
+                if stateNames.contains(String(expression.unicodeScalars[start..<cursor])) {
+                    return true
+                }
+                index = cursor
+            } else {
+                index = expression.unicodeScalars.index(after: index)
             }
         }
         return false

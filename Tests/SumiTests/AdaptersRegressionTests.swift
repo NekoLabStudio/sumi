@@ -117,4 +117,30 @@ final class AdaptersRegressionTests: XCTestCase {
             try XCTUnwrap(workflow.content.range(of: "syndicate:")?.lowerBound)
         )
     }
+
+    func testUpdateWorkflowGeneratedForAllCIProviders() throws {
+        let site = SiteConfig(title: "My Website", url: "https://example.com", author: "Your Name")
+
+        let github = try XCTUnwrap(AdapterSupport.updateWorkflowFile(config: SumiConfig(site: site, ci: CiConfig(provider: .githubActions))))
+        XCTAssertEqual(github.path, ".github/workflows/update.yml")
+        XCTAssertTrue(github.content.contains("cron: \"20 6 * * 1\""))
+        XCTAssertTrue(github.content.contains("run: ./sumi update"))
+        XCTAssertTrue(github.content.contains("gh workflow run publish.yml --ref main"))
+
+        let gitlab = try XCTUnwrap(AdapterSupport.updateWorkflowFile(config: SumiConfig(site: site, ci: CiConfig(provider: .gitlabCi))))
+        XCTAssertEqual(gitlab.path, ".gitlab/update.yml")
+        XCTAssertTrue(gitlab.content.contains("$CI_PIPELINE_SOURCE == \"schedule\""))
+        XCTAssertTrue(gitlab.content.contains("- ./sumi update"))
+
+        let gitlabMain = try XCTUnwrap(AdapterSupport.workflowFile(config: SumiConfig(site: site, ci: CiConfig(provider: .gitlabCi))))
+        XCTAssertTrue(gitlabMain.content.contains("local: .gitlab/update.yml"))
+        XCTAssertTrue(gitlabMain.content.contains("exists:"))
+
+        let forgejo = try XCTUnwrap(AdapterSupport.updateWorkflowFile(config: SumiConfig(site: site, ci: CiConfig(provider: .forgejoActions))))
+        XCTAssertEqual(forgejo.path, ".forgejo/workflows/update.yml")
+        XCTAssertTrue(forgejo.content.contains("cron: \"20 6 * * 1\""))
+        XCTAssertTrue(forgejo.content.contains("run: ./sumi update"))
+
+        XCTAssertNil(AdapterSupport.updateWorkflowFile(config: SumiConfig(site: site, ci: nil)))
+    }
 }

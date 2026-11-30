@@ -12,6 +12,7 @@ final class InitAndPostTests: XCTestCase {
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: site.appendingPathComponent("sumi").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: site.appendingPathComponent("package.json").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: site.appendingPathComponent(".github/workflows/publish.yml").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: site.appendingPathComponent(".github/workflows/update.yml").path))
 
         let config = try ConfigLoader.load(root: site)
         XCTAssertEqual(config.version, SumiMetadata.currentVersion)
@@ -26,6 +27,26 @@ final class InitAndPostTests: XCTestCase {
         XCTAssertTrue(wrapper.contains("releases/download/v$VERSION"))
         XCTAssertTrue(wrapper.contains(#"CACHE="$VERSION_CACHE/$OS-$ARCH""#))
         XCTAssertTrue(wrapper.contains(#"download_binary "$VERSION" "$(cache_root)""#))
+    }
+
+    func testInitCreatesOptionalUpdateWorkflowAndMigrateDoesNotRecreateItAfterDeletion() throws {
+        let root = try TemporaryDirectory()
+        let site = root.url.appendingPathComponent("auto-update-site")
+
+        _ = try SiteInitializer.initSite(at: site, options: InitSiteOptions(ci: .githubActions, deploy: .cloudflareWorkers))
+        let updatePath = site.appendingPathComponent(".github/workflows/update.yml")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: updatePath.path))
+
+        // Deleting the update workflow opts out; migrate and doctor respect that choice.
+        try FileManager.default.removeItem(at: updatePath)
+        let config = try ConfigLoader.load(root: site)
+        let plan = try MigrationPlanner.plan(root: site, config: config)
+        XCTAssertFalse(plan.actions.contains { action in
+            if case .write(".github/workflows/update.yml", _, _) = action { return true }
+            return false
+        })
+        let doctor = Doctor.run(root: site, config: config)
+        XCTAssertFalse(doctor.output.contains("update.yml"))
     }
 
     func testParsesInitCommandOptionsWithoutTreatingFlagsAsDirectory() throws {

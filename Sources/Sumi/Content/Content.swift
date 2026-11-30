@@ -4,6 +4,7 @@ public enum PostKind: String, Equatable, Sendable {
     case article
     case note
     case photoNote = "photo-note"
+    case videoNote = "video-note"
 }
 
 public struct NormalizedPost: Equatable, @unchecked Sendable {
@@ -20,6 +21,11 @@ public struct NormalizedPost: Equatable, @unchecked Sendable {
     public var photos: [String]
     public var sourcePhotos: [String]
     public var firstImage: String?
+    public var videos: [String]
+    public var sourceVideos: [String]
+    public var firstVideo: String?
+    public var poster: String?
+    public var sourcePoster: String?
     public var alt: String?
     public var categories: [String]
     public var syndicate: [SyndicationTarget]
@@ -104,7 +110,7 @@ public enum ContentLoader {
         guard FileManager.default.fileExists(atPath: collectionsRoot.path) else {
             return [:]
         }
-        let reserved = Set(["posts", "pages", "categories", "photoPosts"])
+        let reserved = Set(["posts", "pages", "categories", "photoPosts", "videoPosts"])
         let directories = try FileManager.default.contentsOfDirectory(at: collectionsRoot, includingPropertiesForKeys: [.isDirectoryKey])
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -138,7 +144,11 @@ public enum ContentLoader {
         let title = parsed.frontmatter["title"]?.string
         let frontmatterPhotos = parsed.frontmatter["photos"]?.stringArray ?? []
         let bodyImages = images(in: parsed.body)
-        let kind = inferKind(title: title, photos: frontmatterPhotos, bodyImages: bodyImages)
+        let frontmatterVideos = frontmatterVideos(parsed.frontmatter)
+        let bodyVideos = videos(in: parsed.body)
+        let poster = parsed.frontmatter["poster"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedPoster = (poster?.isEmpty == false) ? poster : nil
+        let kind = inferKind(title: title, photos: frontmatterPhotos, bodyImages: bodyImages, videos: frontmatterVideos, bodyVideos: bodyVideos)
         let urlPath = postUrlPath(parsed: parsed, config: config, date: date, timeZone: try siteTimeZone(config))
         let excerpt = excerptData(parsed: parsed, config: config)
         let categories = uniqueCategories(directoryCategories(file: parsed.path, root: root, config: config) + frontmatterCategories(parsed.frontmatter))
@@ -158,8 +168,13 @@ public enum ContentLoader {
             urlPath: urlPath,
             canonicalUrl: "\(cleanBaseUrl(config.site.url))\(urlPath)",
             photos: frontmatterPhotos,
-            sourcePhotos: sourcePhotoPaths(refs: frontmatterPhotos + bodyImages, parsed: parsed, config: config, root: root),
+            sourcePhotos: sourceMediaPaths(refs: frontmatterPhotos + bodyImages, parsed: parsed, config: config, root: root),
             firstImage: bodyImages.first ?? frontmatterPhotos.first,
+            videos: frontmatterVideos,
+            sourceVideos: sourceMediaPaths(refs: frontmatterVideos + bodyVideos, parsed: parsed, config: config, root: root),
+            firstVideo: bodyVideos.first ?? frontmatterVideos.first,
+            poster: normalizedPoster,
+            sourcePoster: normalizedPoster.flatMap { sourceMediaPaths(refs: [$0], parsed: parsed, config: config, root: root).first },
             alt: parsed.frontmatter["alt"]?.string,
             categories: categories,
             syndicate: (parsed.frontmatter["syndicate"]?.stringArray ?? []).compactMap(SyndicationTarget.init(rawValue:)),
@@ -215,12 +230,29 @@ public enum ContentLoader {
         return URL(fileURLWithPath: image.components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? image).pathExtension.lowercased() != "png"
     }
 
+    public static func isVideoPost(_ post: NormalizedPost) -> Bool {
+        !post.videos.isEmpty || post.firstVideo != nil
+    }
+
     public static func slugifyCategory(_ category: String) -> String {
-        category.trimmingCharacters(in: .whitespacesAndNewlines)
+        let input = category.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "&", with: " and ")
-            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(input.utf8.count)
+        var pendingDash = false
+        for scalar in input.unicodeScalars {
+            if (scalar.value >= 0x61 && scalar.value <= 0x7A) || (scalar.value >= 0x30 && scalar.value <= 0x39) {
+                if pendingDash && !bytes.isEmpty {
+                    bytes.append(0x2D)
+                }
+                pendingDash = false
+                bytes.append(UInt8(scalar.value))
+            } else {
+                pendingDash = true
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private static let dateFormatters = DateFormatters()
@@ -378,15 +410,41 @@ public enum ContentLoader {
             ?? url.standardizedFileURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
-    private static func inferKind(title: String?, photos: [String], bodyImages: [String]) -> PostKind {
+    private static func inferKind(title: String?, photos: [String], bodyImages: [String], videos: [String], bodyVideos: [String]) -> PostKind {
         if let title, !title.isEmpty { return .article }
+        if !videos.isEmpty || !bodyVideos.isEmpty { return .videoNote }
         if !photos.isEmpty || !bodyImages.isEmpty { return .photoNote }
         return .note
     }
 
+    private static func frontmatterVideos(_ frontmatter: [String: FrontmatterValue]) -> [String] {
+        if let list = frontmatter["videos"]?.stringArray, !list.isEmpty {
+            return list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        if let single = frontmatter["video"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !single.isEmpty {
+            return [single]
+        }
+        return []
+    }
+
+    private static let datePrefixRegex = try! NSRegularExpression(pattern: #"^\d{4}-\d{2}-\d{2}-"#)
+    private static let markdownImageRegex = try! NSRegularExpression(pattern: #"!\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)"#, options: [.caseInsensitive])
+    private static let htmlImageRegex = try! NSRegularExpression(pattern: #"<img[^>]+src=["']([^"']+)["']"#, options: [.caseInsensitive])
+    private static let videoSrcRegex = try! NSRegularExpression(pattern: #"<video\b[^>]*\bsrc=["']([^"']+)["']"#, options: [.caseInsensitive])
+    private static let videoSourceSrcRegex = try! NSRegularExpression(pattern: #"<video\b[^>]*>[\s\S]*?<source\b[^>]*\bsrc=["']([^"']+)["']"#, options: [.caseInsensitive])
+    private static let addImageClassRegex = try! NSRegularExpression(pattern: #"<img\b([^>]*)>"#, options: [.caseInsensitive])
+    private static let stripMediaContainerRegex = try! NSRegularExpression(pattern: #"<(figure|video|audio)\b[^>]*>[\s\S]*?</\1\s*>"#, options: [.caseInsensitive])
+    private static let stripImgRegex = try! NSRegularExpression(pattern: #"<img\b[^>]*>"#, options: [.caseInsensitive])
+    private static let stripTagsRegex = try! NSRegularExpression(pattern: #"<[^>]+>"#)
+    private static let collapseWhitespaceRegex = try! NSRegularExpression(pattern: #"\s+"#)
+
     private static func postUrlPath(parsed: ParsedMarkdown, config: SumiConfig, date: Date, timeZone: TimeZone) -> String {
         if let url = parsed.frontmatter["url"]?.string { return url }
-        let slug = parsed.slug.replacingOccurrences(of: #"^\d{4}-\d{2}-\d{2}-"#, with: "", options: .regularExpression)
+        let slug = datePrefixRegex.stringByReplacingMatches(
+            in: parsed.slug,
+            range: NSRange(parsed.slug.startIndex..., in: parsed.slug),
+            withTemplate: ""
+        )
         if config.urls?.posts == .slug { return "/posts/\(slug)/" }
         var calendar = utcCalendar
         calendar.timeZone = timeZone
@@ -399,11 +457,20 @@ public enum ContentLoader {
     }
 
     private static func images(in body: String) -> [String] {
+        let hasMarkdownImage = body.contains("![")
+        let hasHTMLImage = body.range(of: "<img", options: .caseInsensitive) != nil
+        guard hasMarkdownImage || hasHTMLImage else { return [] }
         var output: [String] = []
-        for pattern in [#"!\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)"#, #"<img[^>]+src=["']([^"']+)["']"#] {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            let ns = body as NSString
-            for match in regex.matches(in: body, range: NSRange(location: 0, length: ns.length)) {
+        let ns = body as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+        if hasMarkdownImage {
+            for match in markdownImageRegex.matches(in: body, range: fullRange) {
+                let value = ns.substring(with: match.range(at: 1))
+                if !output.contains(value) { output.append(value) }
+            }
+        }
+        if hasHTMLImage {
+            for match in htmlImageRegex.matches(in: body, range: fullRange) {
                 let value = ns.substring(with: match.range(at: 1))
                 if !output.contains(value) { output.append(value) }
             }
@@ -411,11 +478,25 @@ public enum ContentLoader {
         return output
     }
 
-    private static func sourcePhotoPaths(refs: [String], parsed: ParsedMarkdown, config: SumiConfig, root: URL) -> [String] {
+    private static func videos(in body: String) -> [String] {
+        guard body.range(of: "<video", options: .caseInsensitive) != nil else { return [] }
+        var output: [String] = []
+        let ns = body as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+        for regex in [videoSrcRegex, videoSourceSrcRegex] {
+            for match in regex.matches(in: body, range: fullRange) {
+                let value = ns.substring(with: match.range(at: 1))
+                if !output.contains(value) { output.append(value) }
+            }
+        }
+        return output
+    }
+
+    private static func sourceMediaPaths(refs: [String], parsed: ParsedMarkdown, config: SumiConfig, root: URL) -> [String] {
         var seen = Set<String>()
         var output: [String] = []
         for ref in refs {
-            if ref.range(of: #"^https?://"#, options: .regularExpression) != nil { continue }
+            if ref.hasPrefix("http://") || ref.hasPrefix("https://") { continue }
             let path: String
             if ref.hasPrefix("/media/") {
                 path = root.appendingPathComponent(config.content.media).appendingPathComponent(String(ref.dropFirst("/media/".count))).path
@@ -436,7 +517,12 @@ public enum ContentLoader {
     }
 
     private static func addImageClass(_ html: String, className: String) -> String {
-        html.replacingOccurrences(of: #"<img\b([^>]*)>"#, with: #"<img class="\#(className)"$1>"#, options: [.regularExpression, .caseInsensitive])
+        guard html.range(of: "<img", options: .caseInsensitive) != nil else { return html }
+        return addImageClassRegex.stringByReplacingMatches(
+            in: html,
+            range: NSRange(html.startIndex..., in: html),
+            withTemplate: #"<img class="\#(className)"$1>"#
+        )
     }
 
     private static func frontmatterCategories(_ frontmatter: [String: FrontmatterValue]) -> [String] {
@@ -509,25 +595,24 @@ public enum ContentLoader {
         while index < blocks.count {
             let block = stripMedia(from: blocks[index])
             index += 1
-            let text = plainExcerptText(from: block)
+            let text = plainTextFromStripped(block)
             if text.isEmpty { continue }
-            let words = text.split(separator: " ").count
-            if kept.isEmpty && words > wordLimit * 3 / 2 {
+            let words = text.split(separator: " ")
+            if kept.isEmpty && words.count > wordLimit * 3 / 2 {
                 // A single opening block far over the limit: fall back to a
                 // word-truncated paragraph rather than a huge excerpt.
-                let truncated = text.split(separator: " ").prefix(wordLimit).joined(separator: " ")
+                let truncated = words.prefix(wordLimit).joined(separator: " ")
                 kept.append("<p>\(truncated)…</p>")
-                wordCount += words
+                wordCount += words.count
                 truncatedMidBlock = true
                 break
             }
             kept.append(block)
-            wordCount += words
+            wordCount += words.count
             if wordCount >= wordLimit { break }
         }
         let remainingText = blocks[min(index, blocks.count)...]
-            .map { plainExcerptText(from: stripMedia(from: $0)) }
-            .contains { !$0.isEmpty }
+            .contains { !plainExcerptText(from: $0).isEmpty }
         let hasMore = truncatedMidBlock || remainingText
         var html = kept.joined(separator: "\n")
         if hasMore && !truncatedMidBlock {
@@ -541,16 +626,41 @@ public enum ContentLoader {
     }
 
     private static func stripMedia(from html: String) -> String {
-        html
-            .replacingOccurrences(of: #"<(figure|video|audio)\b[^>]*>[\s\S]*?</\1\s*>"#, with: " ", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: #"<img\b[^>]*>"#, with: " ", options: [.regularExpression, .caseInsensitive])
+        guard html.contains("<") else { return html }
+        var output = html
+        if output.range(of: "<figure", options: .caseInsensitive) != nil
+            || output.range(of: "<video", options: .caseInsensitive) != nil
+            || output.range(of: "<audio", options: .caseInsensitive) != nil {
+            output = stripMediaContainerRegex.stringByReplacingMatches(
+                in: output,
+                range: NSRange(output.startIndex..., in: output),
+                withTemplate: " "
+            )
+        }
+        if output.range(of: "<img", options: .caseInsensitive) != nil {
+            output = stripImgRegex.stringByReplacingMatches(
+                in: output,
+                range: NSRange(output.startIndex..., in: output),
+                withTemplate: " "
+            )
+        }
+        return output
     }
 
     private static func plainExcerptText(from html: String) -> String {
-        stripMedia(from: html)
-            .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
+        plainTextFromStripped(stripMedia(from: html))
+    }
+
+    private static func plainTextFromStripped(_ html: String) -> String {
+        let withoutTags = html.contains("<")
+            ? stripTagsRegex.stringByReplacingMatches(in: html, range: NSRange(html.startIndex..., in: html), withTemplate: "")
+            : html
+        let collapsed = collapseWhitespaceRegex.stringByReplacingMatches(
+            in: withoutTags,
+            range: NSRange(withoutTags.startIndex..., in: withoutTags),
+            withTemplate: " "
+        )
+        return collapsed.trimmingCharacters(in: .whitespaces)
     }
 
     private static let voidHTMLTags: Set<String> = [
@@ -574,10 +684,15 @@ public enum ContentLoader {
         }
 
         while index < html.endIndex {
-            guard html[index] == "<", let close = html[index...].firstIndex(of: ">") else {
-                current.append(html[index])
-                index = html.index(after: index)
+            if html[index] != "<" {
+                let nextTag = html[index...].firstIndex(of: "<") ?? html.endIndex
+                current.append(contentsOf: html[index..<nextTag])
+                index = nextTag
                 continue
+            }
+            guard let close = html[index...].firstIndex(of: ">") else {
+                current.append(contentsOf: html[index...])
+                break
             }
             let tag = String(html[index...close])
             index = html.index(after: close)

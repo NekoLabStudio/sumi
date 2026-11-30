@@ -19,7 +19,8 @@
       "content_html": {item.contentHTML | json},
       "content_text": {item.contentText | json},
       "date_published": {item.datePublished | json},
-      "date_modified": {item.dateModified | json}
+      "date_modified": {item.dateModified | json}@if item.attachments.size > 0 {,
+      "attachments": {item.attachments | json}}
     }
     }
   ]

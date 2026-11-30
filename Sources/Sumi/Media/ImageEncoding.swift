@@ -23,32 +23,38 @@ enum ImageEncoder {
     @discardableResult
     static func optimizeImage(at url: URL, options: ImageOptimizationOptions) throws -> Bool {
         let original = try Data(contentsOf: url)
-        if (try? RasterImageEncoder.optimizeImage(at: url, options: options)) == true {
-            try keepSmallerImage(at: url, original: original)
-            return true
+        guard let encoded = try encodeOptimizedImage(url: url, original: original, options: options) else {
+            return false
+        }
+        if encoded.count < original.count {
+            try encoded.write(to: url, options: .atomic)
+        }
+        return true
+    }
+
+    static func optimizedImageData(from url: URL, options: ImageOptimizationOptions) throws -> Data {
+        let original = try Data(contentsOf: url)
+        guard let encoded = try encodeOptimizedImage(url: url, original: original, options: options) else {
+            return original
+        }
+        return encoded.count < original.count ? encoded : original
+    }
+
+    private static func encodeOptimizedImage(url: URL, original: Data, options: ImageOptimizationOptions) throws -> Data? {
+        if let data = try? RasterImageEncoder.encodeOptimizedImage(at: url, original: original, options: options) {
+            return data
         }
         #if canImport(CoreGraphics) && canImport(ImageIO)
-        if let data = try PlatformImageEncoder.encodeImage(
+        return try PlatformImageEncoder.encodeImage(
             source: url,
             maxWidth: options.maxWidth,
             maxHeight: options.maxHeight,
             quality: Double(options.quality) / 100.0,
             forceJPEG: false
-        ) {
-            if data.count < original.count {
-                try data.write(to: url, options: .atomic)
-            }
-            return true
-        }
+        )
+        #else
+        return nil
         #endif
-        return false
-    }
-
-    private static func keepSmallerImage(at url: URL, original: Data) throws {
-        let optimized = try Data(contentsOf: url)
-        if optimized.count >= original.count {
-            try original.write(to: url, options: .atomic)
-        }
     }
 
     static func dimensions(of url: URL) throws -> ImageDimensions? {
@@ -62,11 +68,17 @@ enum ImageEncoder {
         #endif
     }
 
+    static func webpDimensions(in data: Data) -> ImageDimensions? {
+        WebPHeader.dimensions(in: data)
+    }
+
     static func prepareForSyndication(source: URL, limit: MediaLimit) throws -> PreparedMedia? {
         let maxDimension = limit.maxDimension ?? 4096
-        for quality in [88, 82, 76, 70, 64, 58, 52, 46, 40] {
-            if let data = try? RasterImageEncoder.encodeJPEG(source: source, maxWidth: maxDimension, maxHeight: maxDimension, quality: quality) {
-                if data.count <= limit.maxBytes {
+        if let scaled = try? RasterImageEncoder.decodeScaled(source: source, maxWidth: maxDimension, maxHeight: maxDimension) {
+            let rgb = TurboJPEGImageEncoder.flattenToRGB(scaled)
+            for quality in [88, 82, 76, 70, 64, 58, 52, 46, 40] {
+                if let data = try? TurboJPEGImageEncoder.encodeRGB(width: scaled.width, height: scaled.height, rgb: rgb, quality: quality),
+                   data.count <= limit.maxBytes {
                     let url = FileManager.default.temporaryDirectory.appendingPathComponent("sumi-media-\(UUID().uuidString).jpg")
                     try data.write(to: url, options: .atomic)
                     return PreparedMedia(path: url, bytes: data, mimeType: "image/jpeg", filename: url.lastPathComponent, generated: true)
@@ -74,14 +86,16 @@ enum ImageEncoder {
             }
         }
         #if canImport(CoreGraphics) && canImport(ImageIO)
-        for quality in [0.88, 0.82, 0.76, 0.70, 0.64, 0.58, 0.52, 0.46, 0.40] {
-            guard let data = try PlatformImageEncoder.encodeImage(source: source, maxWidth: maxDimension, maxHeight: maxDimension, quality: quality, forceJPEG: true) else {
-                return nil
-            }
-            if data.count <= limit.maxBytes {
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("sumi-media-\(UUID().uuidString).jpg")
-                try data.write(to: url, options: .atomic)
-                return PreparedMedia(path: url, bytes: data, mimeType: "image/jpeg", filename: url.lastPathComponent, generated: true)
+        if let rendered = PlatformImageEncoder.prepareRenderedImage(source: source, maxWidth: maxDimension, maxHeight: maxDimension, forceOpaque: true) {
+            for quality in [0.88, 0.82, 0.76, 0.70, 0.64, 0.58, 0.52, 0.46, 0.40] {
+                guard let data = PlatformImageEncoder.encodeRenderedImage(rendered, outputType: "public.jpeg" as CFString, quality: quality) else {
+                    return nil
+                }
+                if data.count <= limit.maxBytes {
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("sumi-media-\(UUID().uuidString).jpg")
+                    try data.write(to: url, options: .atomic)
+                    return PreparedMedia(path: url, bytes: data, mimeType: "image/jpeg", filename: url.lastPathComponent, generated: true)
+                }
             }
         }
         return nil
@@ -212,30 +226,18 @@ private func rgbaPixels(from rgba: [UInt8], width: Int, height: Int) -> [RGBAPix
 }
 
 private enum RasterImageEncoder {
-    static func optimizeImage(at url: URL, options: ImageOptimizationOptions) throws -> Bool {
+    static func encodeOptimizedImage(at url: URL, original: Foundation.Data, options: ImageOptimizationOptions) throws -> Foundation.Data? {
         let ext = url.pathExtension.lowercased()
         if ext == "jpg" || ext == "jpeg" {
-            guard let data = try TurboJPEGImageEncoder.encodeJPEG(source: url, maxWidth: options.maxWidth, maxHeight: options.maxHeight, quality: options.quality) else {
-                return false
-            }
-            try data.write(to: url, options: .atomic)
-            return true
+            return try TurboJPEGImageEncoder.encodeJPEG(bytes: [UInt8](original), maxWidth: options.maxWidth, maxHeight: options.maxHeight, quality: options.quality)
         }
         if ext == "png" {
-            guard let data = try encodePNG(source: url, maxWidth: options.maxWidth, maxHeight: options.maxHeight) else {
-                return false
-            }
-            try data.write(to: url, options: .atomic)
-            return true
+            return try encodePNG(bytes: [UInt8](original), maxWidth: options.maxWidth, maxHeight: options.maxHeight)
         }
         if ext == "webp" {
-            guard let data = try encodeWebP(source: url, maxWidth: options.maxWidth, maxHeight: options.maxHeight, quality: options.quality) else {
-                return false
-            }
-            try data.write(to: url, options: .atomic)
-            return true
+            return try encodeWebP(bytes: [UInt8](original), maxWidth: options.maxWidth, maxHeight: options.maxHeight, quality: options.quality)
         }
-        return false
+        return nil
     }
 
     static func dimensions(of url: URL) throws -> ImageDimensions? {
@@ -244,16 +246,24 @@ private enum RasterImageEncoder {
             return try TurboJPEGImageEncoder.dimensions(of: url)
         }
         if ext == "png" {
+            if let header = readHeaderBytes(from: url, count: 24),
+               let dimensions = pngHeaderDimensions(in: header) {
+                return dimensions
+            }
             let dimensions = try PNGCodec.dimensions(of: [UInt8](Foundation.Data(contentsOf: url)))
             return ImageDimensions(width: dimensions.width, height: dimensions.height)
         }
         if ext == "webp" {
+            if let header = readHeaderBytes(from: url, count: 64),
+               let dimensions = WebPHeader.dimensions(in: header) {
+                return dimensions
+            }
             return try decodeWebP(url).map { ImageDimensions(width: $0.width, height: $0.height) }
         }
         return nil
     }
 
-    static func encodeJPEG(source: URL, maxWidth: Int, maxHeight: Int, quality: Int) throws -> Foundation.Data? {
+    static func decodeScaled(source: URL, maxWidth: Int, maxHeight: Int) throws -> DecodedImage? {
         let ext = source.pathExtension.lowercased()
         let decoded: DecodedImage?
         if ext == "jpg" || ext == "jpeg" {
@@ -265,21 +275,40 @@ private enum RasterImageEncoder {
         } else {
             return nil
         }
-        guard let image = decoded?.scaledToFit(maxWidth: maxWidth, maxHeight: maxHeight) else {
-            return nil
-        }
-        return try TurboJPEGImageEncoder.encodeJPEG(image, quality: quality)
+        return decoded?.scaledToFit(maxWidth: maxWidth, maxHeight: maxHeight)
     }
 
-    private static func encodePNG(source: URL, maxWidth: Int, maxHeight: Int) throws -> Foundation.Data? {
-        guard let image = try decodePNG(source)?.scaledToFit(maxWidth: maxWidth, maxHeight: maxHeight) else {
+    private static func readHeaderBytes(from url: URL, count: Int) -> Foundation.Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        return try? handle.read(upToCount: count)
+    }
+
+    private static func pngHeaderDimensions(in data: Foundation.Data) -> ImageDimensions? {
+        data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            guard bytes.count >= 24,
+                  bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47,
+                  bytes[4] == 0x0D, bytes[5] == 0x0A, bytes[6] == 0x1A, bytes[7] == 0x0A,
+                  bytes[12] == 0x49, bytes[13] == 0x48, bytes[14] == 0x44, bytes[15] == 0x52 else {
+                return nil
+            }
+            let width = Int(bytes[16]) << 24 | Int(bytes[17]) << 16 | Int(bytes[18]) << 8 | Int(bytes[19])
+            let height = Int(bytes[20]) << 24 | Int(bytes[21]) << 16 | Int(bytes[22]) << 8 | Int(bytes[23])
+            guard width > 0, height > 0 else { return nil }
+            return ImageDimensions(width: width, height: height)
+        }
+    }
+
+    private static func encodePNG(bytes: [UInt8], maxWidth: Int, maxHeight: Int) throws -> Foundation.Data? {
+        guard let image = try decodePNG(bytes: bytes)?.scaledToFit(maxWidth: maxWidth, maxHeight: maxHeight) else {
             return nil
         }
         return Foundation.Data(try PNGCodec.encodeRGBA(width: image.width, height: image.height, rgba: rgbaBytes(of: image)))
     }
 
-    private static func encodeWebP(source: URL, maxWidth: Int, maxHeight: Int, quality: Int) throws -> Foundation.Data? {
-        guard let image = try decodeWebP(source)?.scaledToFit(maxWidth: maxWidth, maxHeight: maxHeight) else {
+    private static func encodeWebP(bytes: [UInt8], maxWidth: Int, maxHeight: Int, quality: Int) throws -> Foundation.Data? {
+        guard let image = try decodeWebP(bytes: bytes)?.scaledToFit(maxWidth: maxWidth, maxHeight: maxHeight) else {
             return nil
         }
         let webp = WebP(width: image.width, height: image.height, rgba: rgbaBytes(of: image))
@@ -287,7 +316,11 @@ private enum RasterImageEncoder {
     }
 
     private static func decodePNG(_ url: URL) throws -> DecodedImage? {
-        let image = try PNGCodec.decode([UInt8](Foundation.Data(contentsOf: url)))
+        try decodePNG(bytes: [UInt8](Foundation.Data(contentsOf: url)))
+    }
+
+    private static func decodePNG(bytes: [UInt8]) throws -> DecodedImage? {
+        let image = try PNGCodec.decode(bytes)
         return DecodedImage(
             width: image.width,
             height: image.height,
@@ -296,12 +329,61 @@ private enum RasterImageEncoder {
     }
 
     private static func decodeWebP(_ url: URL) throws -> DecodedImage? {
-        let image = try WebP.decode([UInt8](Foundation.Data(contentsOf: url)))
+        try decodeWebP(bytes: [UInt8](Foundation.Data(contentsOf: url)))
+    }
+
+    private static func decodeWebP(bytes: [UInt8]) throws -> DecodedImage? {
+        let image = try WebP.decode(bytes)
         return DecodedImage(
             width: image.width,
             height: image.height,
             pixels: rgbaPixels(from: image.rgba, width: image.width, height: image.height)
         )
+    }
+}
+
+private enum WebPHeader {
+    static func dimensions(in data: Foundation.Data) -> ImageDimensions? {
+        data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            guard bytes.count >= 25,
+                  bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+                  bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 else {
+                return nil
+            }
+            let c0 = bytes[12], c1 = bytes[13], c2 = bytes[14], c3 = bytes[15]
+            if c0 == 0x56, c1 == 0x50, c2 == 0x38, c3 == 0x20 {
+                // VP8 lossy bitstream
+                guard bytes.count >= 30,
+                      (bytes[20] & 0x01) == 0,
+                      bytes[23] == 0x9D, bytes[24] == 0x01, bytes[25] == 0x2A else {
+                    return nil
+                }
+                let width = (Int(bytes[26]) | (Int(bytes[27]) << 8)) & 0x3FFF
+                let height = (Int(bytes[28]) | (Int(bytes[29]) << 8)) & 0x3FFF
+                guard width > 0, height > 0 else { return nil }
+                return ImageDimensions(width: width, height: height)
+            }
+            if c0 == 0x56, c1 == 0x50, c2 == 0x38, c3 == 0x4C {
+                // VP8L lossless bitstream
+                guard bytes.count >= 25, bytes[20] == 0x2F else { return nil }
+                let bits = UInt32(bytes[21])
+                    | (UInt32(bytes[22]) << 8)
+                    | (UInt32(bytes[23]) << 16)
+                    | (UInt32(bytes[24]) << 24)
+                let width = Int(bits & 0x3FFF) + 1
+                let height = Int((bits >> 14) & 0x3FFF) + 1
+                return ImageDimensions(width: width, height: height)
+            }
+            if c0 == 0x56, c1 == 0x50, c2 == 0x38, c3 == 0x58 {
+                // VP8X extended container
+                guard bytes.count >= 30 else { return nil }
+                let width = (Int(bytes[24]) | (Int(bytes[25]) << 8) | (Int(bytes[26]) << 16)) + 1
+                let height = (Int(bytes[27]) | (Int(bytes[28]) << 8) | (Int(bytes[29]) << 16)) + 1
+                return ImageDimensions(width: width, height: height)
+            }
+            return nil
+        }
     }
 }
 
@@ -316,15 +398,18 @@ private enum TurboJPEGImageEncoder {
         return ImageDimensions(width: dimensions.width, height: dimensions.height)
     }
 
-    static func encodeJPEG(source: URL, maxWidth: Int, maxHeight: Int, quality: Int) throws -> Foundation.Data? {
-        guard let image = try decode(source)?.scaledToFit(maxWidth: maxWidth, maxHeight: maxHeight) else {
+    static func encodeJPEG(bytes: [UInt8], maxWidth: Int, maxHeight: Int, quality: Int) throws -> Foundation.Data? {
+        guard let image = try decode(bytes: bytes)?.scaledToFit(maxWidth: maxWidth, maxHeight: maxHeight) else {
             return nil
         }
-        return try encodeJPEG(image, quality: quality)
+        return try encodeRGB(width: image.width, height: image.height, rgb: flattenToRGB(image), quality: quality)
     }
 
     static func decode(_ url: URL) throws -> DecodedImage? {
-        let bytes = [UInt8](try Foundation.Data(contentsOf: url))
+        try decode(bytes: [UInt8](try Foundation.Data(contentsOf: url)))
+    }
+
+    static func decode(bytes: [UInt8]) throws -> DecodedImage? {
         let image = try JPEGTurbo.decode(bytes)
         guard image.rgba.count == image.width * image.height * 4 else {
             throw JPEGTurboError.invalidPixelBuffer
@@ -336,16 +421,31 @@ private enum TurboJPEGImageEncoder {
         ).oriented(JPEGMetadataReader.orientation(in: bytes))
     }
 
-    static func encodeJPEG(_ image: DecodedImage, quality: Int) throws -> Foundation.Data {
+    static func flattenToRGB(_ image: DecodedImage) -> [UInt8] {
         var rgb: [UInt8] = []
         rgb.reserveCapacity(image.width * image.height * 3)
         for pixel in image.pixels {
-            let alpha = Double(pixel.a) / 255.0
-            rgb.append(UInt8((Double(pixel.r) * alpha + 255.0 * (1.0 - alpha)).rounded()))
-            rgb.append(UInt8((Double(pixel.g) * alpha + 255.0 * (1.0 - alpha)).rounded()))
-            rgb.append(UInt8((Double(pixel.b) * alpha + 255.0 * (1.0 - alpha)).rounded()))
+            if pixel.a == 255 {
+                rgb.append(pixel.r)
+                rgb.append(pixel.g)
+                rgb.append(pixel.b)
+            } else if pixel.a == 0 {
+                rgb.append(255)
+                rgb.append(255)
+                rgb.append(255)
+            } else {
+                let alpha = Double(pixel.a) / 255.0
+                let invAlpha = 255.0 * (1.0 - alpha)
+                rgb.append(UInt8((Double(pixel.r) * alpha + invAlpha).rounded()))
+                rgb.append(UInt8((Double(pixel.g) * alpha + invAlpha).rounded()))
+                rgb.append(UInt8((Double(pixel.b) * alpha + invAlpha).rounded()))
+            }
         }
-        return Foundation.Data(try JPEGTurbo.encodeRGB(width: image.width, height: image.height, rgb: rgb, quality: quality))
+        return rgb
+    }
+
+    static func encodeRGB(width: Int, height: Int, rgb: [UInt8], quality: Int) throws -> Foundation.Data {
+        Foundation.Data(try JPEGTurbo.encodeRGB(width: width, height: height, rgb: rgb, quality: quality))
     }
 }
 
@@ -482,7 +582,21 @@ private enum PlatformImageEncoder {
         guard let rendered = render(image: image, width: outputWidth, height: outputHeight, forceOpaque: forceJPEG || outputType as String == "public.jpeg") else {
             return nil
         }
+        return encodeRenderedImage(rendered, outputType: outputType, quality: quality)
+    }
 
+    static func prepareRenderedImage(source url: URL, maxWidth: Int, maxHeight: Int, forceOpaque: Bool) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let scale = min(1.0, Double(maxWidth) / Double(image.width), Double(maxHeight) / Double(image.height))
+        let outputWidth = max(1, Int(Double(image.width) * scale))
+        let outputHeight = max(1, Int(Double(image.height) * scale))
+        return render(image: image, width: outputWidth, height: outputHeight, forceOpaque: forceOpaque)
+    }
+
+    static func encodeRenderedImage(_ rendered: CGImage, outputType: CFString, quality: Double) -> Foundation.Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, outputType, 1, nil) else {
             return nil

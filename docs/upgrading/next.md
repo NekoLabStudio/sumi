@@ -18,3 +18,15 @@ The generated workflows for GitHub Pages and GitLab Pages now deploy the site be
 On GitHub Pages, the workflow now builds and deploys first, runs `./sumi syndicate --commit` after `deploy-pages` completes, and redeploys automatically if syndication recorded new links in post frontmatter. On GitLab Pages, the pipeline now runs a `syndicate` stage after the `pages` job.
 
 Running `./sumi update` (or `./sumi migrate`) refreshes `.github/workflows/publish.yml` and `.gitlab-ci.yml` automatically.
+
+## Video posts and video syndication
+
+Posts now support `videos` (or `video`) and optional `poster` frontmatter, plus `<video>` elements in Markdown. Untitled posts with videos are inferred as `video-note`, rendered with native video players in the default theme, exposed as `collections.videoPosts` and `videoPosts` to themes, and included as enclosures in RSS and attachments in JSON Feed.
+
+Video files (`.mp4`, `.m4v`, `.webm`, `.mov`, `.ogv`) now receive proper video MIME types in `./sumi dev` and Cloudflare Workers deploys, and `./sumi dev` supports HTTP `Range` requests (`206 Partial Content`) for local video playback and scrubbing.
+
+Syndication now uploads videos directly to Mastodon, Pixelfed, Bluesky (via Bluesky's video service with job polling) and Flickr, and sends video URLs through Buffer, including newly supported `buffer:tiktok` and `buffer:youtube` (YouTube Shorts) channels as well as video posts on Instagram and Pinterest.
+
+## Scheduled Sumi update workflows on init
+
+`sumi init` now creates an optional scheduled update workflow alongside the publish workflow for every CI provider: `.github/workflows/update.yml` on GitHub Actions, `.forgejo/workflows/update.yml` on Forgejo Actions and `.gitlab/update.yml` (conditionally included from `.gitlab-ci.yml`) on GitLab CI. Deleting the file opts out permanently; `./sumi migrate` and `./sumi update` never bring it back.

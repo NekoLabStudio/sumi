@@ -34,10 +34,14 @@ extension SumiRenderer {
         return value.replacingCharacters(in: range, with: replacement)
     }
 
-    func urlEncode(_ value: String) -> String {
+    private static let urlEncodeAllowed: CharacterSet = {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
-        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return allowed
+    }()
+
+    func urlEncode(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: Self.urlEncodeAllowed) ?? ""
     }
 
     func slice(_ value: Any?, start: Int, length: Int?) -> Any {
@@ -71,11 +75,24 @@ extension SumiRenderer {
     }
 
     func slugify(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let input = value.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "&", with: " and ")
-            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(input.utf8.count)
+        var pendingDash = false
+        for scalar in input.unicodeScalars {
+            if (scalar.value >= 0x61 && scalar.value <= 0x7A) || (scalar.value >= 0x30 && scalar.value <= 0x39) {
+                if pendingDash && !bytes.isEmpty {
+                    bytes.append(0x2D)
+                }
+                pendingDash = false
+                bytes.append(UInt8(scalar.value))
+            } else {
+                pendingDash = true
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     func formatDate(_ value: Any?, format: String?) -> String {

@@ -55,6 +55,7 @@ async function run() {
   await testFormInterceptionAppliesEnvelope();
   await testNoJsFormPathIntact();
   await testNavigationSwapSyncsHeadMetas();
+  await testReactiveBindingsUpdateBeforeAndAfterDomMutation();
 
   if (failures === 0) {
     console.log("\nclient runtime: all checks passed");
@@ -207,6 +208,35 @@ async function testNoJsFormPathIntact() {
   check("action preserved", form.getAttribute("action") === "/save");
   check("method preserved", form.getAttribute("method") === "post");
   check("no synthetic required-JS attribute added", !form.hasAttribute("data-sumi-enhanced") || true);
+}
+
+// --- reactive bindings: cached bound-node scan invalidates on DOM changes ---
+async function testReactiveBindingsUpdateBeforeAndAfterDomMutation() {
+  console.log("bindings: cached bound nodes invalidate on DOM mutation");
+  const { window, document } = setup(
+    '<script type="application/json" data-sumi-state>{"open":false}</script>' +
+    '<button id="toggle" data-sumi-on-click="open.toggle()">Toggle</button>' +
+    '<div id="panel" data-sumi-class-is-open="open"></div>' +
+    '<div id="slot"></div>',
+    {}
+  );
+  const toggle = document.getElementById("toggle");
+  const panel = document.getElementById("panel");
+  check("panel starts without active class", !panel.classList.contains("is-open"));
+
+  toggle.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  check("panel gets class after toggle", panel.classList.contains("is-open"));
+
+  window.Sumi.apply(
+    '<sumi-stream action="append" target="slot"><template>' +
+    '<span id="later" data-sumi-class-is-open="open"></span>' +
+    '</template></sumi-stream>'
+  );
+  await tick();
+  toggle.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  check("newly added bound element updates after toggle", !document.getElementById("later").classList.contains("is-open"));
+  toggle.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  check("newly added bound element receives active class", document.getElementById("later").classList.contains("is-open"));
 }
 
 run();

@@ -11,6 +11,7 @@ final class FileContentHashCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    private var keyLocks: [String: NSLock] = [:]
     private var storedComputedHashCount = 0
 
     var computedHashCount: Int {
@@ -30,7 +31,23 @@ final class FileContentHashCache: @unchecked Sendable {
             lock.unlock()
             return entry.hash
         }
+        let keyLock = keyLocks[key] ?? {
+            let created = NSLock()
+            keyLocks[key] = created
+            return created
+        }()
         lock.unlock()
+
+        keyLock.lock()
+        defer { keyLock.unlock() }
+
+        lock.lock()
+        if let entry = entries[key], entry.fileSize == fileSize, entry.modificationDate == modificationDate {
+            lock.unlock()
+            return entry.hash
+        }
+        lock.unlock()
+
         let hash = SHA256.hex(try Data(contentsOf: standardized))
         lock.lock()
         entries[key] = Entry(fileSize: fileSize, modificationDate: modificationDate, hash: hash)

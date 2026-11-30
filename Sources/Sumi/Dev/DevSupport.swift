@@ -55,21 +55,64 @@ public enum DevSupport {
     }
 
     public static func contentType(for file: String) -> String {
-        if file.hasSuffix(".html") { return "text/html; charset=utf-8" }
-        if file.hasSuffix(".js") || file.hasSuffix(".mjs") { return "text/javascript; charset=utf-8" }
-        if file.hasSuffix(".css") { return "text/css" }
-        if file.hasSuffix(".json") { return "application/json" }
-        if file.hasSuffix(".xml") { return "application/xml" }
-        if file.hasSuffix(".jpg") || file.hasSuffix(".jpeg") { return "image/jpeg" }
-        if file.hasSuffix(".png") { return "image/png" }
-        if file.hasSuffix(".webp") { return "image/webp" }
-        if file.hasSuffix(".svg") { return "image/svg+xml" }
-        if file.hasSuffix(".ico") { return "image/x-icon" }
-        if file.hasSuffix(".woff2") { return "font/woff2" }
-        if file.hasSuffix(".woff") { return "font/woff" }
-        if file.hasSuffix(".ttf") { return "font/ttf" }
-        if file.hasSuffix(".txt") { return "text/plain; charset=utf-8" }
+        let lower = file.lowercased()
+        if lower.hasSuffix(".html") { return "text/html; charset=utf-8" }
+        if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") { return "text/javascript; charset=utf-8" }
+        if lower.hasSuffix(".css") { return "text/css" }
+        if lower.hasSuffix(".json") { return "application/json" }
+        if lower.hasSuffix(".xml") { return "application/xml" }
+        if lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") { return "image/jpeg" }
+        if lower.hasSuffix(".png") { return "image/png" }
+        if lower.hasSuffix(".gif") { return "image/gif" }
+        if lower.hasSuffix(".webp") { return "image/webp" }
+        if lower.hasSuffix(".avif") { return "image/avif" }
+        if lower.hasSuffix(".svg") { return "image/svg+xml" }
+        if lower.hasSuffix(".ico") { return "image/x-icon" }
+        if lower.hasSuffix(".mp4") || lower.hasSuffix(".m4v") { return "video/mp4" }
+        if lower.hasSuffix(".webm") { return "video/webm" }
+        if lower.hasSuffix(".mov") { return "video/quicktime" }
+        if lower.hasSuffix(".ogv") { return "video/ogg" }
+        if lower.hasSuffix(".woff2") { return "font/woff2" }
+        if lower.hasSuffix(".woff") { return "font/woff" }
+        if lower.hasSuffix(".ttf") { return "font/ttf" }
+        if lower.hasSuffix(".txt") { return "text/plain; charset=utf-8" }
         return "application/octet-stream"
+    }
+
+    public enum ByteRangeResult: Equatable {
+        case none
+        case range(ClosedRange<Int>)
+        case unsatisfiable
+    }
+
+    public static func byteRange(header: String?, totalLength: Int) -> ByteRangeResult {
+        guard let header = header?.trimmingCharacters(in: .whitespacesAndNewlines), !header.isEmpty else {
+            return .none
+        }
+        guard header.lowercased().hasPrefix("bytes=") else { return .none }
+        let spec = String(header.dropFirst("bytes=".count))
+        guard !spec.contains(","), totalLength > 0 else {
+            return totalLength <= 0 ? .unsatisfiable : .none
+        }
+        let parts = spec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return .unsatisfiable }
+        let startPart = parts[0].trimmingCharacters(in: .whitespaces)
+        let endPart = parts[1].trimmingCharacters(in: .whitespaces)
+        if startPart.isEmpty {
+            guard let suffix = Int(endPart), suffix > 0 else { return .unsatisfiable }
+            let start = max(0, totalLength - suffix)
+            return .range(start...(totalLength - 1))
+        }
+        guard let start = Int(startPart), start >= 0, start < totalLength else {
+            return .unsatisfiable
+        }
+        if endPart.isEmpty {
+            return .range(start...(totalLength - 1))
+        }
+        guard let end = Int(endPart), end >= start else {
+            return .unsatisfiable
+        }
+        return .range(start...min(end, totalLength - 1))
     }
 
     public static func staticFilePath(for urlPathname: String) -> String {

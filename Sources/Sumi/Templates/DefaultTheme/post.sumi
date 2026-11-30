@@ -12,6 +12,11 @@
     @for photo in post.photos {<figure class="photo-tile">@image(photo, alt: post.alt | default(""), class: "u-photo")</figure>}
   </div>
   }
+  @if post.videos.size > 0 {
+  <div class="video-list entry-videos">
+    @for video in post.videos {<figure class="video-tile"><video class="u-video" controls playsinline preload="metadata" src="{video}" poster?="{post.poster}"></video></figure>}
+  </div>
+  }
   <div class="e-content">{post.html}</div>
   <footer class="entry-footer">
     @Categories(post)
