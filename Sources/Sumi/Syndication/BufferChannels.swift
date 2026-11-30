@@ -16,7 +16,8 @@ import Foundation
 public enum BufferChannels {
     /// Sumi's name for a service, keyed by Buffer's.
     static let aliasesByService: [String: String] = [
-        "twitter": "x"
+        "twitter": "x",
+        "youtubeshorts": "youtube"
     ]
 
     /// Services Sumi connects to directly, so offering them through Buffer
@@ -24,14 +25,16 @@ public enum BufferChannels {
     /// Sumi's own vocabulary, matching `SyndicationProviderName`.
     static let nativelySupported: Set<String> = ["mastodon", "bluesky", "pixelfed", "flickr"]
 
-    /// Services where a text-and-link post is not a sensible thing to send:
-    /// they need video Sumi never produces, or they publish by pushing a
-    /// reminder to a phone rather than posting.
-    static let unsupported: Set<String> = ["tiktok", "youtube", "youtubeshorts", "googlebusiness"]
+    /// Services where a personal-site post is not a sensible thing to send,
+    /// such as local business listings.
+    static let unsupported: Set<String> = ["googlebusiness"]
 
-    /// Services that carry a photo rather than a link, so only photo notes go to
-    /// them. Instagram and Pinterest reject text-only posts.
-    static let photoOnly: Set<String> = ["instagram", "pinterest"]
+    /// Services that carry a photo or video rather than a plain text link.
+    /// Instagram and Pinterest reject text-only posts.
+    static let mediaOnly: Set<String> = ["instagram", "pinterest"]
+
+    /// Services that specifically require a video attachment.
+    static let videoOnly: Set<String> = ["tiktok", "youtube"]
 
     /// Services built for long-form writing, which take the article itself
     /// rather than a headline pointing at it.
@@ -46,7 +49,10 @@ public enum BufferChannels {
     static let characterLimits: [String: Int] = [
         "linkedin": 3000,
         "x": 280,
-        "threads": 500
+        "threads": 500,
+        "tiktok": 2200,
+        "youtube": 5000,
+        "instagram": 2200
     ]
 
     public static func isLongForm(service: String) -> Bool {
@@ -79,8 +85,21 @@ public enum BufferChannels {
         unsupported.contains(token(forService: service))
     }
 
+    /// True when a service rejects text-only posts and needs a photo or video.
+    public static func requiresMedia(service: String) -> Bool {
+        let key = token(forService: service)
+        return mediaOnly.contains(key) || videoOnly.contains(key)
+    }
+
+    /// True when a service requires a photo (or visual media such as video on
+    /// Instagram and Pinterest).
     public static func requiresPhoto(service: String) -> Bool {
-        photoOnly.contains(token(forService: service))
+        mediaOnly.contains(token(forService: service))
+    }
+
+    /// True when a service requires a video attachment.
+    public static func requiresVideo(service: String) -> Bool {
+        videoOnly.contains(token(forService: service))
     }
 
     /// Whether Sumi offers this Buffer channel as a destination at all.

@@ -5,9 +5,7 @@ public enum Publish {
     public static func publishSite(
         root: URL,
         config: SumiConfig,
-        build: (URL, SumiConfig) throws -> Void = { root, config in
-            try SiteBuilder.build(root: root, config: config, log: { print($0) })
-        },
+        build: ((URL, SumiConfig) throws -> Void)? = nil,
         deploy: (URL, SumiConfig) async throws -> Void = { root, config in try await Deploy.deploySite(root: root, config: config) },
         syndicate: (URL, SumiConfig) async throws -> SyndicationSummary = { root, config in try await Syndicator.syndicateSite(root: root, config: config) },
         commit: (URL, SumiConfig) throws -> Void = { root, config in _ = try commitSyndicationChanges(root: root, config: config) },
@@ -15,7 +13,11 @@ public enum Publish {
     ) async throws -> SyndicationSummary {
         let publishStarted = Date()
         let buildStarted = Date()
-        try build(root, config)
+        if let build {
+            try build(root, config)
+        } else {
+            try SiteBuilder.build(root: root, config: config, log: { print($0) })
+        }
         log("Build completed in \(BuildFormatting.formatDuration(since: buildStarted)).")
 
         let deployStarted = Date()
@@ -25,13 +27,19 @@ public enum Publish {
         let syndicationStarted = Date()
         let result = try await syndicate(root, config)
         log("Syndication completed in \(BuildFormatting.formatDuration(since: syndicationStarted)). Published: \(result.published). Failed: \(result.failed).")
-        if result.changed {
+        if result.published > 0 {
             let rebuildStarted = Date()
-            try build(root, config)
+            if let build {
+                try build(root, config)
+            } else {
+                try SiteBuilder.build(root: root, config: config, options: .incremental, log: { print($0) })
+            }
             log("Post-syndication rebuild completed in \(BuildFormatting.formatDuration(since: rebuildStarted)).")
             let redeployStarted = Date()
             try await deploy(root, config)
             log("Post-syndication redeploy completed in \(BuildFormatting.formatDuration(since: redeployStarted)).")
+        }
+        if result.changed {
             let commitStarted = Date()
             try commit(root, config)
             log("Syndication commit completed in \(BuildFormatting.formatDuration(since: commitStarted)).")
@@ -60,7 +68,7 @@ public enum Publish {
             try commit(root, config)
             log("Syndication commit completed in \(BuildFormatting.formatDuration(since: commitStarted)).")
         }
-        try writeGitHubOutput(changed: result.changed, env: env)
+        try writeGitHubOutput(changed: result.published > 0, env: env)
         if result.failed > 0 {
             log("Syndication failed for \(result.failed) target\(result.failed == 1 ? "" : "s"); the failures are recorded in the post frontmatter. Remove a failed entry from a post's syndication block to try that target again.")
         }

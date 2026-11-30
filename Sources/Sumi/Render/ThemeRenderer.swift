@@ -10,6 +10,7 @@ struct ThemeRenderer: @unchecked Sendable {
     let pages: [NormalizedPage]
     let categories: [CategoryCollection]
     let photoPosts: [NormalizedPost]
+    let videoPosts: [NormalizedPost]
     let customCollections: [String: [CustomCollectionItem]]
     let data: [String: Any]
     let components: [String: String]
@@ -22,6 +23,7 @@ struct ThemeRenderer: @unchecked Sendable {
     let serializedPages: [[String: Any]]
     let serializedCategories: [[String: Any]]
     let serializedPhotoPosts: [[String: Any]]
+    let serializedVideoPosts: [[String: Any]]
     let serializedCollections: [String: Any]
     let serializedPostsByURL: [String: [String: Any]]
     let serializedPagesBySlug: [String: [String: Any]]
@@ -40,6 +42,7 @@ struct ThemeRenderer: @unchecked Sendable {
         pages: [NormalizedPage],
         categories: [CategoryCollection],
         photoPosts: [NormalizedPost],
+        videoPosts: [NormalizedPost] = [],
         customCollections: [String: [CustomCollectionItem]],
         data: [String: Any]
     ) throws {
@@ -50,6 +53,7 @@ struct ThemeRenderer: @unchecked Sendable {
         self.pages = pages
         self.categories = categories
         self.photoPosts = photoPosts
+        self.videoPosts = videoPosts
         self.customCollections = customCollections
         self.data = data
         self.themeTemplates = try ThemeRenderer.loadThemeTemplates(root: root, config: config)
@@ -73,10 +77,14 @@ struct ThemeRenderer: @unchecked Sendable {
         let serializedPhotoPosts = photoPosts.map {
             serializedPostsByURL[$0.canonicalUrl] ?? serializePost($0, timeZone: timeZone)
         }
+        let serializedVideoPosts = videoPosts.map {
+            serializedPostsByURL[$0.canonicalUrl] ?? serializePost($0, timeZone: timeZone)
+        }
         self.serializedPosts = serializedPosts
         self.serializedPages = serializedPages
         self.serializedCategories = serializedCategories
         self.serializedPhotoPosts = serializedPhotoPosts
+        self.serializedVideoPosts = serializedVideoPosts
         self.serializedPostsByURL = serializedPostsByURL
         self.serializedPagesBySlug = ThemeRenderer.index(serializedPages, by: pages.map(\.slug))
         self.serializedCategoriesBySlug = ThemeRenderer.index(
@@ -86,6 +94,7 @@ struct ThemeRenderer: @unchecked Sendable {
             "pages": self.serializedPages,
             "categories": self.serializedCategories,
             "photoPosts": self.serializedPhotoPosts,
+            "videoPosts": self.serializedVideoPosts,
         ]
         for (name, items) in customCollections {
             serializedCollections[name] = items.map { serializeCustomCollectionItem($0, timeZone: timeZone) }
@@ -146,12 +155,18 @@ struct ThemeRenderer: @unchecked Sendable {
     }
 
     func post(_ post: NormalizedPost) throws -> String {
-        try renderBody(
+        let defaultTitle: String
+        switch post.kind {
+        case .videoNote: defaultTitle = "Video note"
+        case .photoNote: defaultTitle = "Photo note"
+        case .article, .note: defaultTitle = "Note"
+        }
+        return try renderBody(
             "post",
             context: [
                 "post": serializedPost(post),
                 "meta": meta(
-                    title: post.title ?? (post.kind == .photoNote ? "Photo note" : "Note"),
+                    title: post.title ?? defaultTitle,
                     canonicalUrl: post.canonicalUrl, description: plainText(post.excerpt)),
             ])
     }
@@ -190,9 +205,7 @@ struct ThemeRenderer: @unchecked Sendable {
             fullContext[key] = value
         }
         let bodyResult = try sumiTemplate(template).renderResult(fullContext)
-        if bodyResult.html.range(
-            of: #"<!doctype html"#, options: [.regularExpression, .caseInsensitive]) != nil
-        {
+        if bodyResult.html.range(of: "<!doctype html", options: .caseInsensitive) != nil {
             return try injectSumiAssetsIfNeeded(bodyResult.html, result: bodyResult)
         }
         fullContext["content"] = SumiSafeHTML(bodyResult.html)
@@ -218,6 +231,7 @@ struct ThemeRenderer: @unchecked Sendable {
             "pages": serializedPages,
             "categories": serializedCategories,
             "photoPosts": serializedPhotoPosts,
+            "videoPosts": serializedVideoPosts,
             "now": ["year": currentYear],
             "asset": SumiFunction { call in
                 guard let first = sumiArgument(named: "path", in: call) ?? firstSumiArgument(call)
@@ -254,9 +268,10 @@ struct ThemeRenderer: @unchecked Sendable {
     }
 }
 
-final class RenderEmissionCache {
+final class RenderEmissionCache: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: String] = [:]
+    private var keyLocks: [String: NSLock] = [:]
 
     func value(for key: String) -> String? {
         lock.lock()
@@ -269,9 +284,41 @@ final class RenderEmissionCache {
         defer { lock.unlock() }
         values[key] = value
     }
+
+    func getOrCompute(for key: String, compute: () throws -> String) throws -> String {
+        lock.lock()
+        if let cached = values[key] {
+            lock.unlock()
+            return cached
+        }
+        let keyLock = keyLocks[key] ?? {
+            let created = NSLock()
+            keyLocks[key] = created
+            return created
+        }()
+        lock.unlock()
+
+        keyLock.lock()
+        defer { keyLock.unlock() }
+
+        lock.lock()
+        if let cached = values[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let computed = try compute()
+
+        lock.lock()
+        values[key] = computed
+        keyLocks.removeValue(forKey: key)
+        lock.unlock()
+        return computed
+    }
 }
 
-final class SumiTemplateCache {
+final class SumiTemplateCache: @unchecked Sendable {
     private let environment: SumiTemplateEnvironment
     private let lock = NSLock()
     private var templates: [String: SumiTemplate] = [:]
@@ -292,9 +339,10 @@ final class SumiTemplateCache {
     }
 }
 
-final class ImageDimensionCache {
+final class ImageDimensionCache: @unchecked Sendable {
     private let lock = NSLock()
-    private var values: [String: ImageDimensions] = [:]
+    private var values: [String: ImageDimensions?] = [:]
+    private var keyLocks: [String: NSLock] = [:]
 
     func dimensions(for url: URL, load: () throws -> ImageDimensions?) throws -> ImageDimensions? {
         let key = url.standardizedFileURL.path
@@ -303,13 +351,28 @@ final class ImageDimensionCache {
             lock.unlock()
             return cached
         }
+        let keyLock = keyLocks[key] ?? {
+            let created = NSLock()
+            keyLocks[key] = created
+            return created
+        }()
         lock.unlock()
-        let dimensions = try load()
-        if let dimensions {
-            lock.lock()
-            values[key] = dimensions
+
+        keyLock.lock()
+        defer { keyLock.unlock() }
+
+        lock.lock()
+        if let cached = values[key] {
             lock.unlock()
+            return cached
         }
+        lock.unlock()
+
+        let dimensions = try load()
+        lock.lock()
+        values[key] = dimensions
+        keyLocks.removeValue(forKey: key)
+        lock.unlock()
         return dimensions
     }
 }

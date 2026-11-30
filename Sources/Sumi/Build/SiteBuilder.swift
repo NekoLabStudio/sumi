@@ -56,8 +56,9 @@ public enum SiteBuilder {
             ContentLoader.groupPostsByCategory(posts)
         }
         let photoPosts = posts.filter(ContentLoader.isGalleryPhotoPost)
+        let videoPosts = posts.filter(ContentLoader.isVideoPost)
         let renderer = try timer.measure("prepared renderer") {
-            try ThemeRenderer(root: root, dist: dist, config: config, posts: posts, pages: pages, categories: categories, photoPosts: photoPosts, customCollections: customCollections, data: data)
+            try ThemeRenderer(root: root, dist: dist, config: config, posts: posts, pages: pages, categories: categories, photoPosts: photoPosts, videoPosts: videoPosts, customCollections: customCollections, data: data)
         }
         let postsPerPage = config.pagination?.postsPerPage ?? 20
 

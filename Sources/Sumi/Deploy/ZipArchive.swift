@@ -43,65 +43,82 @@ enum ZipArchive {
             throw SumiError.io("Build output directory does not contain any files to deploy.")
         }
 
-        var output = Data()
-        var centralDirectory = Data()
-        for entry in entries {
+        let prepared = try BuildConcurrency.map(entries) { entry -> PreparedEntry in
             let name = Data(entry.name.utf8)
             try validateSize(name.count, label: "ZIP file name")
             try validateSize(entry.bytes.count, label: entry.name)
+            return PreparedEntry(
+                name: name,
+                bytes: entry.bytes,
+                crc: CRC32.checksum(entry.bytes),
+                flags: entry.name.allSatisfy(\.isASCII) ? 0 : 0x800
+            )
+        }
+
+        let centralDirectorySize = prepared.reduce(0) { $0 + 46 + $1.name.count }
+        let localEntriesSize = prepared.reduce(0) { $0 + 30 + $1.name.count + $1.bytes.count }
+        var output = Data(capacity: localEntriesSize + centralDirectorySize + 22)
+        var centralDirectory = Data(capacity: centralDirectorySize)
+
+        for entry in prepared {
             let offset = output.count
             try validateSize(offset, label: "ZIP offset")
-            let crc = CRC32.checksum(entry.bytes)
-            let flags: UInt16 = entry.name.allSatisfy(\.isASCII) ? 0 : 0x800
 
             output.appendUInt32(0x04034b50)
             output.appendUInt16(20)
-            output.appendUInt16(flags)
+            output.appendUInt16(entry.flags)
             output.appendUInt16(0)
             output.appendUInt16(0)
             output.appendUInt16(0)
-            output.appendUInt32(crc)
+            output.appendUInt32(entry.crc)
             output.appendUInt32(UInt32(entry.bytes.count))
             output.appendUInt32(UInt32(entry.bytes.count))
-            output.appendUInt16(UInt16(name.count))
+            output.appendUInt16(UInt16(entry.name.count))
             output.appendUInt16(0)
-            output.append(name)
+            output.append(entry.name)
             output.append(entry.bytes)
 
             centralDirectory.appendUInt32(0x02014b50)
             centralDirectory.appendUInt16(unixVersionMadeBy)
             centralDirectory.appendUInt16(20)
-            centralDirectory.appendUInt16(flags)
+            centralDirectory.appendUInt16(entry.flags)
             centralDirectory.appendUInt16(0)
             centralDirectory.appendUInt16(0)
             centralDirectory.appendUInt16(0)
-            centralDirectory.appendUInt32(crc)
+            centralDirectory.appendUInt32(entry.crc)
             centralDirectory.appendUInt32(UInt32(entry.bytes.count))
             centralDirectory.appendUInt32(UInt32(entry.bytes.count))
-            centralDirectory.appendUInt16(UInt16(name.count))
+            centralDirectory.appendUInt16(UInt16(entry.name.count))
             centralDirectory.appendUInt16(0)
             centralDirectory.appendUInt16(0)
             centralDirectory.appendUInt16(0)
             centralDirectory.appendUInt16(0)
             centralDirectory.appendUInt32(unixRegularFileAttributes)
             centralDirectory.appendUInt32(UInt32(offset))
-            centralDirectory.append(name)
+            centralDirectory.append(entry.name)
         }
 
         let centralDirectoryOffset = output.count
         try validateSize(centralDirectoryOffset, label: "ZIP central directory offset")
         try validateSize(centralDirectory.count, label: "ZIP central directory")
-        try validateEntryCount(entries.count)
+        try validateEntryCount(prepared.count)
         output.append(centralDirectory)
         output.appendUInt32(0x06054b50)
         output.appendUInt16(0)
         output.appendUInt16(0)
-        output.appendUInt16(UInt16(entries.count))
-        output.appendUInt16(UInt16(entries.count))
+        output.appendUInt16(UInt16(prepared.count))
+        output.appendUInt16(UInt16(prepared.count))
         output.appendUInt32(UInt32(centralDirectory.count))
         output.appendUInt32(UInt32(centralDirectoryOffset))
         output.appendUInt16(0)
         return output
+    }
+
+    private struct PreparedEntry: Sendable {
+        var name: Data
+        var bytes: Data
+        var crc: UInt32
+        var flags: UInt16
     }
 
     /// Unix host byte so extractors treat names as raw UTF-8 instead of CP437.
@@ -125,9 +142,14 @@ enum ZipArchive {
 private enum CRC32 {
     static func checksum(_ data: Data) -> UInt32 {
         var crc: UInt32 = 0xffffffff
-        for byte in data {
-            let index = Int((crc ^ UInt32(byte)) & 0xff)
-            crc = table[index] ^ (crc >> 8)
+        data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            table.withUnsafeBufferPointer { tablePtr in
+                for byte in bytes {
+                    let index = Int((crc ^ UInt32(byte)) & 0xff)
+                    crc = tablePtr[index] ^ (crc >> 8)
+                }
+            }
         }
         return crc ^ 0xffffffff
     }

@@ -1,5 +1,5 @@
 @component PostCard(post, showAuthor = true, showReadMore = true) {
-  <li class="post-list-item h-entry" class:note-card="{!post.title}" class:photo-card="{post.photos.size > 0}">
+  <li class="post-list-item h-entry" class:note-card="{!post.title}" class:photo-card="{post.photos.size > 0}" class:video-card="{post.videos.size > 0}">
     <div class="post-date">
       <a class="post-meta u-url" href="{post.urlPath}">
         <time class="dt-published" datetime="{post.dateIso}">{post.dateDisplay}</time>
@@ -17,6 +17,11 @@
       @for photo in post.photos {<a class="photo-tile" href="{post.urlPath}">@image(photo, alt: post.alt | default(""), class: "u-photo")</a>}
     </div>
     }
+    @if post.videos.size > 0 {
+    <div class="video-list">
+      @for video in post.videos {<figure class="video-tile"><video class="u-video" controls playsinline preload="metadata" src="{video}" poster?="{post.poster}"></video></figure>}
+    </div>
+    }
     @if post.excerpt {
     <div class="p-summary">{post.excerpt}</div>
     @if showReadMore {
@@ -30,6 +35,11 @@
     @if post.photos.size > 0 {
     <div class="photo-grid" data-count="{post.photos.size}">
       @for photo in post.photos {<a class="photo-tile" href="{post.urlPath}">@image(photo, alt: post.alt | default(""), class: "u-photo")</a>}
+    </div>
+    }
+    @if post.videos.size > 0 {
+    <div class="video-list">
+      @for video in post.videos {<figure class="video-tile"><video class="u-video" controls playsinline preload="metadata" src="{video}" poster?="{post.poster}"></video></figure>}
     </div>
     }
     <div class="e-content">{post.html}</div>

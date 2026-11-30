@@ -72,26 +72,40 @@ enum ThemeDateFormatting {
 }
 
 func serializePost(_ post: NormalizedPost, timeZone: TimeZone) -> [String: Any] {
-    [
+    let defaultTitle: String
+    switch post.kind {
+    case .videoNote: defaultTitle = "Video note"
+    case .photoNote: defaultTitle = "Photo note"
+    case .article, .note: defaultTitle = "Note"
+    }
+    let dateDisplay = ContentLoader.dateDisplay(post.date, timeZone: timeZone)
+    let dateLongDisplay = ContentLoader.dateLongDisplay(post.date, timeZone: timeZone)
+    return [
         "slug": post.slug,
         "kind": post.kind.rawValue,
         "title": post.title ?? "",
-        "displayTitle": post.title ?? (post.kind == .photoNote ? "Photo note" : "Note"),
+        "displayTitle": post.title ?? defaultTitle,
         "html": SumiSafeHTML(post.html),
         "excerpt": SumiSafeHTML(post.excerpt),
         "hasMore": post.hasMore,
         "dateIso": ThemeDateFormatting.iso8601String(from: post.date),
-        "dateDisplay": ContentLoader.dateDisplay(post.date, timeZone: timeZone),
-        "dateLongDisplay": ContentLoader.dateLongDisplay(post.date, timeZone: timeZone),
-        "date_long_display": ContentLoader.dateLongDisplay(post.date, timeZone: timeZone),
+        "dateDisplay": dateDisplay,
+        "dateLongDisplay": dateLongDisplay,
+        "date_long_display": dateLongDisplay,
         "lastmodIso": post.lastmod.map { ThemeDateFormatting.iso8601String(from: $0) } ?? "",
         "urlPath": post.urlPath,
         "canonicalUrl": post.canonicalUrl,
         "photos": post.photos,
         "firstImage": post.firstImage ?? "",
+        "videos": post.videos,
+        "firstVideo": post.firstVideo ?? "",
+        "poster": post.poster ?? "",
         "alt": post.alt ?? "",
         "categories": post.categories,
-        "categoryLinks": post.categories.map { ["name": $0, "slug": ContentLoader.slugifyCategory($0), "url": "/categories/\(ContentLoader.slugifyCategory($0))/"] },
+        "categoryLinks": post.categories.map { category -> [String: String] in
+            let slug = ContentLoader.slugifyCategory(category)
+            return ["name": category, "slug": slug, "url": "/categories/\(slug)/"]
+        },
         "syndicationUrls": post.syndicationUrls
     ]
 }
@@ -131,10 +145,12 @@ func serializeCustomCollectionItem(_ item: CustomCollectionItem, timeZone: TimeZ
     output["html"] = SumiSafeHTML(item.html)
     output["content"] = SumiSafeHTML(item.html)
     if let date = item.frontmatter["date"]?.string.flatMap(ContentLoader.parseDate) {
+        let dateDisplay = ContentLoader.dateDisplay(date, timeZone: timeZone)
+        let dateLongDisplay = ContentLoader.dateLongDisplay(date, timeZone: timeZone)
         output["dateIso"] = ThemeDateFormatting.iso8601String(from: date)
-        output["dateDisplay"] = ContentLoader.dateDisplay(date, timeZone: timeZone)
-        output["dateLongDisplay"] = ContentLoader.dateLongDisplay(date, timeZone: timeZone)
-        output["date_long_display"] = ContentLoader.dateLongDisplay(date, timeZone: timeZone)
+        output["dateDisplay"] = dateDisplay
+        output["dateLongDisplay"] = dateLongDisplay
+        output["date_long_display"] = dateLongDisplay
     }
     return output
 }

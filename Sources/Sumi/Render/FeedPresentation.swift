@@ -9,13 +9,15 @@ struct FeedPresentation {
 extension ThemeRenderer {
     func xmlFeed(posts: [NormalizedPost], title: String? = nil, path: String = "/feed.xml", category: CategoryCollection? = nil) throws -> String {
         let initial = try renderXMLFeed(posts: posts, title: title, path: path, presentationScriptSrc: "", category: category)
-        let presentation = try feedPresentation(from: initial.result)
+        guard let presentation = try feedPresentation(from: initial.result) else {
+            return initial.result.html.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let final = try renderXMLFeed(
             posts: posts,
             title: title,
             path: path,
-            presentationScriptSrc: presentation?.scriptSrc ?? "",
-            presentationStyleHrefs: presentation?.styleHrefs ?? [],
+            presentationScriptSrc: presentation.scriptSrc,
+            presentationStyleHrefs: presentation.styleHrefs,
             category: category
         )
         return final.result.html.trimmingCharacters(in: .whitespacesAndNewlines)

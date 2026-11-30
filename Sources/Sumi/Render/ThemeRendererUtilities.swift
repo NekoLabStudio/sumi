@@ -35,13 +35,29 @@ extension ThemeRenderer {
         ]
     }
 
+    private static let blockBreakRegex = try! NSRegularExpression(
+        pattern: #"<(br|/p|/div|/li|/h[1-6]|/blockquote)\b[^>]*>"#,
+        options: [.caseInsensitive]
+    )
+    private static let htmlTagRegex = try! NSRegularExpression(pattern: #"<[^>]+>"#)
+    private static let whitespaceRegex = try! NSRegularExpression(pattern: #"\s+"#)
+
     func plainText(_ html: String) -> String {
-        html.replacingOccurrences(
-            of: #"<(br|/p|/div|/li|/h[1-6]|/blockquote)\b[^>]*>"#, with: " ",
-            options: [.regularExpression, .caseInsensitive]
+        let step1 = Self.blockBreakRegex.stringByReplacingMatches(
+            in: html,
+            range: NSRange(html.startIndex..., in: html),
+            withTemplate: " "
         )
-        .replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
-        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+        let step2 = Self.htmlTagRegex.stringByReplacingMatches(
+            in: step1,
+            range: NSRange(step1.startIndex..., in: step1),
+            withTemplate: " "
+        )
+        let step3 = Self.whitespaceRegex.stringByReplacingMatches(
+            in: step2,
+            range: NSRange(step2.startIndex..., in: step2),
+            withTemplate: " "
+        )
+        return step3.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

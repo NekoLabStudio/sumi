@@ -10,6 +10,7 @@ public struct SyndicationContext {
     public var now: () -> Date
     public var nonce: () -> String
     public var sleep: (TimeInterval) async throws -> Void
+    let cache: SyndicationRunCache
 
     public init(
         root: URL,
@@ -27,6 +28,68 @@ public struct SyndicationContext {
         self.now = now
         self.nonce = nonce
         self.sleep = sleep
+        self.cache = SyndicationRunCache()
+    }
+}
+
+final class SyndicationRunCache: @unchecked Sendable {
+    struct MastodonLimits: Sendable {
+        var image: MediaLimit
+        var videoBytes: Int
+    }
+
+    struct BlueskySession: Sendable {
+        var accessJwt: String
+        var did: String
+        var handle: String
+        var pdsBase: String
+    }
+
+    struct BufferChannel: Sendable {
+        var id: String
+        var name: String?
+        var service: String
+    }
+
+    private let lock = NSLock()
+    private var mastodonLimitsByInstance: [String: MastodonLimits] = [:]
+    private var blueskySessionsByKey: [String: BlueskySession] = [:]
+    private var bufferChannelsByKey: [String: [BufferChannel]] = [:]
+
+    func mastodonLimits(for instance: String) -> MastodonLimits? {
+        lock.lock()
+        defer { lock.unlock() }
+        return mastodonLimitsByInstance[instance]
+    }
+
+    func setMastodonLimits(_ limits: MastodonLimits, for instance: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        mastodonLimitsByInstance[instance] = limits
+    }
+
+    func blueskySession(for key: String) -> BlueskySession? {
+        lock.lock()
+        defer { lock.unlock() }
+        return blueskySessionsByKey[key]
+    }
+
+    func setBlueskySession(_ session: BlueskySession, for key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        blueskySessionsByKey[key] = session
+    }
+
+    func bufferChannels(for key: String) -> [BufferChannel]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return bufferChannelsByKey[key]
+    }
+
+    func setBufferChannels(_ channels: [BufferChannel], for key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        bufferChannelsByKey[key] = channels
     }
 }
 
@@ -36,12 +99,18 @@ public enum SyndicationProviders {
         case .mastodon, .bluesky:
             return true
         case .flickr, .pixelfed:
-            return post.kind == .photoNote
+            return post.kind == .photoNote || post.kind == .videoNote
         case .buffer:
             guard let service = target.service else { return false }
-            // Instagram and Pinterest carry the photo rather than a link, so a
-            // post with no image has nothing to send them.
-            if BufferChannels.requiresPhoto(service: service) { return post.kind == .photoNote }
+            // TikTok and YouTube require a video attachment.
+            if BufferChannels.requiresVideo(service: service) {
+                return post.firstVideo != nil
+            }
+            // Instagram and Pinterest carry a photo or video rather than a plain
+            // text link, so a text-only post has nothing to send them.
+            if BufferChannels.requiresMedia(service: service) {
+                return post.kind == .photoNote || post.kind == .videoNote
+            }
             // Long-form services take articles. An untitled note is an aside,
             // and sending it there would be posting to the wrong room.
             if BufferChannels.isLongForm(service: service) { return post.title?.isEmpty == false }
@@ -107,32 +176,69 @@ public enum SyndicationProviders {
         guard let mediaURL = URL(string: "\(instance)\(mediaPath)"), let statusesURL = URL(string: "\(instance)/api/v1/statuses") else {
             return .failed("\(instanceVariable) is not a valid URL: \(instance)")
         }
-        let limit = try await mastodonMediaLimit(instance: instance, context: context)
         var mediaIDs: [String] = []
-        for photoPath in post.sourcePhotos {
-            let prepared = try SyndicationMedia.prepareImage(source: URL(fileURLWithPath: photoPath), limit: limit)
-            let boundary = "SumiBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-            var form = MultipartForm(boundary: boundary)
-            form.addFile(name: "file", filename: prepared.filename, mimeType: prepared.mimeType, bytes: prepared.bytes)
-            if let alt = post.alt { form.addField(name: "description", value: alt) }
-            var request = URLRequest(url: mediaURL)
-            request.httpMethod = "POST"
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            request.httpBody = form.body()
-            let upload = try await context.http(request)
-            guard (200..<300).contains(upload.statusCode) else {
-                return .failed("\(label) media upload returned \(upload.statusCode).")
-            }
-            guard let json = try JSONSerialization.jsonObject(with: upload.body) as? [String: Any], let id = json["id"] as? String else {
-                return .failed("\(label) media upload did not return a media id.")
-            }
-            if upload.statusCode == 202 {
-                guard try await mastodonMediaProcessed(id: id, instance: instance, token: token, context: context) else {
-                    return .failed("\(label) did not finish processing media \(id) in time.")
+        if !post.sourceVideos.isEmpty {
+            let videoLimit = try await mastodonVideoLimit(instance: instance, context: context)
+            for videoPath in post.sourceVideos {
+                let videoURL = URL(fileURLWithPath: videoPath)
+                let bytes = try Data(contentsOf: videoURL)
+                guard bytes.count <= videoLimit else {
+                    return .failed("\(label) video \(videoURL.lastPathComponent) exceeds the instance's \(videoLimit / (1024 * 1024)) MB video size limit.")
                 }
+                var form = HTTPMultipartForm()
+                form.addFile(name: "file", filename: videoURL.lastPathComponent, mimeType: Mime.fromPath(videoPath), bytes: bytes)
+                if let posterPath = post.sourcePoster,
+                   FileManager.default.fileExists(atPath: posterPath),
+                   let posterBytes = try? Data(contentsOf: URL(fileURLWithPath: posterPath)) {
+                    let posterURL = URL(fileURLWithPath: posterPath)
+                    form.addFile(name: "thumbnail", filename: posterURL.lastPathComponent, mimeType: Mime.fromPath(posterPath), bytes: posterBytes)
+                }
+                if let alt = post.alt { form.addField(name: "description", value: alt) }
+                var request = URLRequest(url: mediaURL)
+                request.httpMethod = "POST"
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                request.setValue("multipart/form-data; boundary=\(form.boundary)", forHTTPHeaderField: "Content-Type")
+                request.httpBody = form.body()
+                let upload = try await context.http(request)
+                guard (200..<300).contains(upload.statusCode) else {
+                    return .failed("\(label) video upload returned \(upload.statusCode).")
+                }
+                guard let json = try JSONSerialization.jsonObject(with: upload.body) as? [String: Any], let id = json["id"] as? String else {
+                    return .failed("\(label) video upload did not return a media id.")
+                }
+                if upload.statusCode == 202 {
+                    guard try await mastodonMediaProcessed(id: id, instance: instance, token: token, maxAttempts: 30, delay: 2, context: context) else {
+                        return .failed("\(label) did not finish processing video \(id) in time.")
+                    }
+                }
+                mediaIDs.append(id)
             }
-            mediaIDs.append(id)
+        } else if !post.sourcePhotos.isEmpty {
+            let limit = try await mastodonMediaLimit(instance: instance, context: context)
+            for photoPath in post.sourcePhotos {
+                let prepared = try SyndicationMedia.prepareImage(source: URL(fileURLWithPath: photoPath), limit: limit)
+                var form = HTTPMultipartForm()
+                form.addFile(name: "file", filename: prepared.filename, mimeType: prepared.mimeType, bytes: prepared.bytes)
+                if let alt = post.alt { form.addField(name: "description", value: alt) }
+                var request = URLRequest(url: mediaURL)
+                request.httpMethod = "POST"
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                request.setValue("multipart/form-data; boundary=\(form.boundary)", forHTTPHeaderField: "Content-Type")
+                request.httpBody = form.body()
+                let upload = try await context.http(request)
+                guard (200..<300).contains(upload.statusCode) else {
+                    return .failed("\(label) media upload returned \(upload.statusCode).")
+                }
+                guard let json = try JSONSerialization.jsonObject(with: upload.body) as? [String: Any], let id = json["id"] as? String else {
+                    return .failed("\(label) media upload did not return a media id.")
+                }
+                if upload.statusCode == 202 {
+                    guard try await mastodonMediaProcessed(id: id, instance: instance, token: token, context: context) else {
+                        return .failed("\(label) did not finish processing media \(id) in time.")
+                    }
+                }
+                mediaIDs.append(id)
+            }
         }
         var request = URLRequest(url: statusesURL)
         request.httpMethod = "POST"
@@ -147,14 +253,21 @@ public enum SyndicationProviders {
         return SyndicationResult(status: .published, fields: [
             "id": json?["id"] as? String,
             "url": json?["url"] as? String,
-            "publishedAt": ISO8601DateFormatter().string(from: context.now())
+            "publishedAt": ThemeDateFormatting.iso8601String(from: context.now())
         ].compactMapValues { $0 })
     }
 
-    private static func mastodonMediaProcessed(id: String, instance: String, token: String, context: SyndicationContext) async throws -> Bool {
+    private static func mastodonMediaProcessed(
+        id: String,
+        instance: String,
+        token: String,
+        maxAttempts: Int = 10,
+        delay: TimeInterval = 1,
+        context: SyndicationContext
+    ) async throws -> Bool {
         guard let url = URL(string: "\(instance)/api/v1/media/\(id)") else { return false }
-        for _ in 0..<10 {
-            try await context.sleep(1)
+        for _ in 0..<maxAttempts {
+            try await context.sleep(delay)
             var request = URLRequest(url: url)
             request.httpMethod = "GET"
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -165,9 +278,18 @@ public enum SyndicationProviders {
         return false
     }
 
-    private static func mastodonMediaLimit(instance: String, context: SyndicationContext) async throws -> MediaLimit {
-        let fallback = MediaLimit(maxBytes: 10 * 1024 * 1024, maxDimension: 4096)
-        guard let url = URL(string: "\(instance)/api/v2/instance") else { return fallback }
+    private static func mastodonInstanceLimits(instance: String, context: SyndicationContext) async -> SyndicationRunCache.MastodonLimits {
+        if let cached = context.cache.mastodonLimits(for: instance) {
+            return cached
+        }
+        let fallback = SyndicationRunCache.MastodonLimits(
+            image: MediaLimit(maxBytes: 10 * 1024 * 1024, maxDimension: 4096),
+            videoBytes: 40 * 1024 * 1024
+        )
+        guard let url = URL(string: "\(instance)/api/v2/instance") else {
+            context.cache.setMastodonLimits(fallback, for: instance)
+            return fallback
+        }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         let response = try? await context.http(request)
@@ -175,19 +297,33 @@ public enum SyndicationProviders {
               let json = try? JSONSerialization.jsonObject(with: response.body) as? [String: Any],
               let configuration = json["configuration"] as? [String: Any],
               let media = configuration["media_attachments"] as? [String: Any] else {
+            context.cache.setMastodonLimits(fallback, for: instance)
             return fallback
         }
-        let maxBytes = media["image_size_limit"] as? Int ?? fallback.maxBytes
+        let maxBytes = media["image_size_limit"] as? Int ?? fallback.image.maxBytes
         let matrix = media["image_matrix_limit"] as? Int
-        return MediaLimit(maxBytes: maxBytes, maxDimension: matrix.map { Int(Double($0).squareRoot()) } ?? fallback.maxDimension)
+        let videoBytes = media["video_size_limit"] as? Int ?? fallback.videoBytes
+        let limits = SyndicationRunCache.MastodonLimits(
+            image: MediaLimit(maxBytes: maxBytes, maxDimension: matrix.map { Int(Double($0).squareRoot()) } ?? fallback.image.maxDimension),
+            videoBytes: videoBytes
+        )
+        context.cache.setMastodonLimits(limits, for: instance)
+        return limits
     }
 
-    private static func publishBluesky(post: NormalizedPost, context: SyndicationContext) async throws -> SyndicationResult {
-        guard let identifier = context.env["BLUESKY_IDENTIFIER"], !identifier.isEmpty,
-              let password = context.env["BLUESKY_APP_PASSWORD"], !password.isEmpty else {
-            return .failed("Missing Bluesky credentials.")
-        }
+    private static func mastodonVideoLimit(instance: String, context: SyndicationContext) async throws -> Int {
+        await mastodonInstanceLimits(instance: instance, context: context).videoBytes
+    }
 
+    private static func mastodonMediaLimit(instance: String, context: SyndicationContext) async throws -> MediaLimit {
+        await mastodonInstanceLimits(instance: instance, context: context).image
+    }
+
+    private static func blueskySession(identifier: String, password: String, context: SyndicationContext) async throws -> SyndicationRunCache.BlueskySession? {
+        let cacheKey = "\(identifier)\0\(password)"
+        if let cached = context.cache.blueskySession(for: cacheKey) {
+            return cached
+        }
         let session = try await jsonRequest(
             url: "https://bsky.social/xrpc/com.atproto.server.createSession",
             method: "POST",
@@ -196,39 +332,77 @@ public enum SyndicationProviders {
             context: context
         )
         guard let accessJwt = session["accessJwt"] as? String, let did = session["did"] as? String else {
-            return .failed("Bluesky login did not return a session.")
+            return nil
         }
         let handle = (session["handle"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? did
+        let resolved = SyndicationRunCache.BlueskySession(
+            accessJwt: accessJwt,
+            did: did,
+            handle: handle,
+            pdsBase: blueskyPDSURL(from: session)
+        )
+        context.cache.setBlueskySession(resolved, for: cacheKey)
+        return resolved
+    }
 
-        var images: [[String: Any]] = []
-        for photoPath in post.sourcePhotos.prefix(4) {
-            let media = try SyndicationMedia.prepareImage(source: URL(fileURLWithPath: photoPath), limit: MediaLimit(maxBytes: 1_000_000, maxDimension: 2000))
-            var upload = URLRequest(url: URL(string: "https://bsky.social/xrpc/com.atproto.repo.uploadBlob")!)
-            upload.httpMethod = "POST"
-            upload.setValue("Bearer \(accessJwt)", forHTTPHeaderField: "Authorization")
-            upload.setValue(media.mimeType, forHTTPHeaderField: "Content-Type")
-            upload.httpBody = media.bytes
-            let response = try await context.http(upload)
-            guard (200..<300).contains(response.statusCode),
-                  let json = try? JSONSerialization.jsonObject(with: response.body) as? [String: Any],
-                  let blob = json["blob"] as? [String: Any] else {
-                return .failed("Bluesky media upload returned \(response.statusCode)\(errorDetail(in: response.body)).")
+    private static func publishBluesky(post: NormalizedPost, context: SyndicationContext) async throws -> SyndicationResult {
+        guard let identifier = context.env["BLUESKY_IDENTIFIER"], !identifier.isEmpty,
+              let password = context.env["BLUESKY_APP_PASSWORD"], !password.isEmpty else {
+            return .failed("Missing Bluesky credentials.")
+        }
+
+        guard let session = try await blueskySession(identifier: identifier, password: password, context: context) else {
+            return .failed("Bluesky login did not return a session.")
+        }
+        let accessJwt = session.accessJwt
+        let did = session.did
+        let handle = session.handle
+
+        var embed: [String: Any]?
+        if let videoPath = post.sourceVideos.first {
+            let videoEmbed = try await uploadBlueskyVideo(
+                videoPath: videoPath,
+                alt: post.alt,
+                did: did,
+                pdsBase: session.pdsBase,
+                accessJwt: accessJwt,
+                context: context
+            )
+            embed = videoEmbed
+        } else {
+            var images: [[String: Any]] = []
+            for photoPath in post.sourcePhotos.prefix(4) {
+                let media = try SyndicationMedia.prepareImage(source: URL(fileURLWithPath: photoPath), limit: MediaLimit(maxBytes: 1_000_000, maxDimension: 2000))
+                var upload = URLRequest(url: URL(string: "https://bsky.social/xrpc/com.atproto.repo.uploadBlob")!)
+                upload.httpMethod = "POST"
+                upload.setValue("Bearer \(accessJwt)", forHTTPHeaderField: "Authorization")
+                upload.setValue(media.mimeType, forHTTPHeaderField: "Content-Type")
+                upload.httpBody = media.bytes
+                let response = try await context.http(upload)
+                guard (200..<300).contains(response.statusCode),
+                      let json = try? JSONSerialization.jsonObject(with: response.body) as? [String: Any],
+                      let blob = json["blob"] as? [String: Any] else {
+                    return .failed("Bluesky media upload returned \(response.statusCode)\(errorDetail(in: response.body)).")
+                }
+                images.append(["alt": post.alt ?? "", "image": blob])
             }
-            images.append(["alt": post.alt ?? "", "image": blob])
+            if !images.isEmpty {
+                embed = ["$type": "app.bsky.embed.images", "images": images]
+            }
         }
 
         let text = blueskyText(for: post)
         var record: [String: Any] = [
             "$type": "app.bsky.feed.post",
             "text": text,
-            "createdAt": ISO8601DateFormatter().string(from: context.now())
+            "createdAt": ThemeDateFormatting.iso8601String(from: context.now())
         ]
         let facets = blueskyLinkFacets(in: text)
         if !facets.isEmpty {
             record["facets"] = facets
         }
-        if !images.isEmpty {
-            record["embed"] = ["$type": "app.bsky.embed.images", "images": images]
+        if let embed {
+            record["embed"] = embed
         }
         let result = try await jsonRequest(
             url: "https://bsky.social/xrpc/com.atproto.repo.createRecord",
@@ -246,8 +420,109 @@ public enum SyndicationProviders {
             "uri": uri,
             "cid": cid,
             "url": "https://bsky.app/profile/\(handle)/post/\(id)",
-            "publishedAt": ISO8601DateFormatter().string(from: context.now())
+            "publishedAt": ThemeDateFormatting.iso8601String(from: context.now())
         ].compactMapValues { $0 })
+    }
+
+    private static func uploadBlueskyVideo(
+        videoPath: String,
+        alt: String?,
+        did: String,
+        pdsBase: String,
+        accessJwt: String,
+        context: SyndicationContext
+    ) async throws -> [String: Any] {
+        let videoURL = URL(fileURLWithPath: videoPath)
+        let bytes = try Data(contentsOf: videoURL)
+        let maxVideoBytes = 100 * 1024 * 1024
+        guard bytes.count <= maxVideoBytes else {
+            throw SumiError.io("Bluesky video \(videoURL.lastPathComponent) exceeds the 100 MB limit.")
+        }
+
+        let pdsHost = URL(string: pdsBase)?.host ?? "bsky.social"
+        let aud = "did:web:\(pdsHost)"
+        let encodedAud = aud.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? aud
+        let serviceAuth = try await jsonRequest(
+            url: "\(pdsBase)/xrpc/com.atproto.server.getServiceAuth?aud=\(encodedAud)&lxm=com.atproto.repo.uploadBlob",
+            method: "GET",
+            body: nil,
+            headers: ["Authorization": "Bearer \(accessJwt)"],
+            context: context
+        )
+        guard let serviceToken = serviceAuth["token"] as? String, !serviceToken.isEmpty else {
+            throw SumiError.io("Bluesky did not return a service auth token for video upload.")
+        }
+
+        let encodedDid = did.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? did
+        let encodedName = videoURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "video.mp4"
+        var upload = URLRequest(url: URL(string: "https://video.bsky.app/xrpc/app.bsky.video.uploadVideo?did=\(encodedDid)&name=\(encodedName)")!)
+        upload.httpMethod = "POST"
+        upload.setValue("Bearer \(serviceToken)", forHTTPHeaderField: "Authorization")
+        upload.setValue(Mime.fromPath(videoPath), forHTTPHeaderField: "Content-Type")
+        upload.httpBody = bytes
+        let uploadResponse = try await context.http(upload)
+        guard (200..<300).contains(uploadResponse.statusCode),
+              let uploadJson = try? JSONSerialization.jsonObject(with: uploadResponse.body) as? [String: Any] else {
+            throw SumiError.io("Bluesky video upload returned \(uploadResponse.statusCode)\(errorDetail(in: uploadResponse.body)).")
+        }
+
+        let initialJob = (uploadJson["jobStatus"] as? [String: Any]) ?? uploadJson
+        let blob: [String: Any]
+        if let readyBlob = initialJob["blob"] as? [String: Any] {
+            blob = readyBlob
+        } else if let jobId = initialJob["jobId"] as? String, !jobId.isEmpty {
+            blob = try await pollBlueskyVideoJob(jobId: jobId, serviceToken: serviceToken, context: context)
+        } else {
+            throw SumiError.io("Bluesky video upload did not return a job id or blob.")
+        }
+
+        var embed: [String: Any] = [
+            "$type": "app.bsky.embed.video",
+            "video": blob
+        ]
+        if let alt, !alt.isEmpty {
+            embed["alt"] = alt
+        }
+        return embed
+    }
+
+    private static func blueskyPDSURL(from session: [String: Any]) -> String {
+        if let didDoc = session["didDoc"] as? [String: Any],
+           let services = didDoc["service"] as? [[String: Any]],
+           let pds = services.first(where: { ($0["id"] as? String) == "#atproto_pds" }),
+           let endpoint = pds["serviceEndpoint"] as? String,
+           !endpoint.isEmpty {
+            return endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        return "https://bsky.social"
+    }
+
+    private static func pollBlueskyVideoJob(
+        jobId: String,
+        serviceToken: String,
+        context: SyndicationContext
+    ) async throws -> [String: Any] {
+        let encodedJobId = jobId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? jobId
+        for _ in 0..<30 {
+            try await context.sleep(2)
+            let response = try await jsonRequest(
+                url: "https://video.bsky.app/xrpc/app.bsky.video.getJobStatus?jobId=\(encodedJobId)",
+                method: "GET",
+                body: nil,
+                headers: ["Authorization": "Bearer \(serviceToken)"],
+                context: context
+            )
+            let jobStatus = (response["jobStatus"] as? [String: Any]) ?? response
+            if let blob = jobStatus["blob"] as? [String: Any] {
+                return blob
+            }
+            let state = jobStatus["state"] as? String ?? ""
+            if state == "JOB_STATE_FAILED" {
+                let reason = (jobStatus["error"] as? String) ?? (jobStatus["message"] as? String) ?? "unknown error"
+                throw SumiError.io("Bluesky video processing failed: \(reason)")
+            }
+        }
+        throw SumiError.io("Bluesky did not finish processing video job \(jobId) in time.")
     }
 
     static func blueskyText(for post: NormalizedPost) -> String {
@@ -264,11 +539,13 @@ public enum SyndicationProviders {
         return String(text.prefix(limit))
     }
 
+    private static let blueskyLinkRegex = try! NSRegularExpression(pattern: #"https?://[^\s<>()\[\]{}"]+"#)
+    private static let flickrPhotoIdRegex = try! NSRegularExpression(pattern: #"<photoid>([^<]+)</photoid>"#)
+    private static let oauthAllowedCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+
     private static func blueskyLinkFacets(in text: String) -> [[String: Any]] {
-        let pattern = #"https?://[^\s<>()\[\]{}"]+"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let ns = text as NSString
-        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+        return blueskyLinkRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
             guard let range = Range(match.range, in: text) else { return nil }
             var end = range.upperBound
             while end > range.lowerBound, let scalar = text[..<end].unicodeScalars.last, ".!?,:;".unicodeScalars.contains(scalar) {
@@ -292,8 +569,8 @@ public enum SyndicationProviders {
     }
 
     private static func publishFlickr(post: NormalizedPost, context: SyndicationContext) async throws -> SyndicationResult {
-        guard let photoPath = post.sourcePhotos.first else {
-            return .failed("Flickr syndication requires a photo.")
+        guard let mediaPath = post.sourceVideos.first ?? post.sourcePhotos.first else {
+            return .failed("Flickr syndication requires a photo or video.")
         }
         guard let apiKey = context.env["FLICKR_API_KEY"], let apiSecret = context.env["FLICKR_API_SECRET"],
               let accessToken = context.env["FLICKR_ACCESS_TOKEN"], let accessSecret = context.env["FLICKR_ACCESS_SECRET"],
@@ -320,26 +597,61 @@ public enum SyndicationProviders {
         params["description"] = text
         params["oauth_signature"] = oauthSignature(method: "POST", url: uploadURL, params: params, apiSecret: apiSecret, accessSecret: accessSecret)
 
-        let bytes = try Data(contentsOf: URL(fileURLWithPath: photoPath))
-        let boundary = "SumiBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-        var form = MultipartForm(boundary: boundary)
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: mediaPath))
+        var form = HTTPMultipartForm()
         for (key, value) in params { form.addField(name: key, value: value) }
-        form.addFile(name: "photo", filename: URL(fileURLWithPath: photoPath).lastPathComponent, mimeType: Mime.fromPath(photoPath), bytes: bytes)
+        form.addFile(name: "photo", filename: URL(fileURLWithPath: mediaPath).lastPathComponent, mimeType: Mime.fromPath(mediaPath), bytes: bytes)
         var request = URLRequest(url: URL(string: uploadURL)!)
         request.httpMethod = "POST"
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("multipart/form-data; boundary=\(form.boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = form.body()
         let response = try await context.http(request)
         let xml = String(data: response.body, encoding: .utf8) ?? ""
         guard (200..<300).contains(response.statusCode), xml.contains("stat=\"ok\"") else {
             return .failed("Flickr upload failed: \(String(xml.prefix(200)))")
         }
-        let id = xml.firstMatch(#"<photoid>([^<]+)</photoid>"#)
+        let id = xml.firstMatch(flickrPhotoIdRegex)
         return SyndicationResult(status: .published, fields: [
             "id": id,
             "url": id.map { "https://www.flickr.com/photo.gne?id=\($0)" },
-            "publishedAt": ISO8601DateFormatter().string(from: context.now())
+            "publishedAt": ThemeDateFormatting.iso8601String(from: context.now())
         ].compactMapValues { $0 })
+    }
+
+    private static func bufferChannels(key: String, context: SyndicationContext) async throws -> [SyndicationRunCache.BufferChannel]? {
+        if let cached = context.cache.bufferChannels(for: key) {
+            return cached
+        }
+        let organizations = try await bufferQuery(
+            "query { account { organizations { id } } }",
+            key: key,
+            context: context
+        )
+        let organizationIDs = ((organizations["account"] as? [String: Any])?["organizations"] as? [[String: Any]] ?? [])
+            .compactMap { $0["id"] as? String }
+        guard !organizationIDs.isEmpty else {
+            return nil
+        }
+
+        var channels: [SyndicationRunCache.BufferChannel] = []
+        for organizationID in organizationIDs {
+            // The variable must be declared as Buffer's own OrganizationId
+            // scalar: the server rejects a String! declaration outright, even
+            // though the value is a plain string either way.
+            let response = try await bufferQuery(
+                "query($organizationId: OrganizationId!) { channels(input: { organizationId: $organizationId }) { id name service } }",
+                variables: ["organizationId": organizationID],
+                key: key,
+                context: context
+            )
+            for raw in response["channels"] as? [[String: Any]] ?? [] {
+                guard let id = raw["id"] as? String,
+                      let service = raw["service"] as? String else { continue }
+                channels.append(SyndicationRunCache.BufferChannel(id: id, name: raw["name"] as? String, service: service))
+            }
+        }
+        context.cache.setBufferChannels(channels, for: key)
+        return channels
     }
 
     /// Publishes through Buffer, which fronts several networks behind one key.
@@ -356,36 +668,14 @@ public enum SyndicationProviders {
             return .failed("Missing Buffer credentials.")
         }
 
-        let organizations = try await bufferQuery(
-            "query { account { organizations { id } } }",
-            key: key,
-            context: context
-        )
-        let organizationIDs = ((organizations["account"] as? [String: Any])?["organizations"] as? [[String: Any]] ?? [])
-            .compactMap { $0["id"] as? String }
-        guard !organizationIDs.isEmpty else {
+        guard let candidates = try await bufferChannels(key: key, context: context) else {
             return .failed("Buffer did not return an organisation for this key.")
         }
 
-        var candidates: [[String: Any]] = []
-        for organizationID in organizationIDs {
-            // The variable must be declared as Buffer's own OrganizationId
-            // scalar: the server rejects a String! declaration outright, even
-            // though the value is a plain string either way.
-            let response = try await bufferQuery(
-                "query($organizationId: OrganizationId!) { channels(input: { organizationId: $organizationId }) { id name service } }",
-                variables: ["organizationId": organizationID],
-                key: key,
-                context: context
-            )
-            candidates.append(contentsOf: response["channels"] as? [[String: Any]] ?? [])
-        }
-
         let matches = candidates.filter { channel in
-            guard let channelService = channel["service"] as? String,
-                  BufferChannels.matches(token: service, service: channelService) else { return false }
+            guard BufferChannels.matches(token: service, service: channel.service) else { return false }
             guard let account = target.account else { return true }
-            return (channel["name"] as? String)?.caseInsensitiveCompare(account) == .orderedSame
+            return channel.name?.caseInsensitiveCompare(account) == .orderedSame
         }
         // Never fall back to another channel on the same service: posting to a
         // second account someone also manages is worse than not posting.
@@ -395,10 +685,9 @@ public enum SyndicationProviders {
 
         var published: [String] = []
         for channel in matches {
-            guard let channelID = channel["id"] as? String else { continue }
             var input: [String: Any] = [
                 "text": bufferText(for: post, service: service),
-                "channelId": channelID,
+                "channelId": channel.id,
                 // Publish outright rather than letting Buffer fall back to
                 // pushing a reminder to a phone, which would turn publishing
                 // into a chore nobody was told about. A channel that cannot
@@ -406,18 +695,34 @@ public enum SyndicationProviders {
                 "schedulingType": "automaticPublishing",
                 "mode": "shareNow"
             ]
-            // A photo note is its picture, so the picture goes with it. A titled
-            // article is not: its link carries the site's own preview image, and
-            // attaching a copy would show the same picture twice in one post.
-            if post.kind == .photoNote || BufferChannels.requiresPhoto(service: service) {
-                guard let imageURL = bufferImageURL(for: post) else {
-                    return .failed("\(target.rawValue) needs an image and this post has none.")
+            // A video post or video-only channel (such as TikTok or YouTube)
+            // attaches the video by public URL. A photo note or photo/media-only
+            // channel attaches the image. A titled article with no video leaves
+            // imagery to its link preview so the picture is not shown twice.
+            if post.kind == .videoNote || BufferChannels.requiresVideo(service: service) || (post.firstVideo != nil && post.title == nil) {
+                guard let videoURL = bufferVideoURL(for: post) else {
+                    return .failed("\(target.rawValue) needs a video and this post has none.")
                 }
-                var image: [String: Any] = ["url": imageURL]
-                if let alt = post.alt, !alt.isEmpty {
-                    image["metadata"] = ["altText": alt]
+                input["assets"] = [["video": ["url": videoURL]]]
+                if let metadata = bufferVideoMetadata(for: post, service: service) {
+                    input["metadata"] = metadata
                 }
-                input["assets"] = [["image": image]]
+            } else if post.kind == .photoNote || BufferChannels.requiresMedia(service: service) {
+                if let videoURL = bufferVideoURL(for: post) {
+                    input["assets"] = [["video": ["url": videoURL]]]
+                    if let metadata = bufferVideoMetadata(for: post, service: service) {
+                        input["metadata"] = metadata
+                    }
+                } else {
+                    guard let imageURL = bufferImageURL(for: post) else {
+                        return .failed("\(target.rawValue) needs an image and this post has none.")
+                    }
+                    var image: [String: Any] = ["url": imageURL]
+                    if let alt = post.alt, !alt.isEmpty {
+                        image["metadata"] = ["altText": alt]
+                    }
+                    input["assets"] = [["image": image]]
+                }
             }
             let response = try await bufferQuery(
                 "mutation($input: CreatePostInput!) { createPost(input: $input) { post { id } } }",
@@ -433,7 +738,7 @@ public enum SyndicationProviders {
 
         return SyndicationResult(status: .published, fields: [
             "id": published.joined(separator: ","),
-            "publishedAt": ISO8601DateFormatter().string(from: context.now())
+            "publishedAt": ThemeDateFormatting.iso8601String(from: context.now())
         ])
     }
 
@@ -451,6 +756,48 @@ public enum SyndicationProviders {
         guard let reference = post.firstImage, !reference.isEmpty else { return nil }
         guard let base = URL(string: post.canonicalUrl) else { return nil }
         return URL(string: reference, relativeTo: base)?.absoluteURL.absoluteString
+    }
+
+    static func bufferVideoURL(for post: NormalizedPost) -> String? {
+        guard let reference = post.firstVideo, !reference.isEmpty else { return nil }
+        guard let base = URL(string: post.canonicalUrl) else { return nil }
+        return URL(string: reference, relativeTo: base)?.absoluteURL.absoluteString
+    }
+
+    static func bufferVideoMetadata(for post: NormalizedPost, service: String) -> [String: Any]? {
+        switch BufferChannels.token(forService: service) {
+        case "youtube":
+            let rawTitle = post.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallback = SyndicationText.markdownToText(post.parsed.body)
+                .components(separatedBy: .newlines)
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidate = (rawTitle?.isEmpty == false ? rawTitle : nil)
+                ?? (fallback?.isEmpty == false ? fallback : nil)
+                ?? post.slug
+            let title = candidate.count > 100 ? String(candidate.prefix(99)) + "…" : candidate
+            return [
+                "youtube": [
+                    "title": title,
+                    "type": "short"
+                ]
+            ]
+        case "tiktok":
+            return [
+                "tiktok": [
+                    "type": "post"
+                ]
+            ]
+        case "instagram":
+            return [
+                "instagram": [
+                    "type": "reel",
+                    "shouldShareToFeed": true
+                ]
+            ]
+        default:
+            return nil
+        }
     }
 
     private static func bufferQuery(
@@ -489,11 +836,13 @@ public enum SyndicationProviders {
         return json["data"] as? [String: Any] ?? [:]
     }
 
-    private static func jsonRequest(url: String, method: String, body: [String: Any], headers: [String: String], context: SyndicationContext) async throws -> [String: Any] {
+    private static func jsonRequest(url: String, method: String, body: [String: Any]?, headers: [String: String], context: SyndicationContext) async throws -> [String: Any] {
         var request = URLRequest(url: URL(string: url)!)
         request.httpMethod = method
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        if let body {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
         let response = try await context.http(request)
         guard (200..<300).contains(response.statusCode) else {
             throw SumiError.io("\(url) returned \(response.statusCode)\(errorDetail(in: response.body)).")
@@ -527,29 +876,7 @@ public enum SyndicationProviders {
     }
 
     private static func oauthEncode(_ value: String) -> String {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-    }
-}
-
-private struct MultipartForm {
-    var boundary: String
-    private var parts: [Data] = []
-
-    init(boundary: String) {
-        self.boundary = boundary
-    }
-
-    mutating func addField(name: String, value: String) {
-        parts.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
-    }
-
-    mutating func addFile(name: String, filename: String, mimeType: String, bytes: Data) {
-        parts.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"; filename=\"\(filename)\"\r\nContent-Type: \(mimeType)\r\n\r\n".utf8) + bytes + Data("\r\n".utf8))
-    }
-
-    func body() -> Data {
-        parts.reduce(Data(), +) + Data("--\(boundary)--\r\n".utf8)
+        value.addingPercentEncoding(withAllowedCharacters: oauthAllowedCharacters) ?? value
     }
 }
 
@@ -570,8 +897,7 @@ private enum HMACSHA1 {
 }
 
 private extension String {
-    func firstMatch(_ pattern: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    func firstMatch(_ regex: NSRegularExpression) -> String? {
         let ns = self as NSString
         guard let match = regex.firstMatch(in: self, range: NSRange(location: 0, length: ns.length)), match.numberOfRanges > 1 else { return nil }
         return ns.substring(with: match.range(at: 1))

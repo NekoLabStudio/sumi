@@ -23,3 +23,7 @@ Add the listed environment variable names as GitLab CI/CD variables. The exact l
 ## Saving syndication links
 
 When syndication adds links to your posts, the pipeline commits them back to the repository, which requires GitLab to allow the pipeline token to push. See [Saving syndication links](index.md#saving-syndication-links) for how this works.
+
+## Automatic Sumi updates
+
+`sumi init` also creates `.gitlab/update.yml`, which `.gitlab-ci.yml` includes automatically while it exists. Add a Pipeline Schedule in GitLab to run `./sumi update` on your chosen cadence. Delete `.gitlab/update.yml` if you prefer to update Sumi manually; `./sumi migrate` and `./sumi update` will not recreate it.

@@ -70,6 +70,8 @@ public enum AdapterSupport {
         case "facebook": "Facebook"
         case "instagram": "Instagram"
         case "pinterest": "Pinterest"
+        case "tiktok": "TikTok"
+        case "youtube": "YouTube"
         case let other: other.prefix(1).uppercased() + other.dropFirst()
         }
     }
@@ -227,10 +229,18 @@ public enum AdapterSupport {
                   - run: ./sumi publish
             """)
         case .gitlabCi:
+            let optionalUpdateInclude = """
+            include:
+              - local: .gitlab/update.yml
+                rules:
+                  - exists:
+                      - .gitlab/update.yml
+            """
             if config.deploy?.provider == .gitlabPages {
                 let outputDir = config.build?.output ?? "dist"
                 return GeneratedFile(path: ".gitlab-ci.yml", content: """
                 image: ubuntu:24.04
+                \(optionalUpdateInclude)
                 stages:
                   - deploy
                   - syndicate
@@ -245,6 +255,8 @@ public enum AdapterSupport {
                   - apt-get install -y --no-install-recommends ca-certificates curl tar
                 pages:
                   stage: deploy
+                  rules:
+                    - if: $CI_PIPELINE_SOURCE != "schedule"
                   script:
                     - ./sumi build
                     - ./sumi deploy
@@ -255,6 +267,8 @@ public enum AdapterSupport {
                   publish: \(outputDir)
                 syndicate:
                   stage: syndicate
+                  rules:
+                    - if: $CI_PIPELINE_SOURCE != "schedule"
                   needs:
                     - job: pages
                       artifacts: false
@@ -265,6 +279,7 @@ public enum AdapterSupport {
             }
             return GeneratedFile(path: ".gitlab-ci.yml", content: """
             image: ubuntu:24.04
+            \(optionalUpdateInclude)
             variables:
               XDG_CACHE_HOME: "$CI_PROJECT_DIR/.cache"
             cache:
@@ -275,6 +290,8 @@ public enum AdapterSupport {
               - apt-get update
               - apt-get install -y --no-install-recommends ca-certificates curl tar
             publish:
+              rules:
+                - if: $CI_PIPELINE_SOURCE != "schedule"
               script:
                 - ./sumi publish
                 - ./sumi cache clean
@@ -301,6 +318,102 @@ public enum AdapterSupport {
                       apt-get update
                       apt-get install -y --no-install-recommends ca-certificates curl tar\(setupSteps)
                   - run: ./sumi publish
+                  - run: ./sumi cache clean
+            """)
+        }
+    }
+
+    /// Optional scheduled workflow that keeps a site's pinned Sumi version up to
+    /// date. Created only by `sumi init`: deleting it opts out permanently, and
+    /// `sumi migrate` / `sumi update` never recreate it.
+    public static func updateWorkflowFile(config: SumiConfig) -> GeneratedFile? {
+        guard let provider = config.ci?.provider else { return nil }
+        switch provider {
+        case .githubActions:
+            return GeneratedFile(path: ".github/workflows/update.yml", content: """
+            name: Update Sumi
+            on:
+              workflow_dispatch:
+              schedule:
+                - cron: "20 6 * * 1"
+            permissions:
+              contents: write
+              actions: write
+            jobs:
+              update:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v6
+                  - name: Update Sumi
+                    run: ./sumi update
+                  - name: Commit and publish the update
+                    env:
+                      GH_TOKEN: ${{ github.token }}
+                    run: |
+                      if [ -z "$(git status --porcelain)" ]; then
+                        echo "Already up to date."
+                        exit 0
+                      fi
+                      git config user.name "github-actions[bot]"
+                      git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                      git add -A
+                      git commit -m "Update Sumi"
+                      git push
+                      gh workflow run publish.yml --ref main
+            """)
+        case .gitlabCi:
+            return GeneratedFile(path: ".gitlab/update.yml", content: """
+            update-sumi:
+              stage: deploy
+              rules:
+                - if: $CI_PIPELINE_SOURCE == "schedule"
+              script:
+                - apt-get install -y --no-install-recommends git
+                - ./sumi update
+                - |
+                  if [ -z "$(git status --porcelain)" ]; then
+                    echo "Already up to date."
+                    exit 0
+                  fi
+                  git config user.name "GitLab CI"
+                  git config user.email "gitlab-ci@example.invalid"
+                  git add -A
+                  git commit -m "Update Sumi"
+                  git remote set-url origin "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
+                  git push origin "HEAD:${CI_COMMIT_BRANCH}"
+                - ./sumi cache clean
+            """)
+        case .forgejoActions:
+            return GeneratedFile(path: ".forgejo/workflows/update.yml", content: """
+            name: Update Sumi
+            on:
+              workflow_dispatch:
+              schedule:
+                - cron: "20 6 * * 1"
+            jobs:
+              update:
+                runs-on: docker
+                container:
+                  image: ubuntu:24.04
+                steps:
+                  - uses: actions/checkout@v6
+                  - name: Install wrapper dependencies
+                    run: |
+                      apt-get update
+                      apt-get install -y --no-install-recommends ca-certificates curl tar git
+                  - name: Update Sumi
+                    run: ./sumi update
+                  - name: Commit update
+                    run: |
+                      if [ -z "$(git status --porcelain)" ]; then
+                        echo "Already up to date."
+                        exit 0
+                      fi
+                      git config user.name "Forgejo Actions"
+                      git config user.email "forgejo-actions@example.invalid"
+                      git add -A
+                      git commit -m "Update Sumi"
+                      git push origin "HEAD:${FORGEJO_REF_NAME:-main}"
                   - run: ./sumi cache clean
             """)
         }

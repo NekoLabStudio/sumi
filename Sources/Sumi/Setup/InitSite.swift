@@ -230,6 +230,9 @@ public enum SiteInitializer {
         if let workflow = AdapterSupport.workflowFile(config: config) {
             files[workflow.path] = workflow.content
         }
+        if let updateWorkflow = AdapterSupport.updateWorkflowFile(config: config) {
+            files[updateWorkflow.path] = updateWorkflow.content
+        }
         return files
     }
 

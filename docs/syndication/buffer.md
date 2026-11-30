@@ -1,6 +1,6 @@
 # Buffer
 
-Buffer is a service that publishes to several social networks from one account. Connecting it to Sumi once reaches X, LinkedIn, Threads, Facebook, Instagram and Pinterest, without a separate developer account for each.
+Buffer is a service that publishes to several social networks from one account. Connecting it to Sumi once reaches X, LinkedIn, Threads, Facebook, Instagram, Pinterest, TikTok and YouTube, without a separate developer account for each.
 
 Mastodon, Bluesky, Pixelfed and Flickr are not offered through Buffer. Sumi publishes to those directly, and going through Buffer as well would post twice.
 
@@ -46,9 +46,9 @@ syndicate:
 
 ## Network names
 
-Use `x`, `linkedin`, `threads`, `facebook`, `instagram` and `pinterest`. Buffer's own name for a network is also accepted, so `buffer:twitter` works and means the same as `buffer:x`.
+Use `x`, `linkedin`, `threads`, `facebook`, `instagram`, `pinterest`, `tiktok` and `youtube`. Buffer's own name for a network is also accepted, so `buffer:twitter` means the same as `buffer:x`, and `buffer:youtubeshorts` maps to `buffer:youtube`.
 
-TikTok, YouTube Shorts and Google Business Profile are not supported. The first two want video, and Google Business Profile publishes by sending a reminder to your phone rather than posting.
+Google Business Profile is not supported because it is designed for local business updates rather than personal posts.
 
 ## What gets posted
 
@@ -58,9 +58,11 @@ LinkedIn gets the post itself: the body first, then the title and the link at th
 
 LinkedIn rejects anything over 3,000 characters, so a longer post is cut to fit. The cut lands on a paragraph break where one is close enough, otherwise between words, and the title and link always survive. That is around 500 words; posts longer than that go out as an excerpt.
 
-Instagram and Pinterest carry a picture rather than a link, so only photo notes go to them. The post's first image is used.
+Instagram and Pinterest carry a photo or video rather than a plain text link, so only photo notes and video notes go to them. The post's first photo or video is used. On Instagram, video notes are published as Reels shared to your feed.
 
-Photo notes attach their picture everywhere. Titled articles do not: their link already shows your site's own preview image, and attaching a copy would put the same picture in the post twice. Buffer fetches media from your site by URL; syndication runs after the deploy, so the images are already published.
+TikTok and YouTube require a video, so only posts with a video go to them. YouTube posts are published as Shorts using the post's title (or its opening text when untitled).
+
+Photo notes and video notes attach their media everywhere. Titled articles with only photos leave imagery to their link preview, so the picture is not shown twice. Buffer fetches media from your site by URL; syndication runs after the deploy, so photos and videos are already published.
 
 Everything publishes immediately rather than joining your Buffer queue.
 

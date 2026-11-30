@@ -29,26 +29,22 @@ extension ThemeRenderer {
         var seen = Set<String>()
         for style in styles {
             let cacheKey = styleCacheKey(style)
-            if let cached = emittedStyleCache.value(for: cacheKey) {
-                guard seen.insert(cached).inserted else { continue }
-                hrefs.append(cached)
-                continue
+            let href = try emittedStyleCache.getOrCompute(for: cacheKey) {
+                var css = try cssContent(for: style)
+                if style.scoped, let attribute = style.scopeAttribute {
+                    css = SumiCSSScoper.scope(css, attribute: attribute)
+                }
+                let data = Data(css.utf8)
+                let hash = String(SHA256.hex(data).prefix(12))
+                let baseName = styleBaseName(style)
+                let fileName = "\(baseName)-\(hash).css"
+                let output = dist.appendingPathComponent("assets/sumi/\(fileName)")
+                if !FileManager.default.fileExists(atPath: output.path) {
+                    try write(css, to: output)
+                }
+                return "/assets/sumi/\(fileName)"
             }
-            var css = try cssContent(for: style)
-            if style.scoped, let attribute = style.scopeAttribute {
-                css = SumiCSSScoper.scope(css, attribute: attribute)
-            }
-            let data = Data(css.utf8)
-            let hash = String(SHA256.hex(data).prefix(12))
-            let baseName = styleBaseName(style)
-            let fileName = "\(baseName)-\(hash).css"
-            let href = "/assets/sumi/\(fileName)"
             guard seen.insert(href).inserted else { continue }
-            let output = dist.appendingPathComponent("assets/sumi/\(fileName)")
-            if !FileManager.default.fileExists(atPath: output.path) {
-                try write(css, to: output)
-            }
-            emittedStyleCache.set(href, for: cacheKey)
             hrefs.append(href)
         }
         return hrefs
@@ -93,10 +89,21 @@ extension ThemeRenderer {
     }
 
     func slugifyAssetName(_ name: String, fallback: String = "style") -> String {
-        let slug = name.lowercased()
-            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return slug.isEmpty ? fallback : slug
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(name.utf8.count)
+        var pendingDash = false
+        for scalar in name.lowercased().unicodeScalars {
+            if (scalar.value >= 0x61 && scalar.value <= 0x7A) || (scalar.value >= 0x30 && scalar.value <= 0x39) {
+                if pendingDash && !bytes.isEmpty {
+                    bytes.append(0x2D) // '-'
+                }
+                pendingDash = false
+                bytes.append(UInt8(scalar.value))
+            } else {
+                pendingDash = true
+            }
+        }
+        return bytes.isEmpty ? fallback : String(decoding: bytes, as: UTF8.self)
     }
 
     func write(_ content: String, to url: URL) throws {
@@ -127,9 +134,13 @@ extension ThemeRenderer {
     }
 
     func writeSumiRuntimeIfNeeded() throws {
-        let output = dist.appendingPathComponent("assets/sumi-runtime.js")
-        guard !FileManager.default.fileExists(atPath: output.path) else { return }
-        try write(SumiBrowserRuntime.javaScript, to: output)
+        _ = try emittedScriptCache.getOrCompute(for: "__sumi_runtime__") {
+            let output = dist.appendingPathComponent("assets/sumi-runtime.js")
+            if !FileManager.default.fileExists(atPath: output.path) {
+                try write(SumiBrowserRuntime.javaScript, to: output)
+            }
+            return "/assets/sumi-runtime.js"
+        }
     }
 
     func sumiNavigationScripts(_ navigation: [SumiNavigationResource]) throws -> String {
@@ -171,26 +182,22 @@ extension ThemeRenderer {
         var seen = Set<String>()
         for script in scripts {
             let cacheKey = scriptCacheKey(script)
-            if let cached = emittedScriptCache.value(for: cacheKey) {
-                guard seen.insert(cached).inserted else { continue }
-                srcs.append(cached)
-                continue
+            let src = try emittedScriptCache.getOrCompute(for: cacheKey) {
+                var js = try jsContent(for: script)
+                if script.scoped, let attribute = script.scopeAttribute {
+                    js = scopedScript(js, attribute: attribute)
+                }
+                let data = Data(js.utf8)
+                let hash = String(SHA256.hex(data).prefix(12))
+                let baseName = scriptBaseName(script)
+                let fileName = "\(baseName)-\(hash).js"
+                let output = dist.appendingPathComponent("assets/sumi/\(fileName)")
+                if !FileManager.default.fileExists(atPath: output.path) {
+                    try write(js, to: output)
+                }
+                return "/assets/sumi/\(fileName)"
             }
-            var js = try jsContent(for: script)
-            if script.scoped, let attribute = script.scopeAttribute {
-                js = scopedScript(js, attribute: attribute)
-            }
-            let data = Data(js.utf8)
-            let hash = String(SHA256.hex(data).prefix(12))
-            let baseName = scriptBaseName(script)
-            let fileName = "\(baseName)-\(hash).js"
-            let src = "/assets/sumi/\(fileName)"
             guard seen.insert(src).inserted else { continue }
-            let output = dist.appendingPathComponent("assets/sumi/\(fileName)")
-            if !FileManager.default.fileExists(atPath: output.path) {
-                try write(js, to: output)
-            }
-            emittedScriptCache.set(src, for: cacheKey)
             srcs.append(src)
         }
         return srcs

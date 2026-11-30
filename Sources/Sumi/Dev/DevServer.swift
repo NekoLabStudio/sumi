@@ -148,7 +148,7 @@ public final class DevServer: @unchecked Sendable {
             return
         }
 
-        if rebuildOnRequest { rebuildIfNeeded() }
+        if rebuildOnRequest && shouldCheckRebuild(for: request.pathOnly) { rebuildIfNeeded() }
         let includeBody = request.method != "HEAD"
         if DevSupport.isReservedPath(request.pathOnly) {
             if request.pathOnly == DevSupport.changesPath {
@@ -178,8 +178,34 @@ public final class DevServer: @unchecked Sendable {
         let contentType = DevSupport.contentType(for: file.path)
         if contentType.hasPrefix("text/html") {
             body = DevSupport.injectingLiveReload(into: body, token: currentBuildToken())
+            writeResponse(client, status: 200, contentType: contentType, body: body, includeBody: includeBody)
+            return
         }
-        writeResponse(client, status: 200, contentType: contentType, body: body, includeBody: includeBody)
+        switch DevSupport.byteRange(header: request.rangeHeader, totalLength: body.count) {
+        case .none:
+            writeResponse(client, status: 200, contentType: contentType, body: body, includeBody: includeBody, acceptRanges: true)
+        case .range(let range):
+            let slice = Data(body[range.lowerBound...range.upperBound])
+            writeResponse(
+                client,
+                status: 206,
+                contentType: contentType,
+                body: slice,
+                includeBody: includeBody,
+                acceptRanges: true,
+                contentRange: "bytes \(range.lowerBound)-\(range.upperBound)/\(body.count)"
+            )
+        case .unsatisfiable:
+            writeResponse(
+                client,
+                status: 416,
+                contentType: "text/plain; charset=utf-8",
+                body: Data(),
+                includeBody: false,
+                acceptRanges: true,
+                contentRange: "bytes */\(body.count)"
+            )
+        }
     }
 
     private func currentBuildToken() -> String {
@@ -201,6 +227,20 @@ public final class DevServer: @unchecked Sendable {
             Thread.sleep(forTimeInterval: changePollInterval)
             if rebuildOnRequest { rebuildIfNeeded() }
         }
+    }
+
+    private static let staticAssetExtensions: Set<String> = [
+        "css", "js", "mjs", "map",
+        "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico",
+        "mp4", "m4v", "webm", "mov", "ogv", "mp3", "ogg", "wav",
+        "woff", "woff2", "ttf", "otf", "eot"
+    ]
+
+    private func shouldCheckRebuild(for path: String) -> Bool {
+        if DevSupport.isReservedPath(path) { return true }
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        guard !ext.isEmpty else { return true }
+        return !Self.staticAssetExtensions.contains(ext)
     }
 
     private func writeRedirect(_ client: Int32, status: Int, location: String, includeBody: Bool = true) {
@@ -228,7 +268,7 @@ public final class DevServer: @unchecked Sendable {
         }
         do {
             try SiteBuilder.build(root: root, config: config, options: .incremental)
-            inputSignature = try? DevInputSnapshot.signature(root: root, config: config)
+            inputSignature = currentSignature
             buildCounter += 1
         } catch {
             log("Rebuild failed: \(error)")
@@ -262,15 +302,33 @@ public final class DevServer: @unchecked Sendable {
         guard let requestLine = lines.first else { return nil }
         let parts = requestLine.split(separator: " ", maxSplits: 2).map(String.init)
         guard parts.count >= 2 else { return nil }
+        let rangeHeader = lines.dropFirst()
+            .first { $0.lowercased().hasPrefix("range:") }
+            .map { String($0.split(separator: ":", maxSplits: 1).last ?? "").trimmingCharacters(in: .whitespaces) }
         let body = Data(data[headerRange.upperBound...])
-        return HTTPRequest(method: parts[0], path: parts[1], body: body.isEmpty ? nil : body)
+        return HTTPRequest(method: parts[0], path: parts[1], rangeHeader: rangeHeader, body: body.isEmpty ? nil : body)
     }
 
-    private func writeResponse(_ client: Int32, status: Int, contentType: String, body: Data, includeBody: Bool = true, cacheControl: String? = nil) {
+    private func writeResponse(
+        _ client: Int32,
+        status: Int,
+        contentType: String,
+        body: Data,
+        includeBody: Bool = true,
+        cacheControl: String? = nil,
+        acceptRanges: Bool = false,
+        contentRange: String? = nil
+    ) {
         let reason = statusReason(status)
         var header = "HTTP/1.1 \(status) \(reason)\r\n"
         header += "Content-Type: \(contentType)\r\n"
         header += "Content-Length: \(body.count)\r\n"
+        if acceptRanges {
+            header += "Accept-Ranges: bytes\r\n"
+        }
+        if let contentRange {
+            header += "Content-Range: \(contentRange)\r\n"
+        }
         if let cacheControl {
             header += "Cache-Control: \(cacheControl)\r\n"
         }
@@ -300,10 +358,12 @@ public final class DevServer: @unchecked Sendable {
     private func statusReason(_ status: Int) -> String {
         switch status {
         case 200: "OK"
+        case 206: "Partial Content"
         case 304: "Not Modified"
         case 308: "Permanent Redirect"
         case 400: "Bad Request"
         case 404: "Not Found"
+        case 416: "Range Not Satisfiable"
         default: "OK"
         }
     }
@@ -312,6 +372,7 @@ public final class DevServer: @unchecked Sendable {
 private struct HTTPRequest {
     var method: String
     var path: String
+    var rangeHeader: String?
     var body: Data?
 
     var pathOnly: String {
@@ -337,9 +398,10 @@ private func closeSocket(_ fd: Int32) {
 private enum DevInputSnapshot {
     static func signature(root: URL, config: SumiConfig) throws -> String {
         var lines: [String] = []
+        let rootPath = root.standardizedFileURL.path
         let candidates = snapshotRoots(root: root, config: config)
         for candidate in candidates {
-            try appendSnapshot(candidate, root: root, to: &lines)
+            try appendSnapshot(candidate, rootPath: rootPath, to: &lines)
         }
         return SHA256.hex(Data(lines.sorted().joined(separator: "\n").utf8))
     }
@@ -359,11 +421,11 @@ private enum DevInputSnapshot {
         return roots
     }
 
-    private static func appendSnapshot(_ url: URL, root: URL, to lines: inout [String]) throws {
+    private static func appendSnapshot(_ url: URL, rootPath: String, to lines: inout [String]) throws {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
         if values.isRegularFile == true {
-            lines.append(line(for: url, root: root, values: values))
+            lines.append(line(for: url, rootPath: rootPath, values: values))
             return
         }
         guard values.isDirectory == true,
@@ -373,12 +435,11 @@ private enum DevInputSnapshot {
         for case let item as URL in enumerator {
             let itemValues = try item.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
             guard itemValues.isRegularFile == true else { continue }
-            lines.append(line(for: item, root: root, values: itemValues))
+            lines.append(line(for: item, rootPath: rootPath, values: itemValues))
         }
     }
 
-    private static func line(for url: URL, root: URL, values: URLResourceValues) -> String {
-        let rootPath = root.standardizedFileURL.path
+    private static func line(for url: URL, rootPath: String, values: URLResourceValues) -> String {
         let path = url.standardizedFileURL.path
         let relative = path.hasPrefix(rootPath) ? String(path.dropFirst(rootPath.count)) : path
         let modified = values.contentModificationDate?.timeIntervalSince1970 ?? 0

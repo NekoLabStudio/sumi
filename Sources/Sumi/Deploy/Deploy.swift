@@ -184,7 +184,7 @@ public enum Deploy {
                 throw SumiError.io("Cloudflare requested unknown asset hash \(hash).")
             }
             let bytes = try Data(contentsOf: asset.url)
-            form.addField(name: hash, value: bytes.base64EncodedString(), contentType: asset.contentType)
+            form.addField(name: hash, data: bytes.base64EncodedData(), contentType: asset.contentType)
         }
         let request = try URLRequest.cloudflare(
             url: "https://api.cloudflare.com/client/v4/accounts/\(pathSegment(accountID))/workers/assets/upload?base64=true",
@@ -244,7 +244,7 @@ public enum Deploy {
         ]
         let metadataData = try JSONSerialization.data(withJSONObject: metadata)
         var form = HTTPMultipartForm()
-        form.addField(name: "metadata", value: String(decoding: metadataData, as: UTF8.self), contentType: "application/json")
+        form.addField(name: "metadata", data: metadataData, contentType: "application/json")
         form.addFile(name: "main.js", filename: "main.js", mimeType: "application/javascript+module", bytes: Data(cloudflareWorkerScript.utf8))
         _ = try await sendJSON(
             URLRequest.cloudflare(
@@ -343,7 +343,8 @@ public enum Deploy {
 
     private static func cloudflareAssetHash(url: URL, pathExtension: String) throws -> String {
         let bytes = try Data(contentsOf: url)
-        let input = Data((bytes.base64EncodedString() + pathExtension).utf8)
+        var input = bytes.base64EncodedData()
+        input.append(contentsOf: pathExtension.utf8)
         return String(BLAKE3.hex(input).prefix(32))
     }
 

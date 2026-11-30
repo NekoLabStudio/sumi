@@ -133,7 +133,7 @@ extension ThemeRenderer {
         guard !trimmed.isEmpty else {
             throw SumiError.template("Sumi asset path cannot be empty.")
         }
-        if trimmed.range(of: #"^(https?:)?//|^(mailto|tel|data):|^#"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        if isExternalReference(trimmed) {
             return SumiResolvedAsset(publicPath: trimmed, kind: .external)
         }
         if trimmed.hasPrefix("/media/") {
@@ -179,28 +179,37 @@ extension ThemeRenderer {
         return nil
     }
 
+    private func isExternalReference(_ value: String) -> Bool {
+        if value.hasPrefix("#") || value.hasPrefix("//") {
+            return true
+        }
+        let lower = value.lowercased()
+        return lower.hasPrefix("http://")
+            || lower.hasPrefix("https://")
+            || lower.hasPrefix("mailto:")
+            || lower.hasPrefix("tel:")
+            || lower.hasPrefix("data:")
+    }
+
     func emitSumiAsset(_ source: URL, variantLabel: String? = nil, maxWidth: Int? = nil, maxHeight: Int? = nil) throws -> String {
         guard FileManager.default.fileExists(atPath: source.path) else {
             throw SumiError.template("Sumi asset \(source.path) was not found.")
         }
         let cacheKey = assetCacheKey(source, variantLabel: variantLabel, maxWidth: maxWidth, maxHeight: maxHeight)
-        if let cached = emittedAssetCache.value(for: cacheKey) {
-            return cached
+        return try emittedAssetCache.getOrCompute(for: cacheKey) {
+            let data = try optimizedSumiAssetData(source, maxWidth: maxWidth, maxHeight: maxHeight)
+            let hash = String(SHA256.hex(data).prefix(12))
+            let ext = source.pathExtension.isEmpty ? "" : ".\(source.pathExtension.lowercased())"
+            let base = slugifyAssetName(source.deletingPathExtension().lastPathComponent, fallback: "asset")
+            let suffix = variantLabel.map { "-\($0)" } ?? ""
+            let fileName = "\(base)\(suffix)-\(hash)\(ext)"
+            let output = dist.appendingPathComponent("assets/sumi/\(fileName)")
+            if !FileManager.default.fileExists(atPath: output.path) {
+                try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: output, options: .atomic)
+            }
+            return "/assets/sumi/\(fileName)"
         }
-        let data = try optimizedSumiAssetData(source, maxWidth: maxWidth, maxHeight: maxHeight)
-        let hash = String(SHA256.hex(data).prefix(12))
-        let ext = source.pathExtension.isEmpty ? "" : ".\(source.pathExtension.lowercased())"
-        let base = slugifyAssetName(source.deletingPathExtension().lastPathComponent, fallback: "asset")
-        let suffix = variantLabel.map { "-\($0)" } ?? ""
-        let fileName = "\(base)\(suffix)-\(hash)\(ext)"
-        let output = dist.appendingPathComponent("assets/sumi/\(fileName)")
-        if !FileManager.default.fileExists(atPath: output.path) {
-            try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: output, options: .atomic)
-        }
-        let href = "/assets/sumi/\(fileName)"
-        emittedAssetCache.set(href, for: cacheKey)
-        return href
     }
 
     func assetCacheKey(_ source: URL, variantLabel: String?, maxWidth: Int?, maxHeight: Int?) -> String {
@@ -228,17 +237,12 @@ extension ThemeRenderer {
         if let cached = try? Data(contentsOf: cacheURL), !cached.isEmpty {
             return cached
         }
-        let sourceData = try Data(contentsOf: source)
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("sumi-asset-\(UUID().uuidString).\(source.pathExtension)")
-        defer { try? FileManager.default.removeItem(at: temp) }
-        try sourceData.write(to: temp, options: .atomic)
-        try ImageEncoder.optimizeImage(at: temp, options: ImageOptimizationOptions(
+        let optimized = try ImageEncoder.optimizedImageData(from: source, options: ImageOptimizationOptions(
             enabled: true,
             maxWidth: maxWidth ?? options.maxWidth,
             maxHeight: maxHeight ?? options.maxHeight,
             quality: options.quality
         ))
-        let optimized = try Data(contentsOf: temp)
         try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try optimized.write(to: cacheURL, options: .atomic)
         return optimized

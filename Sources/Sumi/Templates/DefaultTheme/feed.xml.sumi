@@ -4,6 +4,6 @@
 <script xmlns="http://www.w3.org/1999/xhtml" src="{feed.presentationScriptSrc}"></script>
 }
 @for item in feed.items {
-<item>@if item.title {<title>{item.title}</title>}<link>{item.url}</link><guid>{item.guid}</guid><pubDate>{item.pubDate}</pubDate><description><![CDATA[{item.html | raw}]]></description><content:encoded><![CDATA[{item.html | raw}]]></content:encoded></item>
+<item>@if item.title {<title>{item.title}</title>}<link>{item.url}</link><guid>{item.guid}</guid><pubDate>{item.pubDate}</pubDate>@if item.enclosure {<enclosure url="{item.enclosure.url}" length="{item.enclosure.length}" type="{item.enclosure.type}"/>}<description><![CDATA[{item.html | raw}]]></description><content:encoded><![CDATA[{item.html | raw}]]></content:encoded></item>
 }
 </channel></rss>

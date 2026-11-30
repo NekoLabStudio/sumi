@@ -71,39 +71,61 @@ extension ClientScriptCompiler {
         return "(\(transformExpression(trimmed)))"
     }
 
+    private static let pageQueryAllRegex = try! NSRegularExpression(pattern: #"\bpage\.queryAll\(([^()]*)\)"#)
+    private static let pageQueryRegex = try! NSRegularExpression(pattern: #"\bpage\.query\(([^()]*)\)"#)
+    private static let rootQueryAllRegex = try! NSRegularExpression(pattern: #"\broot\.queryAll\(([^()]*)\)"#)
+    private static let rootQueryRegex = try! NSRegularExpression(pattern: #"\broot\.query\(([^()]*)\)"#)
+    private static let nilTokenRegex = try! NSRegularExpression(pattern: #"\bnil\b"#)
+    private static let pageScrollYRegex = try! NSRegularExpression(pattern: #"\bpage\.scrollY\b"#)
+    private static let pageScrollXRegex = try! NSRegularExpression(pattern: #"\bpage\.scrollX\b"#)
+    private static let pageWidthRegex = try! NSRegularExpression(pattern: #"\bpage\.width\b"#)
+    private static let pageHeightRegex = try! NSRegularExpression(pattern: #"\bpage\.height\b"#)
+    private static let eventValueRegex = try! NSRegularExpression(pattern: #"\bevent\.value\b"#)
+
     func transformExpression(_ expression: String) -> String {
         var output = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         // Swift-style `"a \(x) b"` interpolation → a JS template literal, with each
         // interpolated expression transformed too. Done first so the rewrites below
         // see only real code (and skip the resulting `...` literal).
-        output = convertInterpolatedStrings(output)
-        output = replaceCall(in: output, pattern: #"\bpage\.queryAll\(([^()]*)\)"#) {
-            "Array.from(document.querySelectorAll(\($0)))"
+        if output.contains("\\(") {
+            output = convertInterpolatedStrings(output)
         }
-        output = replaceCall(in: output, pattern: #"\bpage\.query\(([^()]*)\)"#) {
-            "document.querySelector(\($0))"
+        if output.contains("page.") {
+            output = replaceCall(in: output, regex: Self.pageQueryAllRegex) {
+                "Array.from(document.querySelectorAll(\($0)))"
+            }
+            output = replaceCall(in: output, regex: Self.pageQueryRegex) {
+                "document.querySelector(\($0))"
+            }
         }
-        output = replaceCall(in: output, pattern: #"\broot\.queryAll\(([^()]*)\)"#) {
-            "Array.from(root.querySelectorAll(\($0)))"
-        }
-        output = replaceCall(in: output, pattern: #"\broot\.query\(([^()]*)\)"#) {
-            "root.querySelector(\($0))"
+        if output.contains("root.") {
+            output = replaceCall(in: output, regex: Self.rootQueryAllRegex) {
+                "Array.from(root.querySelectorAll(\($0)))"
+            }
+            output = replaceCall(in: output, regex: Self.rootQueryRegex) {
+                "root.querySelector(\($0))"
+            }
         }
         // Token rewrites must NOT touch string-literal contents (`setText("Status: nil")`
         // must stay "nil", not become "null"), so apply them only outside strings.
-        output = replaceOutsideStrings(output, of: #"\bnil\b"#, with: "null")
-        output = replaceOutsideStrings(output, of: #"\bpage\.scrollY\b"#, with: "window.scrollY")
-        output = replaceOutsideStrings(output, of: #"\bpage\.scrollX\b"#, with: "window.scrollX")
-        output = replaceOutsideStrings(output, of: #"\bpage\.width\b"#, with: "window.innerWidth")
-        output = replaceOutsideStrings(output, of: #"\bpage\.height\b"#, with: "window.innerHeight")
-        output = replaceOutsideStrings(output, of: #"\bevent\.value\b"#, with: "event?.target?.value")
+        if output.contains("nil") {
+            output = replaceOutsideStrings(output, regex: Self.nilTokenRegex, with: "null")
+        }
+        if output.contains("page.") {
+            output = replaceOutsideStrings(output, regex: Self.pageScrollYRegex, with: "window.scrollY")
+            output = replaceOutsideStrings(output, regex: Self.pageScrollXRegex, with: "window.scrollX")
+            output = replaceOutsideStrings(output, regex: Self.pageWidthRegex, with: "window.innerWidth")
+            output = replaceOutsideStrings(output, regex: Self.pageHeightRegex, with: "window.innerHeight")
+        }
+        if output.contains("event.value") {
+            output = replaceOutsideStrings(output, regex: Self.eventValueRegex, with: "event?.target?.value")
+        }
         return output
     }
 
     /// Apply a regex token replacement only to the code (non-string-literal) regions of
     /// `expression`, so a rewrite can't rewrite text inside a `"..."`/`'...'` literal.
-    func replaceOutsideStrings(_ expression: String, of pattern: String, with template: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return expression }
+    func replaceOutsideStrings(_ expression: String, regex: NSRegularExpression, with template: String) -> String {
         var result = ""
         var code = ""
         var quote: Character?
@@ -219,10 +241,9 @@ extension ClientScriptCompiler {
         return nil
     }
 
-    func replaceCall(in expression: String, pattern: String, replacement: (String) -> String)
+    func replaceCall(in expression: String, regex: NSRegularExpression, replacement: (String) -> String)
         -> String
     {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return expression }
         var output = expression
         let matches = regex.matches(
             in: output, range: NSRange(output.startIndex..<output.endIndex, in: output))

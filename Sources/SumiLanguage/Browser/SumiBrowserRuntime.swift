@@ -305,6 +305,38 @@ func bootSumiRuntime() {
     update(event);
   };
 
+  let boundNodes = null;
+
+  let collectBoundNodes = func() {
+    let entries = [];
+    document.querySelectorAll("*").forEach(func(node) {
+      let bindings = [];
+      for (let i = 0; i < node.attributes.length; i += 1) {
+        let attr = node.attributes[i];
+        let name = attr.name;
+        if (!name.startsWith("data-sumi-")) continue;
+        if (name === "data-sumi-text" || name === "data-sumi-class" || name === "data-sumi-class-value") continue;
+        if (name.startsWith("data-sumi-class-")
+          || name.startsWith("data-sumi-bind-")
+          || name.startsWith("data-sumi-style-")
+          || (name.startsWith("data-sumi-attr-") && !name.endsWith("-value"))) {
+          bindings.push({ name, value: attr.value });
+        }
+      }
+      if (bindings.length) entries.push({ node, bindings });
+    });
+    return entries;
+  };
+
+  let invalidateBoundNodes = func() {
+    boundNodes = null;
+  };
+
+  if ("MutationObserver" in window && document.documentElement) {
+    let bindingObserver = new MutationObserver(invalidateBoundNodes);
+    bindingObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
   let update = func(event) {
     document.querySelectorAll("[data-sumi-text]").forEach(func(node) {
       node.textContent = text(evaluate(node.dataset.sumiText, event));
@@ -316,17 +348,17 @@ func bootSumiRuntime() {
       if (next) node.classList.add(...next.split(/\s+/).filter(Boolean));
       node.dataset.sumiClassValue = next;
     });
-    document.querySelectorAll("*").forEach(func(node) {
-      for (let { name, value } of Array.from(node.attributes)) {
-        if (name.startsWith("data-sumi-class-") && name !== "data-sumi-class") {
+    if (!boundNodes) boundNodes = collectBoundNodes();
+    for (let entry of boundNodes) {
+      let node = entry.node;
+      for (let { name, value } of entry.bindings) {
+        if (name.startsWith("data-sumi-class-")) {
           let className = name.slice("data-sumi-class-".length);
           node.classList.toggle(className, truthy(evaluate(value, event)));
-        }
-        if (name.startsWith("data-sumi-bind-")) {
+        } else if (name.startsWith("data-sumi-bind-")) {
           let attr = name.slice("data-sumi-bind-".length);
           node.setAttribute(attr, text(evaluate(value, event)));
-        }
-        if (name.startsWith("data-sumi-style-template-")) {
+        } else if (name.startsWith("data-sumi-style-template-")) {
           let property = name.slice("data-sumi-style-template-".length);
           let evaluated = renderTemplate(value, event);
           if (truthy(evaluated)) node.style.setProperty(property, evaluated);
@@ -336,8 +368,7 @@ func bootSumiRuntime() {
           let evaluated = evaluate(value, event);
           if (truthy(evaluated)) node.style.setProperty(property, text(evaluated));
           else node.style.removeProperty(property);
-        }
-        if (name.startsWith("data-sumi-attr-") && !name.endsWith("-value")) {
+        } else if (name.startsWith("data-sumi-attr-")) {
           let attr = name.slice("data-sumi-attr-".length);
           let activeValue = node.getAttribute(`data-sumi-attr-${attr}-value`);
           let evaluated = evaluate(value, event);
@@ -351,7 +382,7 @@ func bootSumiRuntime() {
           }
         }
       }
-    });
+    }
   };
 
   let applyElementAction = func(node, name, event) {
@@ -530,6 +561,7 @@ func bootSumiRuntime() {
       if (nextNavigation) navigation = nextNavigation;
       if (options.history) window.history.pushState({}, "", url.href);
       if ((navigation?.scroll || "top") === "top") window.scrollTo({ top: 0, left: 0 });
+      invalidateBoundNodes();
       update();
       setupVisibleActions();
       runNavigationHook("afterSwap", detail);

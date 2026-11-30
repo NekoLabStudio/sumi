@@ -448,6 +448,31 @@
     }
     .entry-photos { margin: 0 0 28px; }
 
+    /* Videos */
+    .video-list {
+      display: grid;
+      gap: 14px;
+      margin: 14px 0 16px;
+    }
+    .entry-videos { margin: 0 0 28px; }
+    .video-tile {
+      display: block;
+      margin: 0;
+      overflow: hidden;
+      border-radius: var(--image-radius);
+      border: 1px solid var(--line);
+      box-shadow: var(--shadow-soft);
+      background: #000;
+    }
+    video {
+      display: block;
+      width: 100%;
+      max-height: 75vh;
+      border-radius: var(--image-radius);
+      background: #000;
+    }
+    .video-tile video { border-radius: 0; }
+
     /* Archive Header (Category Pages) */
     .archive-header {
       display: flex;
