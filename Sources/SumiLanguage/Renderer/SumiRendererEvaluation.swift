@@ -49,31 +49,8 @@ extension SumiRenderer {
     }
 
     mutating func evaluateExpression(_ expression: String) throws -> SumiEvaluation {
-        let segments = splitExpression(expression, separator: "|")
-        guard let first = segments.first else {
-            return SumiEvaluation(value: "", raw: false)
-        }
-        var value = try evaluate(first)
-        var raw = false
-        for filter in segments.dropFirst() {
-            let parsed = parseFilter(filter)
-            if parsed.name == "raw" {
-                raw = true
-                continue
-            }
-            if parsed.name == "escape" {
-                value = escapeHTML(stringify(value))
-                raw = true
-                continue
-            }
-            if parsed.name == "escape_once" {
-                value = escapeHTMLOnce(stringify(value))
-                raw = true
-                continue
-            }
-            value = try applyFilter(parsed.name, arguments: parsed.arguments, to: value)
-        }
-        return SumiEvaluation(value: value, raw: raw)
+        let value = try evaluate(expression)
+        return SumiEvaluation(value: value, raw: isSafeHTML(value))
     }
 
     mutating func evaluate(_ expression: String) throws -> Any? {
@@ -120,6 +97,13 @@ extension SumiRenderer {
         if trimmed.hasPrefix("!") {
             return !truthy(try evaluate(String(trimmed.dropFirst())))
         }
+        // Filter pipelines (`a | f | g`) bind tighter than operators and ternaries,
+        // so filters work anywhere an expression is accepted: `@for`, `@if`,
+        // `@if let`, comparisons, ternary branches, component arguments and `{...}`.
+        let segments = splitExpression(trimmed, separator: "|")
+        if segments.count > 1, let first = segments.first {
+            return try evaluateFilterPipeline(base: first, filters: segments.dropFirst())
+        }
         if let value = try evaluateMethodChain(trimmed) {
             return value
         }
@@ -128,6 +112,32 @@ extension SumiRenderer {
                 name: call.name, arguments: call.arguments, context: evaluationContext)
         }
         return resolve(trimmed)
+    }
+
+    private mutating func evaluateFilterPipeline(base: String, filters: ArraySlice<String>) throws
+        -> Any?
+    {
+        var value = try evaluate(base)
+        var raw = false
+        for filter in filters {
+            let parsed = parseFilter(filter)
+            if parsed.name == "raw" {
+                raw = true
+                continue
+            }
+            if parsed.name == "escape" {
+                value = escapeHTML(stringify(value))
+                raw = true
+                continue
+            }
+            if parsed.name == "escape_once" {
+                value = escapeHTMLOnce(stringify(value))
+                raw = true
+                continue
+            }
+            value = try applyFilter(parsed.name, arguments: parsed.arguments, to: value)
+        }
+        return raw ? SumiSafeHTML(stringify(value)) : value
     }
 
     mutating func arrayLiteral(_ expression: String) throws -> [Any?]? {
