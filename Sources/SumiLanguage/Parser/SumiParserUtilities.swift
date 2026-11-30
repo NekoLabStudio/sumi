@@ -28,8 +28,13 @@ extension SumiParser {
         let next = source.index(after: index)
         guard next < source.endIndex else { return false }
         let character = source[next]
-        guard character.isLetter || character.isNumber || character == "_" || character == "!" || character == "\"" || character == "'" || character == "-" else {
+        guard character.isLetter || character.isNumber || character == "_" || character == "!" || character == "\"" || character == "'" || character == "-" || character == "(" else {
             return false
+        }
+        if character == "(" {
+            guard let candidate = bracedExpressionCandidate(), !candidate.contains("\n"), !candidate.contains(";") else {
+                return false
+            }
         }
         if (character == "\"" || character == "'") && !shouldParseQuotedOutputExpression() {
             return false
