@@ -16,7 +16,7 @@ Choose GitLab Pages during `sumi init`, or add this to `sumi.json` later:
 
 ## Publishing
 
-When GitLab Pages is selected during `init`, Sumi generates `.gitlab-ci.yml` with a Pages job. Push to GitLab, or start the pipeline manually from GitLab. The pipeline is described in [GitLab CI](../ci/gitlab-ci.md).
+When GitLab Pages is selected during `init`, Sumi generates `.gitlab-ci.yml` with a `pages` job that builds and deploys the site, followed by a `syndicate` stage that runs after the site is published. Push to GitLab, or start the pipeline manually from GitLab. The pipeline is described in [GitLab CI](../ci/gitlab-ci.md).
 
 > **Note:** GitLab Pages is published by GitLab CI, so a local `./sumi deploy` does not publish directly to GitLab Pages.
 

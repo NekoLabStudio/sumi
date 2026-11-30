@@ -31,7 +31,7 @@ static var initHelp: String {
           new post     Create a new article or note
           publish      Build, deploy, syndicate, and redeploy if needed
           requirements Print required environment variables
-          syndicate    Publish posts to configured syndication providers
+          syndicate    Publish posts to configured syndication providers (--commit in CI)
           theme        Check, format, eject, or serve theme tooling
           update       Download the latest Sumi and migrate the site (--check, --dry-run, --to version)
           version      Print the Sumi site format version

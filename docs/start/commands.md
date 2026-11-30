@@ -33,7 +33,7 @@ See [Getting Started](getting-started.md) for the writing workflow.
 | `build` | Builds the static site into the output folder, `dist` by default. |
 | `deploy` | Deploys an already-built site to the configured target. |
 | `publish` | Builds, deploys, syndicates, then rebuilds and redeploys if syndication added links. |
-| `syndicate` | Publishes pending posts to configured syndication providers without deploying. |
+| `syndicate` | Publishes pending posts to configured syndication providers without deploying. Pass `--commit` in CI to commit recorded syndication data back to git. |
 
 See [Deployment](../deployment/index.md) and [Syndication](../syndication/index.md) for provider setup.
 

@@ -22,7 +22,7 @@ In GitHub, open the repository settings and configure Pages to deploy from GitHu
 
 ## Publishing
 
-Push to GitHub, or run the generated workflow manually from the Actions tab. The workflow runs `./sumi publish` and deploys the built site to GitHub Pages.
+Push to GitHub, or run the generated workflow manually from the Actions tab. The workflow builds the site and deploys it to GitHub Pages first, then runs syndication once the site is live and redeploys if syndication records new links.
 
 > **Note:** Deployment happens inside GitHub Actions, so a local `./sumi deploy` does not publish directly to GitHub Pages.
 

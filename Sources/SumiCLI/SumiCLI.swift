@@ -68,8 +68,12 @@ struct SumiCLI {
                 }
             case "syndicate":
                 let config = try ConfigLoader.load(root: root)
-                let result = try await Syndicator.syndicateSite(root: root, config: config)
-                print("Syndication complete. Published: \(result.published). Failed: \(result.failed).")
+                if arguments.dropFirst().contains("--commit") {
+                    _ = try await Publish.syndicateAfterDeploy(root: root, config: config)
+                } else {
+                    let result = try await Syndicator.syndicateSite(root: root, config: config)
+                    print("Syndication complete. Published: \(result.published). Failed: \(result.failed).")
+                }
             case "publish":
                 let config = try ConfigLoader.load(root: root)
                 _ = try await Publish.publishSite(root: root, config: config)

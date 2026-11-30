@@ -153,6 +153,7 @@ public enum AdapterSupport {
         switch provider {
         case .githubActions:
             if config.deploy?.provider == .githubPages {
+                let outputDir = config.build?.output ?? "dist"
                 return GeneratedFile(path: ".github/workflows/publish.yml", content: """
                 name: Publish
                 on:
@@ -165,13 +166,14 @@ public enum AdapterSupport {
                   id-token: write
                 jobs:
                   build:
-                    runs-on: ubuntu-latest\(envBlock)
+                    runs-on: ubuntu-latest
                     steps:
                       - uses: actions/checkout@v6\(githubCacheSteps)\(setupSteps)
-                      - run: ./sumi publish
+                      - run: ./sumi build
+                      - run: ./sumi deploy
                       - uses: actions/upload-pages-artifact@v4
                         with:
-                          path: \(config.build?.output ?? "dist")
+                          path: \(outputDir)
                   deploy-pages:
                     needs: build
                     runs-on: ubuntu-latest
@@ -179,6 +181,34 @@ public enum AdapterSupport {
                       name: github-pages
                     steps:
                       - uses: actions/deploy-pages@v4
+                  syndicate:
+                    needs: deploy-pages
+                    runs-on: ubuntu-latest
+                    outputs:
+                      changed: ${{ steps.syndicate.outputs.changed }}\(envBlock)
+                    steps:
+                      - uses: actions/checkout@v6\(githubCacheSteps)\(setupSteps)
+                      - id: syndicate
+                        run: ./sumi syndicate --commit
+                      - if: steps.syndicate.outputs.changed == 'true'
+                        run: |
+                          ./sumi build
+                          ./sumi deploy
+                      - if: steps.syndicate.outputs.changed == 'true'
+                        uses: actions/upload-pages-artifact@v4
+                        with:
+                          name: github-pages-syndicated
+                          path: \(outputDir)
+                  redeploy-pages:
+                    needs: syndicate
+                    if: needs.syndicate.outputs.changed == 'true'
+                    runs-on: ubuntu-latest
+                    environment:
+                      name: github-pages
+                    steps:
+                      - uses: actions/deploy-pages@v4
+                        with:
+                          artifact_name: github-pages-syndicated
                 """)
             }
             return GeneratedFile(path: ".github/workflows/publish.yml", content: """
@@ -198,8 +228,12 @@ public enum AdapterSupport {
             """)
         case .gitlabCi:
             if config.deploy?.provider == .gitlabPages {
+                let outputDir = config.build?.output ?? "dist"
                 return GeneratedFile(path: ".gitlab-ci.yml", content: """
                 image: ubuntu:24.04
+                stages:
+                  - deploy
+                  - syndicate
                 variables:
                   XDG_CACHE_HOME: "$CI_PROJECT_DIR/.cache"
                 cache:
@@ -210,13 +244,23 @@ public enum AdapterSupport {
                   - apt-get update
                   - apt-get install -y --no-install-recommends ca-certificates curl tar
                 pages:
+                  stage: deploy
                   script:
-                    - ./sumi publish
+                    - ./sumi build
+                    - ./sumi deploy
                     - ./sumi cache clean
                   artifacts:
                     paths:
-                      - \(config.build?.output ?? "dist")
-                  publish: \(config.build?.output ?? "dist")
+                      - \(outputDir)
+                  publish: \(outputDir)
+                syndicate:
+                  stage: syndicate
+                  needs:
+                    - job: pages
+                      artifacts: false
+                  script:
+                    - ./sumi syndicate --commit
+                    - ./sumi cache clean
                 """)
             }
             return GeneratedFile(path: ".gitlab-ci.yml", content: """
