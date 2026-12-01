@@ -319,7 +319,7 @@ public enum SyndicationProviders {
         await mastodonInstanceLimits(instance: instance, context: context).image
     }
 
-    private static func blueskySession(identifier: String, password: String, context: SyndicationContext) async throws -> SyndicationRunCache.BlueskySession? {
+    static func blueskySession(identifier: String, password: String, context: SyndicationContext) async throws -> SyndicationRunCache.BlueskySession? {
         let cacheKey = "\(identifier)\0\(password)"
         if let cached = context.cache.blueskySession(for: cacheKey) {
             return cached
@@ -543,7 +543,7 @@ public enum SyndicationProviders {
     private static let flickrPhotoIdRegex = try! NSRegularExpression(pattern: #"<photoid>([^<]+)</photoid>"#)
     private static let oauthAllowedCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
 
-    private static func blueskyLinkFacets(in text: String) -> [[String: Any]] {
+    static func blueskyLinkFacets(in text: String) -> [[String: Any]] {
         let ns = text as NSString
         return blueskyLinkRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
             guard let range = Range(match.range, in: text) else { return nil }
@@ -836,7 +836,7 @@ public enum SyndicationProviders {
         return json["data"] as? [String: Any] ?? [:]
     }
 
-    private static func jsonRequest(url: String, method: String, body: [String: Any]?, headers: [String: String], context: SyndicationContext) async throws -> [String: Any] {
+    static func jsonRequest(url: String, method: String, body: [String: Any]?, headers: [String: String], context: SyndicationContext) async throws -> [String: Any] {
         var request = URLRequest(url: URL(string: url)!)
         request.httpMethod = method
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }

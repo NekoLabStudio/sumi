@@ -162,6 +162,8 @@ public enum AdapterSupport {
                   workflow_dispatch:
                   push:
                     branches: [main]
+                    paths-ignore:
+                      - 'content/replies/**'
                 permissions:
                   contents: write
                   pages: write
@@ -219,6 +221,8 @@ public enum AdapterSupport {
               workflow_dispatch:
               push:
                 branches: [main]
+                paths-ignore:
+                  - 'content/replies/**'
             permissions:
               contents: write
             jobs:
@@ -321,6 +325,38 @@ public enum AdapterSupport {
                   - run: ./sumi cache clean
             """)
         }
+    }
+
+    /// Fast workflow that syndicates `content/replies/*.md` to Mastodon,
+    /// Pixelfed or Bluesky without triggering a full site build or deploy.
+    public static func repliesWorkflowFile(config: SumiConfig) -> GeneratedFile? {
+        guard config.ci?.provider == .githubActions else { return nil }
+        let replyVariables = [SyndicationProviderName.mastodon, .pixelfed, .bluesky]
+            .flatMap(syndicationRequirements)
+            .map(\.environmentVariable)
+        let envBlock = """
+
+            env:
+        \(replyVariables.map { "      \($0): ${{ secrets.\($0) }}" }.joined(separator: "\n"))
+        """
+        let githubCacheSteps = githubSumiCacheSteps()
+        return GeneratedFile(path: ".github/workflows/replies.yml", content: """
+        name: Replies
+        on:
+          workflow_dispatch:
+          push:
+            branches: [main]
+            paths:
+              - 'content/replies/**'
+        permissions:
+          contents: write
+        jobs:
+          replies:
+            runs-on: ubuntu-latest\(envBlock)
+            steps:
+              - uses: actions/checkout@v6\(githubCacheSteps)
+              - run: ./sumi syndicate --replies --commit
+        """)
     }
 
     /// Optional scheduled workflow that keeps a site's pinned Sumi version up to

@@ -114,6 +114,7 @@ public enum SiteBuilder {
             try write(try renderer.jsonFeed(posts: posts), to: dist.appendingPathComponent("feed.json"))
             let sitemapUrls = [config.site.url] + posts.map(\.canonicalUrl) + pages.map(\.canonicalUrl) + categories.map { "\(config.site.url.replacingOccurrences(of: #"/$"#, with: "", options: .regularExpression))\($0.urlPath)" }
             try write(FeedRenderer.sitemap(config: config, urls: sitemapUrls), to: dist.appendingPathComponent("sitemap.xml"))
+            try write(try SyndicationManifest.encode(posts: posts, root: root), to: dist.appendingPathComponent(SyndicationManifest.fileName))
         }
 
         let mediaSummary = try timer.measure("processed media") {

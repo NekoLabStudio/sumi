@@ -231,7 +231,8 @@ public enum ThemeChecker {
             "alt": "Sample image",
             "categories": ["Sample"],
             "categoryLinks": [["name": "Sample", "slug": "sample", "url": "/categories/sample/"]],
-            "syndicationUrls": []
+            "syndicationUrls": [],
+            "syndicationComments": ""
         ]
         let samplePage: [String: Any] = [
             "slug": "sample-page",

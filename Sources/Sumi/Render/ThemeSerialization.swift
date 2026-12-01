@@ -106,8 +106,50 @@ func serializePost(_ post: NormalizedPost, timeZone: TimeZone) -> [String: Any] 
             let slug = ContentLoader.slugifyCategory(category)
             return ["name": category, "slug": slug, "url": "/categories/\(slug)/"]
         },
-        "syndicationUrls": post.syndicationUrls
+        "syndicationUrls": post.syndicationUrls,
+        "syndicationComments": syndicationCommentsJSON(for: post)
     ]
+}
+
+private func syndicationCommentsJSON(for post: NormalizedPost) -> String {
+    var payload: [String: Any] = [:]
+    for provider in ["mastodon", "pixelfed"] {
+        guard let record = post.syndication[provider]?.object,
+              record["status"]?.string == SyndicationStatus.published.rawValue else {
+            continue
+        }
+        let id: String? = switch record["id"] {
+        case .string(let s): s.isEmpty ? nil : s
+        case .number(let n): n.rounded() == n ? String(Int64(n)) : String(n)
+        default: nil
+        }
+        let urlString = record["url"]?.string
+        guard let id, let urlString, let parsed = URL(string: urlString),
+              let scheme = parsed.scheme, let host = parsed.host else {
+            continue
+        }
+        let port = parsed.port.map { ":\($0)" } ?? ""
+        payload[provider] = [
+            "id": id,
+            "instance": "\(scheme)://\(host)\(port)",
+            "url": urlString
+        ]
+    }
+    if let record = post.syndication["bluesky"]?.object,
+       record["status"]?.string == SyndicationStatus.published.rawValue,
+       let uri = record["uri"]?.string, !uri.isEmpty {
+        var entry: [String: String] = ["uri": uri]
+        if let url = record["url"]?.string, !url.isEmpty {
+            entry["url"] = url
+        }
+        payload["bluesky"] = entry
+    }
+    guard !payload.isEmpty,
+          let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]),
+          let json = String(data: data, encoding: .utf8) else {
+        return ""
+    }
+    return json
 }
 
 func serializePage(_ page: NormalizedPage) -> [String: Any] {

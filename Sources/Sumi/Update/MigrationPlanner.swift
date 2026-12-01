@@ -174,16 +174,23 @@ public enum MigrationPlanner {
     }
 
     private static func workflowActions(root: URL, config: SumiConfig) throws -> [MigrationAction] {
-        guard let file = AdapterSupport.workflowFile(config: config) else { return [] }
-        let url = root.appendingPathComponent(file.path)
-        if !FileManager.default.fileExists(atPath: url.path) {
-            return [.write(path: file.path, content: file.content, reason: "create generated workflow")]
+        let generated = [
+            AdapterSupport.workflowFile(config: config),
+            AdapterSupport.repliesWorkflowFile(config: config)
+        ].compactMap { $0 }
+        var actions: [MigrationAction] = []
+        for file in generated {
+            let url = root.appendingPathComponent(file.path)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                actions.append(.write(path: file.path, content: file.content, reason: "create generated workflow"))
+                continue
+            }
+            let current = try String(contentsOf: url, encoding: .utf8)
+            if current != file.content {
+                actions.append(.write(path: file.path, content: file.content, reason: "refresh generated workflow"))
+            }
         }
-        let current = try String(contentsOf: url, encoding: .utf8)
-        if current != file.content {
-            return [.write(path: file.path, content: file.content, reason: "refresh generated workflow")]
-        }
-        return []
+        return actions
     }
 
     private static func siteSupportActions(root: URL) throws -> [MigrationAction] {

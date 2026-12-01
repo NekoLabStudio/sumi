@@ -75,6 +75,29 @@ public enum Publish {
         return result
     }
 
+    @discardableResult
+    public static func syndicateRepliesAfterPush(
+        root: URL,
+        config: SumiConfig,
+        env: [String: String] = ProcessInfo.processInfo.environment,
+        syndicate: (URL, SumiConfig) async throws -> SyndicationSummary = { root, config in try await Syndicator.syndicateReplies(root: root, config: config) },
+        commit: (URL, SumiConfig) throws -> Void = { root, config in _ = try commitSyndicationChanges(root: root, config: config) },
+        log: (String) -> Void = { print($0) }
+    ) async throws -> SyndicationSummary {
+        let syndicationStarted = Date()
+        let result = try await syndicate(root, config)
+        log("Reply syndication completed in \(BuildFormatting.formatDuration(since: syndicationStarted)). Published: \(result.published). Failed: \(result.failed).")
+        if result.changed {
+            let commitStarted = Date()
+            try commit(root, config)
+            log("Reply syndication commit completed in \(BuildFormatting.formatDuration(since: commitStarted)).")
+        }
+        if result.failed > 0 {
+            log("Reply syndication failed for \(result.failed) target\(result.failed == 1 ? "" : "s"); the failures are recorded in the reply frontmatter.")
+        }
+        return result
+    }
+
     private static func writeGitHubOutput(changed: Bool, env: [String: String]) throws {
         guard let outputPath = env["GITHUB_OUTPUT"], !outputPath.isEmpty else { return }
         let line = "changed=\(changed ? "true" : "false")\n"
@@ -122,7 +145,17 @@ public enum Publish {
 
         try require(["config", "user.name", name])
         try require(["config", "user.email", email])
-        try require(["add", config.content.posts])
+        var pathsToAdd: [String] = []
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent(config.content.posts).path) {
+            pathsToAdd.append(config.content.posts)
+        }
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent(ReplyLoader.defaultDirectory).path) {
+            pathsToAdd.append(ReplyLoader.defaultDirectory)
+        }
+        if pathsToAdd.isEmpty {
+            pathsToAdd = [config.content.posts]
+        }
+        try require(["add"] + pathsToAdd)
         let commitStatus = try execute(["commit", "-m", "Update syndication data [skip ci]"])
         guard commitStatus == 0 else { return executed }
 

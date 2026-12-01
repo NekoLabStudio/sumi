@@ -56,6 +56,13 @@ public enum Syndicator {
                 }
             }
         }
+        let replies = try ReplyLoader.loadReplies(root: root)
+        if !replies.isEmpty {
+            let replySummary = await syndicateReplies(replies, root: root, context: context, log: log)
+            changed = changed || replySummary.changed
+            published += replySummary.published
+            failed += replySummary.failed
+        }
         return SyndicationSummary(changed: changed, published: published, failed: failed)
     }
 }

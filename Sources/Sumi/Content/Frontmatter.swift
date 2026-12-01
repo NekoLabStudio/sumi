@@ -147,6 +147,9 @@ public enum FrontmatterParser {
 
     private static func quoteIfNeeded(_ value: String) -> String {
         if value.isEmpty { return "\"\"" }
+        if value == "true" || value == "false" || (Double(value) != nil && !value.contains(":")) {
+            return "\"\(value)\""
+        }
         if value.range(of: #"^[A-Za-z0-9._:/@+-]+$"#, options: .regularExpression) != nil {
             return value
         }
@@ -192,9 +195,24 @@ public enum FrontmatterParser {
     }
 
     private static func scalar(_ raw: String) -> FrontmatterValue {
-        let value = unquote(raw)
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        if trimmed.count >= 2 && ((trimmed.first == "\"" && trimmed.last == "\"") || (trimmed.first == "'" && trimmed.last == "'")) {
+            return .string(unquote(trimmed))
+        }
+        if trimmed.hasPrefix("["), trimmed.hasSuffix("]") {
+            let inner = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+            if inner.isEmpty { return .array([]) }
+            let parts = inner.split(separator: ",").map { scalar(String($0)) }
+            return .array(parts)
+        }
+        let value = unquote(trimmed)
         if value == "true" { return .bool(true) }
         if value == "false" { return .bool(false) }
+        // Preserve 16+ digit integer IDs (such as Mastodon snowflakes) as strings
+        // because Double loses integer precision past 2^53.
+        if value.count > 15, value.allSatisfy(\.isNumber) {
+            return .string(value)
+        }
         if let number = Double(value), !value.contains(":") {
             return .number(number)
         }
