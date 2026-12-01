@@ -309,7 +309,7 @@ extension SyndicationProviders {
         guard !reply.body.isEmpty else { return false }
         switch target.provider {
         case .mastodon, .pixelfed:
-            return reply.target.id != nil
+            return reply.target.id != nil || reply.target.url != nil
         case .bluesky:
             return reply.target.uri != nil && reply.target.cid != nil
         case .flickr, .buffer:
@@ -357,33 +357,112 @@ extension SyndicationProviders {
               let token = rawToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else {
             return .failed("Missing \(label) credentials.")
         }
-        guard let parentID = reply.target.id, !parentID.isEmpty else {
-            return .failed("Missing in_reply_to_id for \(label) reply.")
-        }
         let trimmedBase = instance.replacingOccurrences(of: #"/$"#, with: "", options: .regularExpression)
         guard let statusesURL = URL(string: "\(trimmedBase)/api/v1/statuses") else {
             return .failed("Invalid \(label) instance URL.")
         }
 
-        let statusText = mastodonReplyStatusText(body: reply.body, author: reply.target.author)
-        var request = URLRequest(url: statusesURL)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "status": statusText,
-            "in_reply_to_id": parentID
-        ])
-        let response = try await context.http(request)
-        guard (200..<300).contains(response.statusCode) else {
-            return .failed("\(label) returned \(response.statusCode)\(errorDetail(in: response.body)).")
+        let resolvedTarget = try await resolveMastodonReplyTarget(
+            target: reply.target,
+            instanceBase: trimmedBase,
+            token: token,
+            label: label,
+            context: context
+        )
+        switch resolvedTarget {
+        case .failure(let message):
+            return .failed(message)
+        case .success(let resolved):
+            let statusText = mastodonReplyStatusText(body: reply.body, author: resolved.author)
+            var request = URLRequest(url: statusesURL)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: [
+                "status": statusText,
+                "in_reply_to_id": resolved.id
+            ])
+            let response = try await context.http(request)
+            guard (200..<300).contains(response.statusCode) else {
+                return .failed("\(label) returned \(response.statusCode)\(errorDetail(in: response.body)).")
+            }
+            let json = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]
+            return SyndicationResult(status: .published, fields: [
+                "id": json?["id"] as? String,
+                "url": json?["url"] as? String,
+                "inReplyToId": resolved.id,
+                "publishedAt": ThemeDateFormatting.iso8601String(from: context.now())
+            ].compactMapValues { $0 })
         }
-        let json = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]
-        return SyndicationResult(status: .published, fields: [
-            "id": json?["id"] as? String,
-            "url": json?["url"] as? String,
-            "publishedAt": ThemeDateFormatting.iso8601String(from: context.now())
-        ].compactMapValues { $0 })
+    }
+
+    private enum MastodonReplyResolution {
+        case success((id: String, author: String?))
+        case failure(String)
+    }
+
+    private static func resolveMastodonReplyTarget(
+        target: ReplyTarget,
+        instanceBase: String,
+        token: String,
+        label: String,
+        context: SyndicationContext
+    ) async throws -> MastodonReplyResolution {
+        let instanceHost = URL(string: instanceBase)?.host?.lowercased()
+        let targetHost = target.url.flatMap(URL.init(string:))?.host?.lowercased()
+        let isSameInstance = instanceHost != nil && targetHost == instanceHost
+
+        if let parentID = target.id, !parentID.isEmpty, (target.url == nil || isSameInstance) {
+            return .success((id: parentID, author: target.author))
+        }
+
+        guard let targetURL = target.url?.trimmingCharacters(in: .whitespacesAndNewlines), !targetURL.isEmpty else {
+            if let parentID = target.id, !parentID.isEmpty {
+                return .success((id: parentID, author: target.author))
+            }
+            return .failure("Missing in_reply_to_id or in_reply_to_url for \(label) reply.")
+        }
+
+        guard var components = URLComponents(string: "\(instanceBase)/api/v2/search") else {
+            return .failure("Invalid \(label) instance URL.")
+        }
+        components.queryItems = [
+            URLQueryItem(name: "q", value: targetURL),
+            URLQueryItem(name: "type", value: "statuses"),
+            URLQueryItem(name: "resolve", value: "true")
+        ]
+        guard let searchURL = components.url else {
+            return .failure("Invalid \(label) search URL.")
+        }
+
+        var searchRequest = URLRequest(url: searchURL)
+        searchRequest.httpMethod = "GET"
+        searchRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        searchRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let searchResponse = try await context.http(searchRequest)
+        if searchResponse.statusCode == 401 || searchResponse.statusCode == 403 {
+            return .failure("Could not resolve remote post on \(label) (HTTP \(searchResponse.statusCode)). Make sure your \(label) token includes the read:search scope.")
+        }
+        guard (200..<300).contains(searchResponse.statusCode) else {
+            return .failure("\(label) search returned \(searchResponse.statusCode)\(errorDetail(in: searchResponse.body)).")
+        }
+
+        let json = (try? JSONSerialization.jsonObject(with: searchResponse.body)) as? [String: Any]
+        let statuses = json?["statuses"] as? [[String: Any]] ?? []
+        guard let matched = statuses.first,
+              let resolvedID = matched["id"] as? String, !resolvedID.isEmpty else {
+            return .failure("Could not resolve \(targetURL) on \(label).")
+        }
+
+        let resolvedAuthor: String? = {
+            if let explicit = target.author?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            let account = matched["account"] as? [String: Any]
+            return (account?["acct"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
+        return .success((id: resolvedID, author: resolvedAuthor))
     }
 
     static func mastodonReplyStatusText(body: String, author: String?) -> String {
