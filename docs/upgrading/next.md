@@ -30,3 +30,11 @@ Syndication now uploads videos directly to Mastodon, Pixelfed, Bluesky (via Blue
 ## Scheduled Sumi update workflows on init
 
 `sumi init` now creates an optional scheduled update workflow alongside the publish workflow for every CI provider: `.github/workflows/update.yml` on GitHub Actions, `.forgejo/workflows/update.yml` on Forgejo Actions and `.gitlab/update.yml` (conditionally included from `.gitlab-ci.yml`) on GitLab CI. Deleting the file opts out permanently; `./sumi migrate` and `./sumi update` never bring it back.
+
+## Syndication manifest, private replies and threaded comments
+
+Builds now emit `dist/syndication.json` listing the latest 30 posts with published Mastodon, Pixelfed or Bluesky syndication entries so external clients can fetch responses without querying the repository.
+
+Git-backed replies placed in `content/replies/*.md` are never published as pages or feeds on the site. Running `./sumi syndicate --replies [--commit]` (or `./sumi syndicate`) dispatches them as Mastodon, Pixelfed or Bluesky replies using your existing credentials and records the published status back in frontmatter. On GitHub Actions, `.github/workflows/publish.yml` ignores `content/replies/**` and a dedicated `.github/workflows/replies.yml` dispatches replies without rebuilding the site; `./sumi update` adds it automatically.
+
+The default theme's `SyndicationLinks` component now progressively loads threaded comments from Mastodon, Pixelfed and Bluesky on post pages, reconstructing nested reply trees and marking replies from the post's author.
