@@ -407,6 +407,27 @@ public struct SyndicationConfig: Codable, Equatable {
     }
 }
 
+public enum WebmentionProviderName: String, Codable, Equatable, Sendable {
+    case cloudflareWorkers = "cloudflare-workers"
+    case external
+}
+
+public struct WebmentionsConfig: Codable, Equatable, Sendable {
+    public var provider: WebmentionProviderName?
+    public var endpoint: String?
+    public var feedUrl: String?
+
+    public init(
+        provider: WebmentionProviderName? = nil,
+        endpoint: String? = nil,
+        feedUrl: String? = nil
+    ) {
+        self.provider = provider
+        self.endpoint = endpoint
+        self.feedUrl = feedUrl
+    }
+}
+
 public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
     public var version: String
     public var site: SiteConfig
@@ -425,6 +446,8 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
     public var ci: CiConfig?
     public var deploy: DeployConfig?
     public var syndication: SyndicationConfig?
+    public var comments: Bool?
+    public var webmentions: WebmentionsConfig?
 
     enum CodingKeys: String, CodingKey, CaseIterable {
         case schema = "$schema"
@@ -447,6 +470,8 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         case ci
         case deploy
         case syndication
+        case comments
+        case webmentions
     }
 
     public init(
@@ -466,7 +491,9 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         connection: AppConnectionConfig? = nil,
         ci: CiConfig? = nil,
         deploy: DeployConfig? = nil,
-        syndication: SyndicationConfig? = nil
+        syndication: SyndicationConfig? = nil,
+        comments: Bool? = nil,
+        webmentions: WebmentionsConfig? = nil
     ) {
         self.version = version
         self.site = site
@@ -485,6 +512,8 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         self.ci = ci
         self.deploy = deploy
         self.syndication = syndication
+        self.comments = comments
+        self.webmentions = webmentions
     }
 
     public init(from decoder: Decoder) throws {
@@ -511,6 +540,8 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         ci = try container.decodeIfPresent(CiConfig.self, forKey: .ci)
         deploy = try container.decodeIfPresent(DeployConfig.self, forKey: .deploy)
         syndication = try container.decodeIfPresent(SyndicationConfig.self, forKey: .syndication)
+        comments = try container.decodeIfPresent(Bool.self, forKey: .comments)
+        webmentions = try container.decodeIfPresent(WebmentionsConfig.self, forKey: .webmentions)
         try validate()
     }
 
@@ -534,10 +565,64 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         try container.encodeIfPresent(ci, forKey: .ci)
         try container.encodeIfPresent(deploy, forKey: .deploy)
         try container.encodeIfPresent(syndication, forKey: .syndication)
+        try container.encodeIfPresent(comments, forKey: .comments)
+        try container.encodeIfPresent(webmentions, forKey: .webmentions)
     }
 
     public var recordedVersion: String {
         version
+    }
+
+    public var commentsEnabled: Bool {
+        comments != false
+    }
+
+    public var usesCloudflareWorkersWebmentions: Bool {
+        commentsEnabled
+            && deploy?.provider == .cloudflareWorkers
+            && webmentions?.provider == .cloudflareWorkers
+    }
+
+    public func resolvedWebmentionEndpoint() -> String? {
+        guard commentsEnabled else { return nil }
+        if usesCloudflareWorkersWebmentions {
+            let base = site.url.replacingOccurrences(of: #"/$"#, with: "", options: .regularExpression)
+            return "\(base)/webmention"
+        }
+        guard let endpoint = webmentions?.endpoint?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !endpoint.isEmpty else {
+            return nil
+        }
+        return endpoint
+    }
+
+    public func resolvedWebmentionFeedURL(forTarget targetURL: String) -> String? {
+        guard commentsEnabled else { return nil }
+        let encoded = Self.percentEncodeQueryValue(targetURL)
+        if usesCloudflareWorkersWebmentions {
+            let base = site.url.replacingOccurrences(of: #"/$"#, with: "", options: .regularExpression)
+            return "\(base)/webmentions.jf2?target=\(encoded)"
+        }
+        if let customFeed = webmentions?.feedUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customFeed.isEmpty {
+            if customFeed.contains("{target}") {
+                return customFeed.replacingOccurrences(of: "{target}", with: encoded)
+            }
+            let separator = customFeed.contains("?") ? "&" : "?"
+            return "\(customFeed)\(separator)target=\(encoded)"
+        }
+        if let endpoint = resolvedWebmentionEndpoint(),
+           let parsed = URL(string: endpoint),
+           parsed.host?.lowercased() == "webmention.io" {
+            return "https://webmention.io/api/mentions.jf2?target=\(encoded)&wm-property[]=in-reply-to&wm-property[]=mention-of&per-page=50"
+        }
+        return nil
+    }
+
+    private static func percentEncodeQueryValue(_ value: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=?+#")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     public func validate() throws {
@@ -576,6 +661,25 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
             }
             if Set(categories).count != categories.count {
                 throw SumiError.config("Connection categories must be unique.")
+            }
+        }
+        if webmentions?.provider == .cloudflareWorkers && deploy?.provider != .cloudflareWorkers {
+            throw SumiError.config("Cloudflare Workers webmentions require Cloudflare Workers deployment.")
+        }
+        if let endpoint = webmentions?.endpoint?.trimmingCharacters(in: .whitespacesAndNewlines), !endpoint.isEmpty {
+            guard let url = URL(string: endpoint),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http",
+                  url.host?.isEmpty == false else {
+                throw SumiError.config("webmentions.endpoint must be a valid http or https URL.")
+            }
+        }
+        if let feedUrl = webmentions?.feedUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !feedUrl.isEmpty {
+            guard let url = URL(string: feedUrl),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http",
+                  url.host?.isEmpty == false else {
+                throw SumiError.config("webmentions.feedUrl must be a valid http or https URL.")
             }
         }
     }

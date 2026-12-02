@@ -71,7 +71,7 @@ enum ThemeDateFormatting {
     }
 }
 
-func serializePost(_ post: NormalizedPost, timeZone: TimeZone) -> [String: Any] {
+func serializePost(_ post: NormalizedPost, timeZone: TimeZone, config: SumiConfig? = nil) -> [String: Any] {
     let defaultTitle: String
     switch post.kind {
     case .videoNote: defaultTitle = "Video note"
@@ -107,11 +107,14 @@ func serializePost(_ post: NormalizedPost, timeZone: TimeZone) -> [String: Any] 
             return ["name": category, "slug": slug, "url": "/categories/\(slug)/"]
         },
         "syndicationUrls": post.syndicationUrls,
-        "syndicationComments": syndicationCommentsJSON(for: post)
+        "syndicationComments": syndicationCommentsJSON(for: post, config: config)
     ]
 }
 
-private func syndicationCommentsJSON(for post: NormalizedPost) -> String {
+private func syndicationCommentsJSON(for post: NormalizedPost, config: SumiConfig?) -> String {
+    if let config, !config.commentsEnabled {
+        return ""
+    }
     var payload: [String: Any] = [:]
     for provider in ["mastodon", "pixelfed"] {
         guard let record = post.syndication[provider]?.object,
@@ -143,6 +146,12 @@ private func syndicationCommentsJSON(for post: NormalizedPost) -> String {
             entry["url"] = url
         }
         payload["bluesky"] = entry
+    }
+    if let webmentionFeed = config?.resolvedWebmentionFeedURL(forTarget: post.canonicalUrl),
+       !webmentionFeed.isEmpty {
+        payload["webmention"] = [
+            "feedUrl": webmentionFeed
+        ]
     }
     guard !payload.isEmpty,
           let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]),

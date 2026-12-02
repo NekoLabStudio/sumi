@@ -329,6 +329,9 @@ public enum AdapterSupport {
 
     /// Fast workflow that syndicates `content/replies/*.md` to Mastodon,
     /// Pixelfed or Bluesky without triggering a full site build or deploy.
+    /// When a reply targets a website via Webmention, it dispatches
+    /// `publish.yml` so the unlisted `/replies/<slug>/` page is built and
+    /// deployed before the Webmention is delivered.
     public static func repliesWorkflowFile(config: SumiConfig) -> GeneratedFile? {
         guard config.ci?.provider == .githubActions else { return nil }
         let replyVariables = [SyndicationProviderName.mastodon, .pixelfed, .bluesky]
@@ -350,12 +353,19 @@ public enum AdapterSupport {
               - 'content/replies/**'
         permissions:
           contents: write
+          actions: write
         jobs:
           replies:
             runs-on: ubuntu-latest\(envBlock)
             steps:
               - uses: actions/checkout@v6\(githubCacheSteps)
-              - run: ./sumi syndicate --replies --commit
+              - id: replies
+                run: ./sumi syndicate --replies --commit
+              - if: steps.replies.outputs.needs_publish == 'true'
+                name: Publish webmention replies
+                env:
+                  GH_TOKEN: ${{ github.token }}
+                run: gh workflow run publish.yml --ref main
         """)
     }
 

@@ -474,6 +474,7 @@ def docs_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
             "Extras",
             [
                 ("extras/app-connection", "extras/app-connection.md"),
+                ("extras/webmentions", "extras/webmentions.md"),
                 ("extras/troubleshooting", "extras/troubleshooting.md"),
                 # Gone from current docs; kept so versioned builds of the 2.x
                 # series (where the page exists and is linked) still include it.

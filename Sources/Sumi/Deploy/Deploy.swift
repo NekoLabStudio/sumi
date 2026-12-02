@@ -36,7 +36,15 @@ public enum Deploy {
             guard let apiToken = mergedEnv["CLOUDFLARE_API_TOKEN"], !apiToken.isEmpty else {
                 throw SumiError.config("Cloudflare Workers deployment requires CLOUDFLARE_API_TOKEN.")
             }
-            try await deployCloudflareWorkers(distDir: distDir, accountID: accountID, apiToken: apiToken, scriptName: projectName, http: http, log: log)
+            try await deployCloudflareWorkers(
+                distDir: distDir,
+                accountID: accountID,
+                apiToken: apiToken,
+                scriptName: projectName,
+                enableWebmentions: config.usesCloudflareWorkersWebmentions,
+                http: http,
+                log: log
+            )
         case .netlify:
             guard let siteId = mergedEnv["NETLIFY_SITE_ID"], !siteId.isEmpty else {
                 throw SumiError.config("Netlify deployment requires NETLIFY_SITE_ID.")
@@ -68,6 +76,7 @@ public enum Deploy {
         accountID: String,
         apiToken: String,
         scriptName: String,
+        enableWebmentions: Bool,
         http: @escaping HTTPClient,
         log: (String) -> Void
     ) async throws {
@@ -105,8 +114,27 @@ public enum Deploy {
             http: http,
             log: log
         )
+        let webmentionsKVNamespaceID: String?
+        if enableWebmentions {
+            webmentionsKVNamespaceID = try await CloudflareWebmentionsWorker.ensureKVNamespace(
+                accountID: accountID,
+                apiToken: apiToken,
+                scriptName: scriptName,
+                http: http,
+                log: log
+            )
+        } else {
+            webmentionsKVNamespaceID = nil
+        }
         let workerStarted = Date()
-        try await uploadCloudflareWorker(accountID: accountID, apiToken: apiToken, scriptName: scriptName, completionJWT: completionJWT, http: http)
+        try await uploadCloudflareWorker(
+            accountID: accountID,
+            apiToken: apiToken,
+            scriptName: scriptName,
+            completionJWT: completionJWT,
+            webmentionsKVNamespaceID: webmentionsKVNamespaceID,
+            http: http
+        )
         log("Cloudflare Worker uploaded in \(BuildFormatting.formatDuration(since: workerStarted)).")
     }
 
@@ -227,25 +255,46 @@ public enum Deploy {
         return output
     }
 
-    private static func uploadCloudflareWorker(accountID: String, apiToken: String, scriptName: String, completionJWT: String, http: @escaping HTTPClient) async throws {
+    private static func uploadCloudflareWorker(
+        accountID: String,
+        apiToken: String,
+        scriptName: String,
+        completionJWT: String,
+        webmentionsKVNamespaceID: String?,
+        http: @escaping HTTPClient
+    ) async throws {
+        var assetConfig: [String: Any] = [
+            "html_handling": "auto-trailing-slash",
+            "not_found_handling": "404-page"
+        ]
+        var bindings: [[String: Any]] = [
+            ["name": "ASSETS", "type": "assets"]
+        ]
+        let workerSource: String
+        if let webmentionsKVNamespaceID {
+            assetConfig["run_worker_first"] = CloudflareWebmentionsWorker.workerRoutes
+            bindings.append([
+                "name": CloudflareWebmentionsWorker.kvBindingName,
+                "type": "kv_namespace",
+                "namespace_id": webmentionsKVNamespaceID
+            ])
+            workerSource = CloudflareWebmentionsWorker.script
+        } else {
+            workerSource = cloudflareWorkerScript
+        }
         let metadata: [String: Any] = [
             "main_module": "main.js",
             "compatibility_date": "2026-05-10",
             "assets": [
                 "jwt": completionJWT,
-                "config": [
-                    "html_handling": "auto-trailing-slash",
-                    "not_found_handling": "404-page"
-                ]
+                "config": assetConfig
             ],
-            "bindings": [
-                ["name": "ASSETS", "type": "assets"]
-            ]
+            "bindings": bindings
         ]
         let metadataData = try JSONSerialization.data(withJSONObject: metadata)
         var form = HTTPMultipartForm()
         form.addField(name: "metadata", data: metadataData, contentType: "application/json")
-        form.addFile(name: "main.js", filename: "main.js", mimeType: "application/javascript+module", bytes: Data(cloudflareWorkerScript.utf8))
+        form.addFile(name: "main.js", filename: "main.js", mimeType: "application/javascript+module", bytes: Data(workerSource.utf8))
         _ = try await sendJSON(
             URLRequest.cloudflare(
                 url: "https://api.cloudflare.com/client/v4/accounts/\(pathSegment(accountID))/workers/scripts/\(pathSegment(scriptName))",

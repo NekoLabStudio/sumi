@@ -67,7 +67,7 @@ struct ThemeRenderer: @unchecked Sendable {
         let timeZone = try ContentLoader.siteTimeZone(config)
         self.timeZone = timeZone
         self.serializedSite = serializeSite(config.site)
-        let serializedPosts = posts.map { serializePost($0, timeZone: timeZone) }
+        let serializedPosts = posts.map { serializePost($0, timeZone: timeZone, config: config) }
         let serializedPages = pages.map(serializePage)
         let serializedPostsByURL = ThemeRenderer.index(
             serializedPosts, by: posts.map(\.canonicalUrl))
@@ -75,10 +75,10 @@ struct ThemeRenderer: @unchecked Sendable {
             serializeCategory($0, postsByURL: serializedPostsByURL, timeZone: timeZone)
         }
         let serializedPhotoPosts = photoPosts.map {
-            serializedPostsByURL[$0.canonicalUrl] ?? serializePost($0, timeZone: timeZone)
+            serializedPostsByURL[$0.canonicalUrl] ?? serializePost($0, timeZone: timeZone, config: config)
         }
         let serializedVideoPosts = videoPosts.map {
-            serializedPostsByURL[$0.canonicalUrl] ?? serializePost($0, timeZone: timeZone)
+            serializedPostsByURL[$0.canonicalUrl] ?? serializePost($0, timeZone: timeZone, config: config)
         }
         self.serializedPosts = serializedPosts
         self.serializedPages = serializedPages
@@ -248,7 +248,7 @@ struct ThemeRenderer: @unchecked Sendable {
     }
 
     func serializedPost(_ post: NormalizedPost) -> [String: Any] {
-        serializedPostsByURL[post.canonicalUrl] ?? serializePost(post, timeZone: timeZone)
+        serializedPostsByURL[post.canonicalUrl] ?? serializePost(post, timeZone: timeZone, config: config)
     }
 
     func serializedPage(_ page: NormalizedPage) -> [String: Any] {

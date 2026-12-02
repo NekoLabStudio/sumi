@@ -12,6 +12,9 @@ public struct PublicAppConnectionConfig: Codable, Equatable {
     public var mediaPath: String
     public var syndicationProviders: [SyndicationTarget]
     public var categories: [String]
+    public var deployProvider: DeployProviderName?
+    public var comments: Bool?
+    public var webmentions: WebmentionsConfig?
 }
 
 public enum AppConnectionSupport {
@@ -36,7 +39,10 @@ public enum AppConnectionSupport {
             postsPath: config.content.posts,
             mediaPath: config.content.media,
             syndicationProviders: config.syndication?.providers ?? [],
-            categories: connection?.categories ?? []
+            categories: connection?.categories ?? [],
+            deployProvider: config.deploy?.provider,
+            comments: config.comments,
+            webmentions: config.webmentions
         )
     }
 

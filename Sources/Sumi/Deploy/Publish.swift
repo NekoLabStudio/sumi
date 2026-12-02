@@ -92,6 +92,8 @@ public enum Publish {
             try commit(root, config)
             log("Reply syndication commit completed in \(BuildFormatting.formatDuration(since: commitStarted)).")
         }
+        let needsPublish = (try? WebmentionLoader.hasPendingReplies(root: root, config: config)) ?? false
+        try writeGitHubOutput(key: "needs_publish", value: needsPublish ? "true" : "false", env: env)
         if result.failed > 0 {
             log("Reply syndication failed for \(result.failed) target\(result.failed == 1 ? "" : "s"); the failures are recorded in the reply frontmatter.")
         }
@@ -99,8 +101,12 @@ public enum Publish {
     }
 
     private static func writeGitHubOutput(changed: Bool, env: [String: String]) throws {
+        try writeGitHubOutput(key: "changed", value: changed ? "true" : "false", env: env)
+    }
+
+    private static func writeGitHubOutput(key: String, value: String, env: [String: String]) throws {
         guard let outputPath = env["GITHUB_OUTPUT"], !outputPath.isEmpty else { return }
-        let line = "changed=\(changed ? "true" : "false")\n"
+        let line = "\(key)=\(value)\n"
         let url = URL(fileURLWithPath: outputPath)
         let data = Data(line.utf8)
         if FileManager.default.fileExists(atPath: url.path) {
