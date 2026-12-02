@@ -107,6 +107,17 @@ public enum SiteBuilder {
                 try write(try renderer.page(page), to: dist.appendingPathComponent("\(page.urlPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/index.html"))
             }
         }
+        let webmentionReplies = try timer.measure("loaded webmentions") {
+            try WebmentionLoader.load(root: root, config: config)
+        }
+        if !webmentionReplies.isEmpty {
+            try timer.measure("rendered webmentions") {
+                try BuildConcurrency.run(webmentionReplies) { reply in
+                    let rendered = WebmentionPageRenderer.render(reply, config: config)
+                    try write(rendered, to: dist.appendingPathComponent("\(reply.urlPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/index.html"))
+                }
+            }
+        }
 
         try timer.measure("rendered feeds and sitemap") {
             try write(try renderer.notFound(), to: dist.appendingPathComponent("404.html"))

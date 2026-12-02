@@ -265,14 +265,111 @@
       return li;
     }
 
-    var tasks = [];
-    if (sources.mastodon) tasks.push(fetchMastodonCompatible(sources.mastodon, "Mastodon"));
-    if (sources.pixelfed) tasks.push(fetchMastodonCompatible(sources.pixelfed, "Pixelfed"));
-    if (sources.bluesky) tasks.push(fetchBluesky(sources.bluesky));
+    function normalizeUrlKey(raw) {
+      return String(raw || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+    }
 
-    Promise.all(tasks).then(function (groups) {
+    function fetchWebmentions(source) {
+      if (!source || !source.feedUrl) return Promise.resolve([]);
+      return fetch(source.feedUrl, { headers: { "Accept": "application/jf2feed+json, application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          var children = data && Array.isArray(data.children) ? data.children : [];
+          var nodes = [];
+          var byUrl = new Map();
+          children.forEach(function (entry) {
+            if (!entry) return;
+            var prop = String(entry["wm-property"] || "mention-of");
+            if (prop !== "in-reply-to" && prop !== "mention-of") return;
+            var contentHtml = entry.content && entry.content.html ? String(entry.content.html) : "";
+            var contentText = entry.content && entry.content.text ? String(entry.content.text) : "";
+            if (!contentHtml.trim() && !contentText.trim()) return;
+            var author = entry.author || {};
+            var entryUrl = safeUrl(entry.url || entry["wm-source"] || "");
+            var authorName = author.name || "";
+            if (!authorName && entryUrl) {
+              try { authorName = new URL(entryUrl).hostname; } catch (_) {}
+            }
+            var replyLinks = [];
+            if (Array.isArray(entry["in-reply-to"])) {
+              replyLinks = entry["in-reply-to"].map(String);
+            } else if (typeof entry["in-reply-to"] === "string") {
+              replyLinks = [entry["in-reply-to"]];
+            }
+            var node = {
+              id: "wm:" + String(entry["wm-id"] || entryUrl || nodes.length),
+              authorName: authorName || "Webmention",
+              authorHandle: "",
+              authorUrl: safeUrl(author.url || ""),
+              avatarUrl: safeUrl(author.photo || ""),
+              isAuthor: false,
+              network: "Web",
+              url: entryUrl,
+              urlKey: normalizeUrlKey(entryUrl),
+              replyLinkKeys: replyLinks.map(normalizeUrlKey),
+              createdAt: entry.published || entry["wm-received"] || "",
+              contentHtml: contentHtml,
+              contentText: contentText,
+              children: []
+            };
+            if (node.urlKey) byUrl.set(node.urlKey, node);
+            nodes.push(node);
+          });
+          var roots = [];
+          nodes.forEach(function (node) {
+            var parent = null;
+            for (var i = 0; i < node.replyLinkKeys.length; i++) {
+              var key = node.replyLinkKeys[i];
+              if (key && key !== node.urlKey && byUrl.has(key)) {
+                parent = byUrl.get(key);
+                break;
+              }
+            }
+            if (parent) {
+              parent.children.push(node);
+            } else {
+              roots.push(node);
+            }
+          });
+          return roots;
+        })
+        .catch(function () { return []; });
+    }
+
+    function collectUrlKeys(list, set) {
+      (list || []).forEach(function (node) {
+        if (node.url) set.add(normalizeUrlKey(node.url));
+        if (node.children) collectUrlKeys(node.children, set);
+      });
+    }
+
+    function filterDuplicateWebmentions(list, seen) {
+      var output = [];
+      (list || []).forEach(function (node) {
+        if (node.urlKey && seen.has(node.urlKey)) return;
+        if (node.urlKey) seen.add(node.urlKey);
+        if (node.children && node.children.length > 0) {
+          node.children = filterDuplicateWebmentions(node.children, seen);
+        }
+        output.push(node);
+      });
+      return output;
+    }
+
+    var nativeTasks = [];
+    if (sources.mastodon) nativeTasks.push(fetchMastodonCompatible(sources.mastodon, "Mastodon"));
+    if (sources.pixelfed) nativeTasks.push(fetchMastodonCompatible(sources.pixelfed, "Pixelfed"));
+    if (sources.bluesky) nativeTasks.push(fetchBluesky(sources.bluesky));
+    var webmentionTask = sources.webmention ? fetchWebmentions(sources.webmention) : Promise.resolve([]);
+
+    Promise.all([Promise.all(nativeTasks), webmentionTask]).then(function (results) {
+      var nativeGroups = results[0];
+      var webmentions = results[1];
       var all = [];
-      groups.forEach(function (group) { all = all.concat(group); });
+      nativeGroups.forEach(function (group) { all = all.concat(group); });
+      var seenUrls = new Set();
+      collectUrlKeys(all, seenUrls);
+      all = all.concat(filterDuplicateWebmentions(webmentions, seenUrls));
       all.sort(function (a, b) { return a.createdAt.localeCompare(b.createdAt); });
       if (all.length === 0) return;
       var list = root.querySelector(".comment-list");

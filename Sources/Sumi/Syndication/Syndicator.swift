@@ -63,6 +63,15 @@ public enum Syndicator {
             published += replySummary.published
             failed += replySummary.failed
         }
+        let webmentionSummary = try await WebmentionSender.sendPending(
+            root: root,
+            config: config,
+            http: http,
+            log: log
+        )
+        changed = changed || webmentionSummary.changed
+        published += webmentionSummary.published
+        failed += webmentionSummary.failed
         return SyndicationSummary(changed: changed, published: published, failed: failed)
     }
 }

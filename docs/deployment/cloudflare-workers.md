@@ -24,7 +24,7 @@ Deploying needs two values from your Cloudflare account:
 | Variable | What it is |
 | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account ID. |
-| `CLOUDFLARE_API_TOKEN` | A Cloudflare API token with Workers write access. |
+| `CLOUDFLARE_API_TOKEN` | A Cloudflare API token with Workers write access (plus Workers KV Storage edit access if `webmentions.provider` is `cloudflare-workers`). |
 
 For local publishing, put those values in `.env`. For automated publishing, add them as CI secrets or variables.
 

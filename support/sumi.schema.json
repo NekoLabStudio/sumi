@@ -37,6 +37,12 @@
     "ci": { "$ref": "#/$defs/ci" },
     "deploy": { "$ref": "#/$defs/deploy" },
     "syndication": { "$ref": "#/$defs/syndication" },
+    "comments": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether the default theme renders the comments section and webmention links on posts."
+    },
+    "webmentions": { "$ref": "#/$defs/webmentions" },
     "photos": {
       "$ref": "#/$defs/media",
       "deprecated": true,
@@ -306,6 +312,26 @@
             "pattern": "^(mastodon|bluesky|flickr|pixelfed|buffer)(:[^:@\\s]+(@\\S+)?)?$"
           },
           "uniqueItems": true
+        }
+      }
+    },
+    "webmentions": {
+      "type": "object",
+      "description": "Incoming webmention settings. Outgoing webmentions are sent automatically for webmention replies in content/replies/ and posts with in_reply_to.",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": ["cloudflare-workers", "external"],
+          "description": "Use cloudflare-workers to deploy a built-in webmention receiver alongside a Cloudflare Workers site, or external for Webmention.io and custom receivers."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Receiving webmention endpoint URL for external providers, such as https://webmention.io/example.com/webmention."
+        },
+        "feedUrl": {
+          "type": "string",
+          "description": "Optional JF2 feed URL used to read incoming webmentions from a custom receiver. Inferred automatically for Webmention.io and Cloudflare Workers."
         }
       }
     }

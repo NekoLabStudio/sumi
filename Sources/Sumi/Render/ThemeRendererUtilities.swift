@@ -18,10 +18,17 @@ extension ThemeRenderer {
     func meta(
         title: String, canonicalUrl: String, description: String?, feeds: [[String: Any]]? = nil
     ) -> [String: Any] {
-        [
+        let webmentionEndpoint = config.resolvedWebmentionEndpoint() ?? ""
+        let webmentionFeedUrl: String = {
+            guard !canonicalUrl.isEmpty else { return "" }
+            return config.resolvedWebmentionFeedURL(forTarget: canonicalUrl) ?? ""
+        }()
+        return [
             "title": title == config.site.title ? title : "\(title) - \(config.site.title)",
             "canonicalUrl": canonicalUrl,
             "description": description ?? "",
+            "webmentionEndpoint": webmentionEndpoint,
+            "webmentionFeedUrl": webmentionFeedUrl,
             "feedAlternates": feeds ?? [
                 [
                     "type": "application/rss+xml", "title": "\(config.site.title) RSS",
