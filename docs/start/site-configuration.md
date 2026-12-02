@@ -201,4 +201,6 @@ Publishing, CI, syndication and Inkstead app settings also live in `sumi.json`, 
 - [Deployment](../deployment/index.md)
 - [Continuous Integration](../ci/index.md)
 - [Syndication](../syndication/index.md)
+- [Collections](../extras/collections.md)
+- [Webmentions](../extras/webmentions.md)
 - [Inkstead app](../extras/app-connection.md)

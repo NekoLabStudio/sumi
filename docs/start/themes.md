@@ -217,6 +217,7 @@ Templates receive:
 - `pagination` on index and category pages
 - `post` on post pages
 - `page` on page pages
+- `collection` on configured collection pages (`collection.sumi` or `collection-<name>.sumi`)
 - `category` on category pages
 - `notFound` on the 404 page
 - `meta`
@@ -228,7 +229,7 @@ Post objects include `previous` and `next` so themes can add post navigation.
 
 `photoPosts` is intended for photography grids. It includes photo notes whose primary image is not a PNG, so screenshots and other PNG notes do not appear there by default.
 
-Custom collections are exposed by folder name. For example, Markdown files in `content/collections/books` are available as `collections.books`:
+Custom collections are exposed by folder name (unlisted collections configured in `sumi.json` are omitted from the global `collections` object). For example, Markdown files in `content/collections/books` are available as `collections.books`:
 
 ```sumi
 @for book in collections.books {

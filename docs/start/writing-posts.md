@@ -71,7 +71,7 @@ The collection name is used as a name in [templates](themes.md), so keep it to l
 
 Items with `status: draft` are skipped. Items sort by `order` ascending when present, then by `date` descending, then by title and path.
 
-See [Themes](themes.md) for rendering collections in templates.
+See [Collections](../extras/collections.md) to publish a collection page automatically with configurable layouts, grouping, sorting and optional wishlist reservations, or [Themes](themes.md) for rendering collections directly in custom templates.
 
 ## Permalinks
 
