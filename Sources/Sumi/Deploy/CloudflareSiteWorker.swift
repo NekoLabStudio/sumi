@@ -3,21 +3,9 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Provisioning details for a Cloudflare Turnstile widget used by interactive
-/// collection endpoints (such as wishlist reservations).
-public struct CloudflareTurnstileWidget: Equatable, Sendable {
-    public var siteKey: String
-    public var secret: String
-
-    public init(siteKey: String, secret: String) {
-        self.siteKey = siteKey
-        self.secret = secret
-    }
-}
-
 /// Bundles the composable Cloudflare Worker deployed alongside a Sumi site on
-/// Cloudflare Workers, automatically provisioning KV namespaces and Turnstile
-/// widgets for enabled capabilities (Webmentions and/or Collection reservations).
+/// Cloudflare Workers, automatically provisioning KV namespaces for enabled
+/// capabilities (Webmentions and/or Collection reservations).
 public enum CloudflareSiteWorker {
     public static let webmentionsKVBindingName = "WEBMENTIONS"
     public static let collectionsKVBindingName = "COLLECTIONS"
@@ -29,10 +17,6 @@ public enum CloudflareSiteWorker {
     }
 
     public static func collectionsKVTitle(for scriptName: String) -> String {
-        "\(scriptName)-collections"
-    }
-
-    public static func turnstileWidgetName(for scriptName: String) -> String {
         "\(scriptName)-collections"
     }
 
@@ -87,115 +71,6 @@ public enum CloudflareSiteWorker {
         }
         log("Cloudflare KV: created namespace \(title).")
         return id
-    }
-
-    public static func ensureTurnstileWidget(
-        accountID: String,
-        apiToken: String,
-        scriptName: String,
-        siteURL: String,
-        http: @escaping HTTPClient,
-        log: (String) -> Void
-    ) async throws -> CloudflareTurnstileWidget {
-        let name = turnstileWidgetName(for: scriptName)
-        let encodedAccount = pathSegment(accountID)
-        let targetDomains = resolvedTurnstileDomains(siteURL: siteURL, scriptName: scriptName)
-
-        var page = 1
-        while page <= 20 {
-            let listURL = "https://api.cloudflare.com/client/v4/accounts/\(encodedAccount)/challenges/widgets?per_page=100&page=\(page)"
-            let request = makeRequest(url: listURL, method: "GET", bearerToken: apiToken)
-            let response = try await http(request)
-            if response.statusCode == 401 || response.statusCode == 403 {
-                throw SumiError.io("Cloudflare Turnstile protection for collection reservations requires Turnstile edit permission on CLOUDFLARE_API_TOKEN.")
-            }
-            let json = try decodeCloudflareJSON(response, action: "Cloudflare Turnstile widget lookup")
-            let items = json["result"] as? [[String: Any]] ?? []
-            if let existing = items.first(where: { ($0["name"] as? String) == name }),
-               let siteKey = existing["sitekey"] as? String, !siteKey.isEmpty {
-                let existingDomains = existing["domains"] as? [String] ?? []
-                let mergedDomains = Array(Set(existingDomains + targetDomains)).sorted()
-                var secret = existing["secret"] as? String
-                if mergedDomains != existingDomains.sorted() {
-                    let updatePayload: [String: Any] = [
-                        "name": name,
-                        "domains": mergedDomains,
-                        "mode": (existing["mode"] as? String) ?? "managed"
-                    ]
-                    let updateBody = try JSONSerialization.data(withJSONObject: updatePayload)
-                    let updateURL = "https://api.cloudflare.com/client/v4/accounts/\(encodedAccount)/challenges/widgets/\(pathSegment(siteKey))"
-                    let updateResponse = try await http(makeRequest(
-                        url: updateURL,
-                        method: "PUT",
-                        bearerToken: apiToken,
-                        contentType: "application/json",
-                        body: updateBody
-                    ))
-                    let updated = try decodeCloudflareJSON(updateResponse, action: "Cloudflare Turnstile widget update")
-                    if let updatedSecret = (updated["result"] as? [String: Any])?["secret"] as? String, !updatedSecret.isEmpty {
-                        secret = updatedSecret
-                    }
-                    log("Cloudflare Turnstile: updated domains for widget \(name).")
-                }
-                if secret == nil || secret?.isEmpty == true {
-                    let detailURL = "https://api.cloudflare.com/client/v4/accounts/\(encodedAccount)/challenges/widgets/\(pathSegment(siteKey))"
-                    let detailResponse = try await http(makeRequest(url: detailURL, method: "GET", bearerToken: apiToken))
-                    let detail = try decodeCloudflareJSON(detailResponse, action: "Cloudflare Turnstile widget detail")
-                    secret = (detail["result"] as? [String: Any])?["secret"] as? String
-                }
-                guard let resolvedSecret = secret, !resolvedSecret.isEmpty else {
-                    throw SumiError.io("Cloudflare Turnstile widget \(name) did not return a secret key.")
-                }
-                return CloudflareTurnstileWidget(siteKey: siteKey, secret: resolvedSecret)
-            }
-            let resultInfo = json["result_info"] as? [String: Any]
-            let totalPages = resultInfo?["total_pages"] as? Int ?? 1
-            if page >= totalPages || items.isEmpty {
-                break
-            }
-            page += 1
-        }
-
-        let createPayload: [String: Any] = [
-            "name": name,
-            "domains": targetDomains,
-            "mode": "managed"
-        ]
-        let createBody = try JSONSerialization.data(withJSONObject: createPayload)
-        let createURL = "https://api.cloudflare.com/client/v4/accounts/\(encodedAccount)/challenges/widgets"
-        let createResponse = try await http(makeRequest(
-            url: createURL,
-            method: "POST",
-            bearerToken: apiToken,
-            contentType: "application/json",
-            body: createBody
-        ))
-        if createResponse.statusCode == 401 || createResponse.statusCode == 403 {
-            throw SumiError.io("Cloudflare Turnstile protection for collection reservations requires Turnstile edit permission on CLOUDFLARE_API_TOKEN.")
-        }
-        let created = try decodeCloudflareJSON(createResponse, action: "Cloudflare Turnstile widget creation")
-        guard let result = created["result"] as? [String: Any],
-              let siteKey = result["sitekey"] as? String, !siteKey.isEmpty,
-              let secret = result["secret"] as? String, !secret.isEmpty else {
-            throw SumiError.io("Cloudflare Turnstile widget creation did not return sitekey and secret.")
-        }
-        log("Cloudflare Turnstile: created managed widget \(name).")
-        return CloudflareTurnstileWidget(siteKey: siteKey, secret: secret)
-    }
-
-    static func resolvedTurnstileDomains(siteURL: String, scriptName: String) -> [String] {
-        var domains: [String] = []
-        if let parsed = URL(string: siteURL),
-           let host = parsed.host?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines),
-           !host.isEmpty,
-           host != "localhost",
-           host != "127.0.0.1" {
-            domains.append(host)
-        }
-        if domains.isEmpty {
-            domains.append("\(scriptName).workers.dev")
-        }
-        return domains
     }
 
     private static func makeRequest(
@@ -785,28 +660,35 @@ function requireOwnerAuth(request, env) {
   return null;
 }
 
-async function verifyTurnstile(token, request, env) {
-  const secret = String(env.TURNSTILE_SECRET_KEY || "").trim();
-  if (!secret) return true;
-  const responseToken = String(token || "").trim();
-  if (!responseToken) return false;
-  const form = new URLSearchParams();
-  form.set("secret", secret);
-  form.set("response", responseToken);
-  const ip = request.headers.get("CF-Connecting-IP");
-  if (ip) form.set("remoteip", ip);
+const RESERVE_RATE_LIMIT_MAX = 10;
+const RESERVE_RATE_LIMIT_TTL_SECONDS = 600;
+
+function isAllowedOrigin(request, url) {
+  const origin = (request.headers.get("Origin") || "").trim();
+  if (!origin) return true;
   try {
-    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: form.toString()
-    });
-    if (!res.ok) return false;
-    const data = await res.json();
-    return Boolean(data && data.success === true);
+    const parsed = new URL(origin);
+    return normalizeHost(parsed.hostname) === normalizeHost(url.hostname);
   } catch (_) {
     return false;
   }
+}
+
+async function checkReserveRateLimit(kv, request) {
+  const ip = (request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "")
+    .split(",")[0]
+    .trim();
+  if (!ip) return true;
+  const key = "rl:reserve:" + (await sha256Hex(ip));
+  const raw = await kv.get(key);
+  const count = raw ? parseInt(raw, 10) : 0;
+  if (Number.isFinite(count) && count >= RESERVE_RATE_LIMIT_MAX) {
+    return false;
+  }
+  await kv.put(key, String((Number.isFinite(count) ? count : 0) + 1), {
+    expirationTtl: RESERVE_RATE_LIMIT_TTL_SECONDS
+  });
+  return true;
 }
 
 async function handleCollectionRequest(request, env, url) {
@@ -834,10 +716,7 @@ async function handleCollectionRequest(request, env, url) {
       items[slug] = { reserved: true };
     }
     return jsonResponse(
-      {
-        turnstileSiteKey: String(env.TURNSTILE_SITE_KEY || ""),
-        items
-      },
+      { items },
       200,
       "application/json; charset=utf-8",
       { "Cache-Control": "no-store" }
@@ -845,9 +724,23 @@ async function handleCollectionRequest(request, env, url) {
   }
 
   if (segments.length === 2 && segments[1] === "reserve" && request.method === "POST") {
+    if (!isAllowedOrigin(request, url)) {
+      return jsonResponse({ error: "Cross-origin reservations are not allowed." }, 403);
+    }
+    const ct = (request.headers.get("content-type") || "").toLowerCase();
+    if (!ct.includes("application/json")) {
+      return jsonResponse({ error: "Expected application/json request." }, 415);
+    }
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== "object") {
       return jsonResponse({ error: "Invalid JSON body." }, 400);
+    }
+    if (String(body.website || "").trim()) {
+      return jsonResponse({ error: "Could not reserve this item." }, 400);
+    }
+    const allowed = await checkReserveRateLimit(env.COLLECTIONS, request);
+    if (!allowed) {
+      return jsonResponse({ error: "Too many reservation attempts. Please try again later." }, 429);
     }
     const slug = String(body.slug || "").trim();
     const reserverName = String(body.name || "").trim();
@@ -864,10 +757,6 @@ async function handleCollectionRequest(request, env, url) {
     }
     if (revealAt === null) {
       return jsonResponse({ error: "Invalid reveal date." }, 400);
-    }
-    const verified = await verifyTurnstile(body.turnstileToken, request, env);
-    if (!verified) {
-      return jsonResponse({ error: "Verification failed. Please try again." }, 403);
     }
 
     const records = await readCollectionRecords(env.COLLECTIONS, name);
@@ -889,6 +778,9 @@ async function handleCollectionRequest(request, env, url) {
   }
 
   if (segments.length === 2 && segments[1] === "unreserve" && request.method === "POST") {
+    if (!isAllowedOrigin(request, url)) {
+      return jsonResponse({ error: "Cross-origin requests are not allowed." }, 403);
+    }
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== "object") {
       return jsonResponse({ error: "Invalid JSON body." }, 400);

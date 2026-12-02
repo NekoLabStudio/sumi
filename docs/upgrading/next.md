@@ -7,7 +7,7 @@ together when the version is tagged.
 
 ## Collections and wishlist reservations
 
-Sumi now supports declarative `collections` in `sumi.json` backed by `content/collections/<name>/*.md`, with configurable `list` and `grid` layouts, grouping, sorting, typed fields and `public` or `unlisted` visibility. Sites hosted on Cloudflare Workers can also enable item reservations with automatic KV and Turnstile provisioning. See [Collections](../extras/collections.md) for details.
+Sumi now supports declarative `collections` in `sumi.json` backed by `content/collections/<name>/*.md`, with configurable `list` and `grid` layouts, grouping, sorting, typed fields and `public` or `unlisted` visibility. Sites hosted on Cloudflare Workers can also enable item reservations with automatic KV provisioning. See [Collections](../extras/collections.md) for details.
 
 ## Webmentions and comments configuration
 

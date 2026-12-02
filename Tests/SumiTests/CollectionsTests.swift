@@ -157,7 +157,7 @@ final class CollectionsTests: XCTestCase {
         XCTAssertFalse(sitemap.contains("wishlist"))
     }
 
-    func testCloudflareDeployProvisionsCollectionsKVTurnstileAndComposedBindings() async throws {
+    func testCloudflareDeployProvisionsCollectionsKVAndComposedBindings() async throws {
         let root = try TemporaryDirectory()
         let dist = root.url.appendingPathComponent("dist")
         try FileManager.default.createDirectory(at: dist, withIntermediateDirectories: true)
@@ -172,7 +172,7 @@ final class CollectionsTests: XCTestCase {
                 "wishlist": CollectionConfig(
                     title: "Wishlist",
                     visibility: .unlisted,
-                    reservations: CollectionReservationsConfig(enabled: true, turnstile: true)
+                    reservations: CollectionReservationsConfig(enabled: true)
                 )
             ]
         )
@@ -208,14 +208,6 @@ final class CollectionsTests: XCTestCase {
                     let payload = #"{"success":true,"result":{"id":"\#(id)"}}"#
                     return HTTPResponse(statusCode: 200, body: Data(payload.utf8))
                 }
-                if url.contains("/challenges/widgets") && method == "GET" {
-                    let payload = #"{"success":true,"result":[],"result_info":{"total_pages":1}}"#
-                    return HTTPResponse(statusCode: 200, body: Data(payload.utf8))
-                }
-                if url.contains("/challenges/widgets") && method == "POST" {
-                    let payload = #"{"success":true,"result":{"sitekey":"0xSITEKEY","secret":"0xSECRET"}}"#
-                    return HTTPResponse(statusCode: 200, body: Data(payload.utf8))
-                }
                 if url.hasSuffix("/workers/scripts/alice-site") && method == "PUT" {
                     if let metaStart = bodyText.range(of: "name=\"metadata\"\r\nContent-Type: application/json\r\n\r\n"),
                        let metaEnd = bodyText.range(of: "\r\n--", range: metaStart.upperBound..<bodyText.endIndex) {
@@ -242,9 +234,9 @@ final class CollectionsTests: XCTestCase {
         XCTAssertTrue(names.contains("WEBMENTIONS"))
         XCTAssertTrue(names.contains("COLLECTIONS"))
         XCTAssertTrue(names.contains("SUMI_COLLECTIONS_ALLOWED"))
-        XCTAssertTrue(names.contains("TURNSTILE_SITE_KEY"))
-        XCTAssertTrue(names.contains("TURNSTILE_SECRET_KEY"))
         XCTAssertTrue(names.contains("SUMI_COLLECTIONS_OWNER_TOKEN"))
+        XCTAssertFalse(names.contains("TURNSTILE_SITE_KEY"))
+        XCTAssertFalse(names.contains("TURNSTILE_SECRET_KEY"))
     }
 
     func testWorkflowIncludesCollectionsOwnerTokenForCloudflareWorkers() {

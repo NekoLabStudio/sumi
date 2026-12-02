@@ -41,12 +41,10 @@ public enum Deploy {
                 accountID: accountID,
                 apiToken: apiToken,
                 scriptName: projectName,
-                siteURL: config.site.url,
                 enableWebmentions: config.usesCloudflareWorkersWebmentions,
                 reservationCollections: config.usesCloudflareWorkersCollections
                     ? config.reservationEnabledCollections.map(\.name)
                     : [],
-                enableTurnstile: config.usesCloudflareWorkersTurnstile,
                 collectionsOwnerToken: mergedEnv["SUMI_COLLECTIONS_OWNER_TOKEN"],
                 http: http,
                 log: log
@@ -82,10 +80,8 @@ public enum Deploy {
         accountID: String,
         apiToken: String,
         scriptName: String,
-        siteURL: String,
         enableWebmentions: Bool,
         reservationCollections: [String],
-        enableTurnstile: Bool,
         collectionsOwnerToken: String?,
         http: @escaping HTTPClient,
         log: (String) -> Void
@@ -138,7 +134,6 @@ public enum Deploy {
             webmentionsKVNamespaceID = nil
         }
         let collectionsKVNamespaceID: String?
-        let turnstileWidget: CloudflareTurnstileWidget?
         if !reservationCollections.isEmpty {
             collectionsKVNamespaceID = try await CloudflareSiteWorker.ensureKVNamespace(
                 accountID: accountID,
@@ -148,21 +143,8 @@ public enum Deploy {
                 http: http,
                 log: log
             )
-            if enableTurnstile {
-                turnstileWidget = try await CloudflareSiteWorker.ensureTurnstileWidget(
-                    accountID: accountID,
-                    apiToken: apiToken,
-                    scriptName: scriptName,
-                    siteURL: siteURL,
-                    http: http,
-                    log: log
-                )
-            } else {
-                turnstileWidget = nil
-            }
         } else {
             collectionsKVNamespaceID = nil
-            turnstileWidget = nil
         }
         let workerStarted = Date()
         try await uploadCloudflareWorker(
@@ -173,7 +155,6 @@ public enum Deploy {
             webmentionsKVNamespaceID: webmentionsKVNamespaceID,
             collectionsKVNamespaceID: collectionsKVNamespaceID,
             reservationCollections: reservationCollections,
-            turnstileWidget: turnstileWidget,
             collectionsOwnerToken: collectionsOwnerToken,
             http: http
         )
@@ -305,7 +286,6 @@ public enum Deploy {
         webmentionsKVNamespaceID: String?,
         collectionsKVNamespaceID: String?,
         reservationCollections: [String],
-        turnstileWidget: CloudflareTurnstileWidget?,
         collectionsOwnerToken: String?,
         http: @escaping HTTPClient
     ) async throws {
@@ -337,18 +317,6 @@ public enum Deploy {
                 "type": "plain_text",
                 "text": reservationCollections.joined(separator: ",")
             ])
-            if let turnstileWidget {
-                bindings.append([
-                    "name": "TURNSTILE_SITE_KEY",
-                    "type": "plain_text",
-                    "text": turnstileWidget.siteKey
-                ])
-                bindings.append([
-                    "name": "TURNSTILE_SECRET_KEY",
-                    "type": "secret_text",
-                    "text": turnstileWidget.secret
-                ])
-            }
             if let ownerToken = collectionsOwnerToken?.trimmingCharacters(in: .whitespacesAndNewlines),
                !ownerToken.isEmpty {
                 bindings.append([

@@ -86,7 +86,9 @@
         <input type="date" name="revealAt" id="sumi-reserve-reveal">
         <small>Keep who reserved it a surprise until this date.</small>
       </label>
-      <div class="collection-turnstile" id="sumi-reserve-turnstile" hidden></div>
+      <div class="collection-hp" aria-hidden="true">
+        <label>Website <input type="text" name="website" id="sumi-reserve-hp" tabindex="-1" autocomplete="off"></label>
+      </div>
       <p class="collection-reserve-error" id="sumi-reserve-error" hidden></p>
       <div class="collection-reserve-actions">
         <button type="button" class="collection-btn-secondary" id="sumi-reserve-cancel">Cancel</button>
@@ -113,15 +115,12 @@
     var nameInput = document.getElementById("sumi-reserve-name");
     var emailInput = document.getElementById("sumi-reserve-email");
     var revealInput = document.getElementById("sumi-reserve-reveal");
-    var turnstileContainer = document.getElementById("sumi-reserve-turnstile");
+    var hpInput = document.getElementById("sumi-reserve-hp");
     var errorEl = document.getElementById("sumi-reserve-error");
     var cancelBtn = document.getElementById("sumi-reserve-cancel");
     var submitBtn = document.getElementById("sumi-reserve-submit");
 
     var reservedMap = {};
-    var turnstileSiteKey = "";
-    var turnstileWidgetId = null;
-    var turnstileToken = "";
     var activeSlug = "";
 
     function readTokens() {
@@ -154,58 +153,6 @@
         errorEl.textContent = "";
         errorEl.hidden = true;
       }
-    }
-
-    function ensureTurnstileScript() {
-      return new Promise(function (resolve, reject) {
-        if (window.turnstile) {
-          resolve(window.turnstile);
-          return;
-        }
-        var existing = document.querySelector("script[data-sumi-turnstile]");
-        if (existing) {
-          existing.addEventListener("load", function () { resolve(window.turnstile); });
-          existing.addEventListener("error", reject);
-          return;
-        }
-        var script = document.createElement("script");
-        script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-        script.async = true;
-        script.defer = true;
-        script.dataset.sumiTurnstile = "1";
-        script.onload = function () { resolve(window.turnstile); };
-        script.onerror = reject;
-        document.head.appendChild(script);
-      });
-    }
-
-    function mountTurnstile() {
-      if (!turnstileSiteKey || !turnstileContainer) return;
-      turnstileToken = "";
-      turnstileContainer.hidden = false;
-      ensureTurnstileScript().then(function (ts) {
-        if (!ts) return;
-        if (turnstileWidgetId !== null) {
-          try { ts.reset(turnstileWidgetId); } catch (_) {}
-          return;
-        }
-        turnstileContainer.innerHTML = "";
-        turnstileWidgetId = ts.render(turnstileContainer, {
-          sitekey: turnstileSiteKey,
-          callback: function (token) {
-            turnstileToken = token || "";
-            showError("");
-          },
-          "expired-callback": function () {
-            turnstileToken = "";
-          },
-          "error-callback": function () {
-            turnstileToken = "";
-          }
-        });
-      }).catch(function () {
-        showError("Could not load verification widget.");
-      });
     }
 
     function renderSlots() {
@@ -261,10 +208,10 @@
       if (nameInput) nameInput.value = "";
       if (emailInput) emailInput.value = "";
       if (revealInput) revealInput.value = defaultRevealDate || "";
+      if (hpInput) hpInput.value = "";
       showError("");
       if (submitBtn) submitBtn.disabled = false;
       dialog.showModal();
-      mountTurnstile();
       if (nameInput) nameInput.focus();
     }
 
@@ -297,12 +244,9 @@
         var name = (nameInput ? nameInput.value : "").trim();
         var email = (emailInput ? emailInput.value : "").trim();
         var revealAt = (revealInput ? revealInput.value : "").trim();
+        var website = (hpInput ? hpInput.value : "").trim();
         if (!name) {
           showError("Please enter your name.");
-          return;
-        }
-        if (turnstileSiteKey && !turnstileToken) {
-          showError("Please complete the verification check.");
           return;
         }
         showError("");
@@ -312,7 +256,7 @@
           name: name,
           email: email || undefined,
           revealAt: revealAt || undefined,
-          turnstileToken: turnstileToken || undefined
+          website: website || undefined
         };
         fetch(reserveEndpoint, {
           method: "POST",
@@ -332,10 +276,6 @@
             }
             showError((result.data && result.data.error) || "Could not reserve this item.");
             if (submitBtn) submitBtn.disabled = false;
-            if (turnstileSiteKey && window.turnstile && turnstileWidgetId !== null) {
-              try { window.turnstile.reset(turnstileWidgetId); } catch (_) {}
-              turnstileToken = "";
-            }
             return;
           }
           reservedMap[activeSlug] = { reserved: true };
@@ -358,7 +298,6 @@
       })
       .then(function (data) {
         reservedMap = (data && data.items && typeof data.items === "object") ? data.items : {};
-        turnstileSiteKey = (data && typeof data.turnstileSiteKey === "string") ? data.turnstileSiteKey : "";
         renderSlots();
       })
       .catch(function () {});

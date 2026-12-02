@@ -73,14 +73,13 @@ When your site deploys to Cloudflare Workers, any public or unlisted collection 
       "layout": "grid",
       "reservations": {
         "enabled": true,
-        "defaultRevealDate": "2026-12-25",
-        "turnstile": true
+        "defaultRevealDate": "2026-12-25"
       }
     }
   }
 }
 ```
 
-On `sumi deploy`, Sumi automatically provisions a `<projectName>-collections` KV namespace and a `managed` Cloudflare Turnstile widget (unless `turnstile` is set to `false`). Make sure `CLOUDFLARE_API_TOKEN` includes Workers KV Storage edit and Turnstile edit permissions.
+On `sumi deploy`, Sumi automatically provisions a `<projectName>-collections` KV namespace. Make sure `CLOUDFLARE_API_TOKEN` includes Workers KV Storage edit permission (included in Cloudflare's default Edit Cloudflare Workers template).
 
-Visitors can reserve an item with their name, an optional email address and an optional reveal date. The public state endpoint only returns whether each item is reserved, never exposing names, emails or reveal dates. If `SUMI_COLLECTIONS_OWNER_TOKEN` is set in CI, the Worker also exposes owner-authenticated endpoints that keep pre-reveal reservations hidden until their reveal date passes.
+Visitors can reserve an item with their name, an optional email address and an optional reveal date. The Worker enforces same-origin submissions, a honeypot check and per-IP rate limiting in KV. The public state endpoint only returns whether each item is reserved, never exposing names, emails or reveal dates. If `SUMI_COLLECTIONS_OWNER_TOKEN` is set in CI, the Worker also exposes owner-authenticated endpoints that keep pre-reveal reservations hidden until their reveal date passes.

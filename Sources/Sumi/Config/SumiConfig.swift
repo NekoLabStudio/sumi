@@ -479,16 +479,13 @@ public struct CollectionFieldConfig: Codable, Equatable, Sendable {
 public struct CollectionReservationsConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var defaultRevealDate: String?
-    public var turnstile: Bool?
 
     public init(
         enabled: Bool = true,
-        defaultRevealDate: String? = nil,
-        turnstile: Bool? = nil
+        defaultRevealDate: String? = nil
     ) {
         self.enabled = enabled
         self.defaultRevealDate = defaultRevealDate
-        self.turnstile = turnstile
     }
 }
 
@@ -549,10 +546,6 @@ public struct CollectionConfig: Codable, Equatable, Sendable {
 
     public var reservationsEnabled: Bool {
         reservations?.enabled == true
-    }
-
-    public var turnstileEnabled: Bool {
-        reservationsEnabled && reservations?.turnstile != false
     }
 
     public func effectivePath(name: String) -> String {
@@ -738,11 +731,6 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
 
     public var usesCloudflareWorkersCollections: Bool {
         deploy?.provider == .cloudflareWorkers && !reservationEnabledCollections.isEmpty
-    }
-
-    public var usesCloudflareWorkersTurnstile: Bool {
-        deploy?.provider == .cloudflareWorkers
-            && reservationEnabledCollections.contains(where: { $0.config.turnstileEnabled })
     }
 
     public func resolvedWebmentionEndpoint() -> String? {

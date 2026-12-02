@@ -24,7 +24,7 @@ Deploying needs two values from your Cloudflare account:
 | Variable | What it is |
 | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account ID. |
-| `CLOUDFLARE_API_TOKEN` | A Cloudflare API token with Workers write access (plus Workers KV Storage edit access for webmentions or collection reservations, and Turnstile edit access for collection reservations). |
+| `CLOUDFLARE_API_TOKEN` | A Cloudflare API token with Workers write access (plus Workers KV Storage edit access for webmentions or collection reservations, included in Cloudflare's Edit Cloudflare Workers template). |
 | `SUMI_COLLECTIONS_OWNER_TOKEN` | Optional secret token used by apps like Inkstead to read revealed collection reservations from your Worker. |
 
 For local publishing, put those values in `.env`. For automated publishing, add them as CI secrets or variables.

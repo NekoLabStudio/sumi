@@ -1146,8 +1146,12 @@
       color: var(--muted);
       font-size: 0.78rem;
     }
-    .collection-turnstile {
-      margin-top: 2px;
+    .collection-hp {
+      position: absolute;
+      left: -9999px;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
     }
     .collection-reserve-error {
       margin: 0;

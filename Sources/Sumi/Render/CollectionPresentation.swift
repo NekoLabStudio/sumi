@@ -77,7 +77,6 @@ enum CollectionPresentation {
             "groups": serializedGroups,
             "itemCount": sorted.count,
             "reservationsEnabled": collectionConfig.reservationsEnabled,
-            "turnstileEnabled": collectionConfig.turnstileEnabled,
             "defaultRevealDate": collectionConfig.reservations?.defaultRevealDate ?? "",
             "stateEndpoint": "/_sumi/collections/\(encodedName)/state",
             "reserveEndpoint": "/_sumi/collections/\(encodedName)/reserve",
