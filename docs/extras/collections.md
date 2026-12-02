@@ -44,7 +44,7 @@ cover: /media/piranesi.jpg
 One of the most atmospheric books I have read in years.
 ```
 
-Items with `status: draft` are skipped at build time.
+Items with `status: draft` are skipped at build time. Image fields accept either a local media path (such as `/media/piranesi.jpg`) or an external image URL (`https://...`).
 
 ## Visibility
 
@@ -82,4 +82,6 @@ When your site deploys to Cloudflare Workers, any public or unlisted collection 
 
 On `sumi deploy`, Sumi automatically provisions a `<projectName>-collections` KV namespace. Make sure `CLOUDFLARE_API_TOKEN` includes Workers KV Storage edit permission (included in Cloudflare's default Edit Cloudflare Workers template).
 
-Visitors can reserve an item with their name, an optional email address and an optional reveal date. The Worker enforces same-origin submissions, a honeypot check and per-IP rate limiting in KV. The public state endpoint only returns whether each item is reserved, never exposing names, emails or reveal dates. If `SUMI_COLLECTIONS_OWNER_TOKEN` is set in CI, the Worker also exposes owner-authenticated endpoints that keep pre-reveal reservations hidden until their reveal date passes.
+Visitors can reserve an item with their name, an optional email address and an optional reveal date. The Worker enforces same-origin submissions, a honeypot check and per-IP rate limiting in KV. The public state endpoint only returns reservation counts and limits, never exposing names, emails or reveal dates. If `SUMI_COLLECTIONS_OWNER_TOKEN` is set in CI, the Worker also exposes owner-authenticated endpoints that keep pre-reveal reservations hidden until their reveal date passes.
+
+By default, each item allows a single reservation (`quantity: 1`) and dims once reserved. You can set `quantity` in an item's frontmatter to a positive integer (for example `quantity: 3`) to allow multiple reservations, or `quantity: unlimited` to allow unlimited reservations without the item ever marking itself as fully reserved. Fully reserved items with a reveal date stay visible as reserved until that date is reached, then hide automatically from the public list.

@@ -389,9 +389,11 @@ extension SumiBrowserRuntime {
 
       // --- progressive form interception -------------------------------------
       document.addEventListener("submit", function (event) {
+        if (event.defaultPrevented) return;
         var form = event.target;
         if (!form || form.tagName !== "FORM") return;
         if (form.getAttribute("data-sumi-navigation") === "false") return;
+        if ((form.getAttribute("method") || "").toLowerCase() === "dialog") return;
         var action = form.getAttribute("action") || window.location.href;
         if (!sameOrigin(action)) return;
         if (typeof window.fetch !== "function") return; // no-JS / no-fetch: normal submit

@@ -184,6 +184,7 @@ function stripTags(html) {
     .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(?:p|div|li|blockquote|h[1-6])>/gi, "\n\n")
+    .replace(/<\/?(?:a|abbr|b|bdi|bdo|cite|code|data|del|dfn|em|font|i|ins|kbd|label|mark|q|s|samp|small|span|strong|sub|sup|time|u|var|wbr)\b[^>]*>/gi, "")
     .replace(/<[^>]+>/g, " ");
   return decodeEntities(cleaned)
     .replace(/\r\n?/g, "\n")
@@ -600,6 +601,43 @@ function allowedCollections(env) {
   return new Set(raw.split(",").map((s) => s.trim()).filter(Boolean));
 }
 
+function collectionLimits(env) {
+  const raw = String(env.SUMI_COLLECTIONS_LIMITS || "").trim();
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function resolveItemLimit(collectionName, slug, bodyQuantity, env) {
+  const limits = collectionLimits(env);
+  const colLimits = limits && limits[collectionName];
+  if (colLimits && typeof colLimits === "object" && Object.prototype.hasOwnProperty.call(colLimits, slug)) {
+    const configured = Number(colLimits[slug]);
+    if (Number.isFinite(configured)) {
+      return configured <= 0 ? 0 : Math.floor(configured);
+    }
+  }
+  if (bodyQuantity !== undefined && bodyQuantity !== null && bodyQuantity !== "") {
+    if (String(bodyQuantity).trim().toLowerCase() === "unlimited") return 0;
+    const hinted = Number(bodyQuantity);
+    if (Number.isFinite(hinted)) {
+      return hinted <= 0 ? 0 : Math.floor(hinted);
+    }
+  }
+  return 1;
+}
+
+function normalizeEntries(rawEntry) {
+  if (!rawEntry) return [];
+  if (Array.isArray(rawEntry)) return rawEntry.filter((item) => item && typeof item === "object");
+  if (typeof rawEntry === "object") return [rawEntry];
+  return [];
+}
+
 function isValidCollectionName(name, env) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return false;
   const allowed = allowedCollections(env);
@@ -711,9 +749,15 @@ async function handleCollectionRequest(request, env, url) {
 
   if (segments.length === 2 && segments[1] === "state" && request.method === "GET") {
     const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const nowMs = Date.now();
     const items = {};
-    for (const slug of Object.keys(records)) {
-      items[slug] = { reserved: true };
+    for (const [slug, rawEntry] of Object.entries(records)) {
+      const entries = normalizeEntries(rawEntry);
+      if (entries.length === 0) continue;
+      const limit = resolveItemLimit(name, slug, undefined, env);
+      const isFull = limit > 0 && entries.length >= limit;
+      const hidden = isFull && entries.every((entry) => Boolean(entry.revealAt) && isRevealed(entry, nowMs));
+      items[slug] = { reserved: isFull, count: entries.length, limit, hidden };
     }
     return jsonResponse(
       { items },
@@ -760,21 +804,33 @@ async function handleCollectionRequest(request, env, url) {
     }
 
     const records = await readCollectionRecords(env.COLLECTIONS, name);
-    if (records[slug]) {
+    const entries = normalizeEntries(records[slug]);
+    const limit = resolveItemLimit(name, slug, body.quantity, env);
+    if (limit > 0 && entries.length >= limit) {
       return jsonResponse({ error: "This item has already been reserved." }, 409);
     }
     const cancelToken = generateCancelToken();
     const cancelTokenHash = await sha256Hex(cancelToken);
     const entry = {
+      id: generateCancelToken().slice(0, 16),
       reservedAt: new Date().toISOString(),
       name: reserverName,
       cancelTokenHash
     };
     if (email) entry.email = email;
     if (revealAt) entry.revealAt = revealAt;
-    records[slug] = entry;
+    entries.push(entry);
+    records[slug] = entries;
     await writeCollectionRecords(env.COLLECTIONS, name, records);
-    return jsonResponse({ ok: true, slug, cancelToken }, 201, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+    const nowMs = Date.now();
+    const isFull = limit > 0 && entries.length >= limit;
+    const hidden = isFull && entries.every((item) => Boolean(item.revealAt) && isRevealed(item, nowMs));
+    return jsonResponse(
+      { ok: true, slug, cancelToken, count: entries.length, limit, reserved: isFull, hidden },
+      201,
+      "application/json; charset=utf-8",
+      { "Cache-Control": "no-store" }
+    );
   }
 
   if (segments.length === 2 && segments[1] === "unreserve" && request.method === "POST") {
@@ -791,17 +847,29 @@ async function handleCollectionRequest(request, env, url) {
       return jsonResponse({ error: "Invalid unreserve request." }, 400);
     }
     const records = await readCollectionRecords(env.COLLECTIONS, name);
-    const existing = records[slug];
-    if (!existing) {
-      return jsonResponse({ ok: true }, 200);
+    const entries = normalizeEntries(records[slug]);
+    const limit = resolveItemLimit(name, slug, undefined, env);
+    if (entries.length === 0) {
+      return jsonResponse({ ok: true, count: 0, limit, reserved: false }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
     }
     const candidateHash = await sha256Hex(cancelToken);
-    if (!constantTimeEqual(candidateHash, existing.cancelTokenHash || "")) {
+    const matchIndex = entries.findIndex((item) => constantTimeEqual(candidateHash, item.cancelTokenHash || ""));
+    if (matchIndex === -1) {
       return jsonResponse({ error: "Invalid cancellation token." }, 403);
     }
-    delete records[slug];
+    entries.splice(matchIndex, 1);
+    if (entries.length === 0) {
+      delete records[slug];
+    } else {
+      records[slug] = entries;
+    }
     await writeCollectionRecords(env.COLLECTIONS, name, records);
-    return jsonResponse({ ok: true }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+    return jsonResponse(
+      { ok: true, count: entries.length, limit, reserved: limit > 0 && entries.length >= limit },
+      200,
+      "application/json; charset=utf-8",
+      { "Cache-Control": "no-store" }
+    );
   }
 
   if (segments.length === 2 && segments[1] === "reservations" && request.method === "GET") {
@@ -810,15 +878,23 @@ async function handleCollectionRequest(request, env, url) {
     const records = await readCollectionRecords(env.COLLECTIONS, name);
     const nowMs = Date.now();
     const revealed = {};
-    for (const [slug, record] of Object.entries(records)) {
-      if (!isRevealed(record, nowMs)) continue;
-      const item = {
-        name: record.name || "",
-        reservedAt: record.reservedAt || ""
-      };
-      if (record.email) item.email = record.email;
-      if (record.revealAt) item.revealAt = record.revealAt;
-      revealed[slug] = item;
+    for (const [slug, rawEntry] of Object.entries(records)) {
+      const entries = normalizeEntries(rawEntry);
+      const visible = [];
+      for (const record of entries) {
+        if (!isRevealed(record, nowMs)) continue;
+        const item = {
+          id: record.id || "",
+          name: record.name || "",
+          reservedAt: record.reservedAt || ""
+        };
+        if (record.email) item.email = record.email;
+        if (record.revealAt) item.revealAt = record.revealAt;
+        visible.push(item);
+      }
+      if (visible.length > 0) {
+        revealed[slug] = visible;
+      }
     }
     return jsonResponse({ reservations: revealed }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
   }
@@ -831,7 +907,8 @@ async function handleCollectionRequest(request, env, url) {
       return jsonResponse({ error: "Invalid item identifier." }, 400);
     }
     const records = await readCollectionRecords(env.COLLECTIONS, name);
-    return jsonResponse({ reserved: Boolean(records[slug]) }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+    const count = normalizeEntries(records[slug]).length;
+    return jsonResponse({ reserved: count > 0, count }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
   }
 
   if (segments.length === 3 && segments[1] === "reservations" && request.method === "DELETE") {
@@ -841,13 +918,28 @@ async function handleCollectionRequest(request, env, url) {
     if (!isValidItemSlug(slug)) {
       return jsonResponse({ error: "Invalid item identifier." }, 400);
     }
+    const targetId = (url.searchParams.get("id") || "").trim();
     const records = await readCollectionRecords(env.COLLECTIONS, name);
-    const existed = Boolean(records[slug]);
-    if (existed) {
-      delete records[slug];
-      await writeCollectionRecords(env.COLLECTIONS, name, records);
+    const entries = normalizeEntries(records[slug]);
+    let deleted = false;
+    if (entries.length > 0) {
+      if (targetId) {
+        const remaining = entries.filter((item) => item.id !== targetId);
+        deleted = remaining.length !== entries.length;
+        if (remaining.length === 0) {
+          delete records[slug];
+        } else {
+          records[slug] = remaining;
+        }
+      } else {
+        delete records[slug];
+        deleted = true;
+      }
+      if (deleted) {
+        await writeCollectionRecords(env.COLLECTIONS, name, records);
+      }
     }
-    return jsonResponse({ ok: true, deleted: existed }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+    return jsonResponse({ ok: true, deleted }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
   }
 
   return jsonResponse({ error: "Not found." }, 404);

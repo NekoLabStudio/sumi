@@ -1,4 +1,346 @@
 <section class="collection-page collection-layout-{collection.layout}" data-sumi-collection="{collection.name}"@if collection.reservationsEnabled { data-reservations="true" data-state-endpoint="{collection.stateEndpoint}" data-reserve-endpoint="{collection.reserveEndpoint}" data-unreserve-endpoint="{collection.unreserveEndpoint}" data-default-reveal-date="{collection.defaultRevealDate}"}>
+  @style {
+    .collection-page {
+      box-sizing: border-box;
+      width: 100%;
+      max-width: var(--measure, var(--site-width, 100%));
+      margin: 0 auto;
+      padding: 2em 1.5em 2.5em;
+      font-size: max(1em, 16px);
+    }
+    main > .collection-page {
+      max-width: none;
+      padding: 1.5em 0 1.25em;
+    }
+    .collection-header {
+      margin-bottom: 1.75em;
+    }
+    .collection-header h1 {
+      margin: 0;
+      font-size: 1.9em;
+      line-height: 1.2;
+    }
+    .collection-description {
+      margin: 0.55em 0 0;
+      color: var(--muted, var(--accent-3, inherit));
+      opacity: 0.9;
+      font-size: 0.95em;
+      line-height: 1.5;
+    }
+    .collection-empty {
+      color: var(--muted, var(--accent-3, inherit));
+      font-size: 0.92em;
+    }
+    .collection-group + .collection-group {
+      margin-top: 2.2em;
+    }
+    .collection-group-title {
+      margin: 0 0 1em;
+      font-family: var(--font-ui, inherit);
+      font-size: 0.78em;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted, var(--accent-3, inherit));
+    }
+    .collection-items-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 1.15em;
+    }
+    .collection-items-list {
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid var(--line, var(--accent-2, rgba(128, 128, 128, 0.25)));
+    }
+    .collection-items-grid .collection-item {
+      display: flex;
+      flex-direction: column;
+      background: var(--surface, var(--accent-1, rgba(128, 128, 128, 0.07)));
+      border: 1px solid var(--line, var(--accent-2, rgba(128, 128, 128, 0.22)));
+      border-radius: var(--radius, 12px);
+      overflow: hidden;
+      transition: opacity 0.2s ease, border-color 0.2s ease;
+    }
+    .collection-items-grid .collection-item-media {
+      aspect-ratio: 4 / 3;
+      background: var(--surface-subtle, rgba(128, 128, 128, 0.1));
+      overflow: hidden;
+    }
+    .collection-items-grid .collection-item-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      margin: 0;
+      border-radius: 0;
+    }
+    .collection-items-grid .collection-item-body {
+      padding: 0.95em 1.05em 1.05em;
+      display: flex;
+      flex-direction: column;
+      gap: 0.48em;
+      flex: 1;
+    }
+    .collection-items-list .collection-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.95em;
+      padding: 1em 0;
+      border-bottom: 1px solid var(--line, var(--accent-2, rgba(128, 128, 128, 0.25)));
+      transition: opacity 0.2s ease;
+    }
+    .collection-items-list .collection-item-media {
+      width: 68px;
+      height: 68px;
+      flex-shrink: 0;
+      border-radius: calc(var(--radius, 10px) - 2px);
+      overflow: hidden;
+      background: var(--surface-subtle, rgba(128, 128, 128, 0.1));
+    }
+    .collection-items-list .collection-item-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      margin: 0;
+      border-radius: 0;
+    }
+    .collection-items-list .collection-item-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.35em;
+    }
+    .collection-item.is-reserved {
+      opacity: 0.62;
+    }
+    .collection-item[hidden],
+    .collection-group[hidden] {
+      display: none;
+    }
+    .collection-item-title {
+      margin: 0;
+      font-size: 1em;
+      line-height: 1.35;
+    }
+    .collection-item-title a {
+      color: var(--text, inherit);
+      text-decoration: none;
+    }
+    .collection-item-title a:hover {
+      color: var(--accent, var(--link, currentColor));
+      text-decoration: underline;
+    }
+    .collection-item-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25em 0.85em;
+      margin: 0;
+      font-family: var(--font-ui, inherit);
+      font-size: 0.8em;
+      color: var(--muted, var(--accent-3, inherit));
+    }
+    .collection-meta-pair {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.3em;
+    }
+    .collection-meta-pair dt {
+      font-weight: 400;
+      opacity: 0.78;
+    }
+    .collection-meta-pair dt::after {
+      content: ":";
+    }
+    .collection-meta-pair dd {
+      margin: 0;
+      color: var(--text-secondary, var(--text, inherit));
+    }
+    .collection-rating {
+      letter-spacing: 0.04em;
+      color: var(--accent, var(--link, currentColor));
+    }
+    .collection-flag {
+      padding: 0.08em 0.55em;
+      border-radius: 999px;
+      background: var(--surface-subtle, rgba(128, 128, 128, 0.1));
+      border: 1px solid var(--line, var(--accent-2, rgba(128, 128, 128, 0.25)));
+      font-size: 0.75em;
+    }
+    .collection-item-notes {
+      font-size: 0.86em;
+      line-height: 1.5;
+      color: var(--text-secondary, var(--text, inherit));
+      opacity: 0.88;
+    }
+    .collection-item-notes > :first-child { margin-top: 0; }
+    .collection-item-notes > :last-child { margin-bottom: 0; }
+    .collection-reservation-slot {
+      margin-top: auto;
+      padding-top: 0.55em;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5em 0.65em;
+      font-family: var(--font-ui, inherit);
+      font-size: 0.82em;
+    }
+    .collection-btn-reserve,
+    .collection-btn-primary,
+    .collection-btn-secondary {
+      font: inherit;
+      font-weight: 500;
+      border-radius: 8px;
+      padding: 0.42em 0.85em;
+      cursor: pointer;
+      border: 1px solid var(--line, var(--accent-2, rgba(128, 128, 128, 0.35)));
+      background: var(--background, Canvas);
+      color: var(--text, CanvasText);
+    }
+    .collection-btn-reserve:hover,
+    .collection-btn-secondary:hover {
+      border-color: var(--accent, var(--link, currentColor));
+      color: var(--accent, var(--link, currentColor));
+    }
+    .collection-btn-primary,
+    a.collection-btn-primary:link,
+    a.collection-btn-primary:visited {
+      background: var(--accent, var(--link, #23a6d5));
+      border-color: var(--accent, var(--link, #23a6d5));
+      color: #fff;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    .collection-btn-primary:hover,
+    a.collection-btn-primary:hover {
+      color: #fff;
+      opacity: 0.9;
+      text-decoration: none;
+    }
+    .collection-btn-primary:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .collection-btn-link {
+      background: none;
+      border: 0;
+      padding: 0;
+      font: inherit;
+      font-size: 0.94em;
+      color: var(--muted, var(--accent-3, inherit));
+      text-decoration: underline;
+      cursor: pointer;
+    }
+    .collection-btn-link:hover {
+      color: var(--accent, var(--link, currentColor));
+    }
+    .collection-reserved-status {
+      color: var(--muted, var(--accent-3, inherit));
+      font-weight: 500;
+    }
+    .collection-reserve-dialog {
+      width: min(100% - 32px, 420px);
+      padding: 0;
+      font-family: var(--font-ui, inherit);
+      font-size: max(1em, 16px);
+      border: 1px solid var(--line, var(--accent-2, rgba(128, 128, 128, 0.3)));
+      border-radius: calc(var(--radius, 12px) + 4px);
+      background: var(--background, Canvas);
+      color: var(--text, CanvasText);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
+    }
+    .collection-reserve-dialog::backdrop {
+      background: rgba(0, 0, 0, 0.48);
+    }
+    .collection-reserve-form,
+    .collection-reserve-done {
+      display: flex;
+      flex-direction: column;
+      gap: 0.85em;
+      padding: 1.25em 1.35em;
+      font-size: 0.92em;
+    }
+    .collection-reserve-form[hidden],
+    .collection-reserve-done[hidden] {
+      display: none;
+    }
+    .collection-reserve-heading {
+      margin: 0;
+      font-size: 1.15em;
+    }
+    .collection-reserve-item-name {
+      margin: -0.45em 0 0.15em;
+      font-size: 0.92em;
+      color: var(--muted, var(--accent-3, inherit));
+    }
+    .collection-field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3em;
+      font-size: 0.9em;
+    }
+    .collection-field[hidden],
+    .collection-reserve-error[hidden] {
+      display: none;
+    }
+    .collection-field input {
+      font: inherit;
+      padding: 0.5em 0.65em;
+      border: 1px solid var(--line, var(--accent-2, rgba(128, 128, 128, 0.35)));
+      border-radius: 8px;
+      background: var(--surface, var(--accent-1, Canvas));
+      color: var(--text, CanvasText);
+    }
+    .collection-field small {
+      color: var(--muted, var(--accent-3, inherit));
+      font-size: 0.84em;
+    }
+    .collection-checkbox {
+      display: flex;
+      align-items: center;
+      gap: 0.5em;
+      font-size: 0.9em;
+      cursor: pointer;
+    }
+    .collection-checkbox input[type="checkbox"] {
+      width: 1em;
+      height: 1em;
+      margin: 0;
+      accent-color: var(--accent, var(--link, #23a6d5));
+    }
+    .collection-hp {
+      position: absolute;
+      left: -9999px;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    .collection-reserve-error {
+      margin: 0;
+      color: #c0392b;
+      font-size: 0.88em;
+    }
+    .collection-reserve-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.6em;
+      margin-top: 0.25em;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+  }
   <header class="entry-header collection-header">
     <h1>{collection.title}</h1>
     @if collection.description != "" {<p class="collection-description">{collection.description}</p>}
@@ -12,27 +354,24 @@
     @if group.title != "" {<h2 class="collection-group-title">{group.title}</h2>}
     <div class="collection-items collection-items-{collection.layout}">
       @for item in group.items {
-      <article class="collection-item" data-item-slug="{item.slug}">
+      <div class="collection-item" data-item-slug="{item.slug}">
         @if item.image != "" {
         <div class="collection-item-media">
           @if item.link != "" {
-          <a href="{item.link}" rel="noopener noreferrer"><img src="{item.image}" alt="{item.title}" loading="lazy"></a>
+          <a href="{item.link}" target="_blank" rel="noopener noreferrer"><img src="{item.image}" alt="{item.title}" loading="lazy"></a>
           } else {
           <img src="{item.image}" alt="{item.title}" loading="lazy">
           }
         </div>
         }
         <div class="collection-item-body">
-          <div class="collection-item-heading">
-            <h3 class="collection-item-title">
-              @if item.link != "" {
-              <a href="{item.link}" rel="noopener noreferrer">{item.title}</a>
-              } else {
-              <span>{item.title}</span>
-              }
-            </h3>
-            @if item.link != "" {<a class="collection-item-ext" href="{item.link}" rel="noopener noreferrer" aria-label="{item.linkLabel}">&#8599;</a>}
-          </div>
+          <h3 class="collection-item-title">
+            @if item.link != "" {
+            <a href="{item.link}" target="_blank" rel="noopener noreferrer">{item.title}</a>
+            } else {
+            <span>{item.title}</span>
+            }
+          </h3>
           @if item.metaFields.size > 0 {
           <dl class="collection-item-meta">
             @for field in item.metaFields {
@@ -45,7 +384,7 @@
               <dd class="collection-flag">{field.display}</dd>
               } else if field.isUrl {
               <dt>{field.label}</dt>
-              <dd><a href="{field.href}" rel="noopener noreferrer">{field.display}</a></dd>
+              <dd><a href="{field.href}" target="_blank" rel="noopener noreferrer">{field.display}</a></dd>
               } else {
               <dt>{field.label}</dt>
               <dd>{field.display}</dd>
@@ -58,10 +397,10 @@
           <div class="collection-item-notes">{item.html}</div>
           }
           @if collection.reservationsEnabled {
-          <div class="collection-reservation-slot" data-reserve-slot="{item.slug}" data-item-title="{item.title}"></div>
+          <div class="collection-reservation-slot" data-reserve-slot="{item.slug}" data-item-title="{item.title}" data-item-link="{item.link}" data-quantity="{item.quantityLimit}"></div>
           }
         </div>
-      </article>
+      </div>
       }
     </div>
   </div>
@@ -70,7 +409,7 @@
 
   @if collection.reservationsEnabled {
   <dialog class="collection-reserve-dialog" id="sumi-reserve-dialog">
-    <form method="dialog" class="collection-reserve-form" id="sumi-reserve-form">
+    <form method="dialog" class="collection-reserve-form" id="sumi-reserve-form" data-sumi-navigation="false">
       <h2 class="collection-reserve-heading">Reserve item</h2>
       <p class="collection-reserve-item-name" id="sumi-reserve-item-name"></p>
       <label class="collection-field">
@@ -79,12 +418,15 @@
       </label>
       <label class="collection-field">
         <span>Email (optional)</span>
-        <input type="email" name="email" id="sumi-reserve-email" autocomplete="email" maxlength="200" placeholder="For a thank-you note later">
+        <input type="email" name="email" id="sumi-reserve-email" autocomplete="email" maxlength="200">
       </label>
-      <label class="collection-field">
-        <span>Reveal on (optional)</span>
+      <label class="collection-checkbox">
+        <input type="checkbox" id="sumi-reserve-reveal-toggle">
+        <span>Hide who reserved it until a date</span>
+      </label>
+      <label class="collection-field" id="sumi-reserve-reveal-field" hidden>
+        <span>Reveal date</span>
         <input type="date" name="revealAt" id="sumi-reserve-reveal">
-        <small>Keep who reserved it a surprise until this date.</small>
       </label>
       <div class="collection-hp" aria-hidden="true">
         <label>Website <input type="text" name="website" id="sumi-reserve-hp" tabindex="-1" autocomplete="off"></label>
@@ -95,6 +437,14 @@
         <button type="submit" class="collection-btn-primary" id="sumi-reserve-submit">Reserve</button>
       </div>
     </form>
+    <div class="collection-reserve-done" id="sumi-reserve-done" hidden>
+      <h2 class="collection-reserve-heading">Reserved</h2>
+      <p class="collection-reserve-item-name" id="sumi-reserve-done-item"></p>
+      <div class="collection-reserve-actions">
+        <button type="button" class="collection-btn-secondary" id="sumi-reserve-close">Done</button>
+        <a class="collection-btn-primary" id="sumi-reserve-open-link" target="_blank" rel="noopener noreferrer">Open link &#8599;</a>
+      </div>
+    </div>
   </dialog>
   @script(language: "javascript") {
   function initSumiCollections() {
@@ -114,14 +464,23 @@
     var itemNameEl = document.getElementById("sumi-reserve-item-name");
     var nameInput = document.getElementById("sumi-reserve-name");
     var emailInput = document.getElementById("sumi-reserve-email");
+    var revealToggle = document.getElementById("sumi-reserve-reveal-toggle");
+    var revealField = document.getElementById("sumi-reserve-reveal-field");
     var revealInput = document.getElementById("sumi-reserve-reveal");
     var hpInput = document.getElementById("sumi-reserve-hp");
     var errorEl = document.getElementById("sumi-reserve-error");
     var cancelBtn = document.getElementById("sumi-reserve-cancel");
     var submitBtn = document.getElementById("sumi-reserve-submit");
+    var doneEl = document.getElementById("sumi-reserve-done");
+    var doneItemEl = document.getElementById("sumi-reserve-done-item");
+    var closeBtn = document.getElementById("sumi-reserve-close");
+    var openLinkEl = document.getElementById("sumi-reserve-open-link");
 
     var reservedMap = {};
     var activeSlug = "";
+    var activeTitle = "";
+    var activeLink = "";
+    var activeQuantity = 1;
 
     function readTokens() {
       try {
@@ -132,16 +491,46 @@
       }
     }
 
-    function saveToken(slug, token) {
+    function tokensForSlug(tokens, slug) {
+      var val = tokens[slug];
+      if (Array.isArray(val)) return val.filter(Boolean);
+      if (typeof val === "string" && val) return [val];
+      return [];
+    }
+
+    function addToken(slug, token) {
+      if (!token) return;
       try {
         var tokens = readTokens();
-        if (token) {
-          tokens[slug] = token;
-        } else {
+        var list = tokensForSlug(tokens, slug);
+        list.push(token);
+        tokens[slug] = list;
+        localStorage.setItem(storageKey, JSON.stringify(tokens));
+      } catch (_) {}
+    }
+
+    function removeToken(slug, token) {
+      try {
+        var tokens = readTokens();
+        if (!token) {
           delete tokens[slug];
+        } else {
+          var list = tokensForSlug(tokens, slug).filter(function (t) { return t !== token; });
+          if (list.length > 0) {
+            tokens[slug] = list;
+          } else {
+            delete tokens[slug];
+          }
         }
         localStorage.setItem(storageKey, JSON.stringify(tokens));
       } catch (_) {}
+    }
+
+    function parseQuantityLimit(raw) {
+      if (raw === undefined || raw === null || raw === "") return 1;
+      var parsed = parseInt(String(raw), 10);
+      if (isNaN(parsed)) return 1;
+      return parsed <= 0 ? 0 : parsed;
     }
 
     function showError(message) {
@@ -161,53 +550,120 @@
       slots.forEach(function (slot) {
         var slug = slot.dataset.reserveSlot || "";
         var title = slot.dataset.itemTitle || slug;
+        var link = slot.dataset.itemLink || "";
+        var limit = parseQuantityLimit(slot.dataset.quantity);
         var card = slot.closest(".collection-item");
-        var isReserved = Boolean(reservedMap[slug] && reservedMap[slug].reserved);
-        var myToken = tokens[slug] || "";
+        var state = reservedMap[slug];
+        var count = state && typeof state.count === "number"
+          ? state.count
+          : (state && state.reserved ? (limit > 0 ? limit : 1) : 0);
+        if (state && typeof state.limit === "number") {
+          limit = state.limit <= 0 ? 0 : state.limit;
+        }
+        var isFull = limit > 0 && count >= limit;
+        var isHidden = Boolean(state && state.hidden);
+        var myTokens = tokensForSlug(tokens, slug);
+
+        if (count === 0 && myTokens.length > 0) {
+          removeToken(slug, "");
+          myTokens = [];
+        }
 
         slot.innerHTML = "";
         if (card) {
-          card.classList.toggle("is-reserved", isReserved);
+          card.hidden = isHidden;
+          card.classList.toggle("is-reserved", isFull);
+        }
+        if (isHidden) {
+          return;
         }
 
-        if (isReserved) {
-          var badge = document.createElement("span");
-          badge.className = "collection-reserved-status";
-          badge.textContent = myToken ? "Reserved by you" : "Reserved";
-          slot.appendChild(badge);
-          if (myToken) {
-            var undoBtn = document.createElement("button");
-            undoBtn.type = "button";
-            undoBtn.className = "collection-btn-link";
-            undoBtn.textContent = "Unreserve";
-            undoBtn.addEventListener("click", function () {
-              handleUnreserve(slug, myToken, undoBtn);
-            });
-            slot.appendChild(undoBtn);
-          }
-        } else {
-          if (myToken) {
-            saveToken(slug, "");
-          }
+        if (!isFull) {
           var reserveBtn = document.createElement("button");
           reserveBtn.type = "button";
           reserveBtn.className = "collection-btn-reserve";
           reserveBtn.textContent = "Reserve";
           reserveBtn.addEventListener("click", function () {
-            openDialog(slug, title);
+            openDialog(slug, title, link, limit);
           });
           slot.appendChild(reserveBtn);
         }
+
+        var statusText = "";
+        if (limit === 1) {
+          if (isFull) {
+            statusText = myTokens.length > 0 ? "Reserved by you" : "Reserved";
+          }
+        } else if (limit > 1) {
+          if (isFull) {
+            statusText = "All " + limit + " reserved";
+          } else if (count > 0) {
+            statusText = count + " of " + limit + " reserved";
+          } else {
+            statusText = limit + " available";
+          }
+        } else {
+          if (myTokens.length === 1) {
+            statusText = "Reserved by you";
+          } else if (myTokens.length > 1) {
+            statusText = "Reserved by you (" + myTokens.length + ")";
+          }
+        }
+
+        if (statusText) {
+          var badge = document.createElement("span");
+          badge.className = "collection-reserved-status";
+          badge.textContent = statusText;
+          slot.appendChild(badge);
+        }
+
+        if (myTokens.length > 0) {
+          var latestToken = myTokens[myTokens.length - 1];
+          var undoBtn = document.createElement("button");
+          undoBtn.type = "button";
+          undoBtn.className = "collection-btn-link";
+          undoBtn.textContent = "Unreserve";
+          undoBtn.addEventListener("click", function () {
+            handleUnreserve(slug, latestToken, limit, undoBtn);
+          });
+          slot.appendChild(undoBtn);
+        }
+      });
+
+      root.querySelectorAll(".collection-group").forEach(function (group) {
+        var visibleItems = group.querySelectorAll(".collection-item:not([hidden])");
+        group.hidden = visibleItems.length === 0;
       });
     }
 
-    function openDialog(slug, title) {
+    function syncRevealField() {
+      var enabled = Boolean(revealToggle && revealToggle.checked);
+      if (revealField) revealField.hidden = !enabled;
+      if (!enabled && revealInput) {
+        revealInput.value = "";
+      } else if (enabled && revealInput && !revealInput.value && defaultRevealDate) {
+        revealInput.value = defaultRevealDate;
+      }
+    }
+
+    if (revealToggle) {
+      revealToggle.addEventListener("change", syncRevealField);
+    }
+
+    function openDialog(slug, title, link, quantityLimit) {
       if (!dialog) return;
       activeSlug = slug;
+      activeTitle = title;
+      activeLink = link || "";
+      activeQuantity = quantityLimit;
+      if (form) form.hidden = false;
+      if (doneEl) doneEl.hidden = true;
       if (itemNameEl) itemNameEl.textContent = title;
       if (nameInput) nameInput.value = "";
       if (emailInput) emailInput.value = "";
+      if (revealToggle) revealToggle.checked = Boolean(defaultRevealDate);
       if (revealInput) revealInput.value = defaultRevealDate || "";
+      syncRevealField();
       if (hpInput) hpInput.value = "";
       showError("");
       if (submitBtn) submitBtn.disabled = false;
@@ -215,7 +671,7 @@
       if (nameInput) nameInput.focus();
     }
 
-    function handleUnreserve(slug, cancelToken, button) {
+    function handleUnreserve(slug, cancelToken, limit, button) {
       button.disabled = true;
       fetch(unreserveEndpoint, {
         method: "POST",
@@ -223,8 +679,22 @@
         body: JSON.stringify({ slug: slug, cancelToken: cancelToken })
       }).then(function (res) {
         if (!res.ok) throw new Error("Could not cancel reservation.");
-        delete reservedMap[slug];
-        saveToken(slug, "");
+        return res.json().catch(function () { return {}; });
+      }).then(function (data) {
+        removeToken(slug, cancelToken);
+        var nextCount = typeof data.count === "number"
+          ? data.count
+          : Math.max(0, ((reservedMap[slug] && reservedMap[slug].count) || 1) - 1);
+        var nextLimit = typeof data.limit === "number" ? data.limit : limit;
+        if (nextCount <= 0) {
+          delete reservedMap[slug];
+        } else {
+          reservedMap[slug] = {
+            reserved: nextLimit > 0 && nextCount >= nextLimit,
+            count: nextCount,
+            limit: nextLimit
+          };
+        }
         renderSlots();
       }).catch(function () {
         button.disabled = false;
@@ -237,13 +707,25 @@
       });
     }
 
+    if (closeBtn && dialog) {
+      closeBtn.addEventListener("click", function () {
+        dialog.close();
+      });
+    }
+
+    if (openLinkEl && dialog) {
+      openLinkEl.addEventListener("click", function () {
+        dialog.close();
+      });
+    }
+
     if (form && dialog) {
       form.addEventListener("submit", function (event) {
         event.preventDefault();
         if (!activeSlug) return;
         var name = (nameInput ? nameInput.value : "").trim();
         var email = (emailInput ? emailInput.value : "").trim();
-        var revealAt = (revealInput ? revealInput.value : "").trim();
+        var revealAt = (revealToggle && revealToggle.checked && revealInput ? revealInput.value : "").trim();
         var website = (hpInput ? hpInput.value : "").trim();
         if (!name) {
           showError("Please enter your name.");
@@ -254,6 +736,7 @@
         var payload = {
           slug: activeSlug,
           name: name,
+          quantity: activeQuantity,
           email: email || undefined,
           revealAt: revealAt || undefined,
           website: website || undefined
@@ -269,7 +752,8 @@
         }).then(function (result) {
           if (!result.ok) {
             if (result.status === 409) {
-              reservedMap[activeSlug] = { reserved: true };
+              var fullCount = activeQuantity > 0 ? activeQuantity : 1;
+              reservedMap[activeSlug] = { reserved: true, count: fullCount, limit: activeQuantity };
               renderSlots();
               dialog.close();
               return;
@@ -278,12 +762,28 @@
             if (submitBtn) submitBtn.disabled = false;
             return;
           }
-          reservedMap[activeSlug] = { reserved: true };
+          var nextCount = typeof result.data.count === "number"
+            ? result.data.count
+            : (((reservedMap[activeSlug] && reservedMap[activeSlug].count) || 0) + 1);
+          var nextLimit = typeof result.data.limit === "number" ? result.data.limit : activeQuantity;
+          reservedMap[activeSlug] = {
+            reserved: nextLimit > 0 && nextCount >= nextLimit,
+            count: nextCount,
+            limit: nextLimit,
+            hidden: Boolean(result.data && result.data.hidden)
+          };
           if (result.data && result.data.cancelToken) {
-            saveToken(activeSlug, result.data.cancelToken);
+            addToken(activeSlug, result.data.cancelToken);
           }
           renderSlots();
-          dialog.close();
+          if (activeLink && doneEl && openLinkEl) {
+            if (doneItemEl) doneItemEl.textContent = activeTitle;
+            openLinkEl.setAttribute("href", activeLink);
+            if (form) form.hidden = true;
+            doneEl.hidden = false;
+          } else {
+            dialog.close();
+          }
         }).catch(function () {
           showError("Network error while reserving this item.");
           if (submitBtn) submitBtn.disabled = false;
@@ -308,6 +808,8 @@
   } else {
     initSumiCollections();
   }
+  document.addEventListener("sumi:navigate", initSumiCollections);
+  document.addEventListener("sumi:navigate:after-swap", initSumiCollections);
   }
   }
 </section>

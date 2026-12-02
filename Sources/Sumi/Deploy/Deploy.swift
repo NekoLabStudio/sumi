@@ -36,15 +36,20 @@ public enum Deploy {
             guard let apiToken = mergedEnv["CLOUDFLARE_API_TOKEN"], !apiToken.isEmpty else {
                 throw SumiError.config("Cloudflare Workers deployment requires CLOUDFLARE_API_TOKEN.")
             }
+            let reservationCollectionNames = config.usesCloudflareWorkersCollections
+                ? config.reservationEnabledCollections.map(\.name)
+                : []
+            let collectionLimitsJSON = reservationCollectionNames.isEmpty
+                ? nil
+                : Self.collectionQuantityLimitsJSON(root: root, config: config, collectionNames: reservationCollectionNames)
             try await deployCloudflareWorkers(
                 distDir: distDir,
                 accountID: accountID,
                 apiToken: apiToken,
                 scriptName: projectName,
                 enableWebmentions: config.usesCloudflareWorkersWebmentions,
-                reservationCollections: config.usesCloudflareWorkersCollections
-                    ? config.reservationEnabledCollections.map(\.name)
-                    : [],
+                reservationCollections: reservationCollectionNames,
+                collectionLimitsJSON: collectionLimitsJSON,
                 collectionsOwnerToken: mergedEnv["SUMI_COLLECTIONS_OWNER_TOKEN"],
                 http: http,
                 log: log
@@ -75,6 +80,35 @@ public enum Deploy {
         }
     }
 
+    private static func collectionQuantityLimitsJSON(
+        root: URL,
+        config: SumiConfig,
+        collectionNames: [String]
+    ) -> String? {
+        guard let loaded = try? ContentLoader.loadCollections(root: root, config: config) else {
+            return nil
+        }
+        var limits: [String: [String: Int]] = [:]
+        for name in collectionNames {
+            var itemLimits: [String: Int] = [:]
+            for item in loaded[name] ?? [] {
+                let limit = CollectionPresentation.quantityLimit(for: item)
+                if limit != 1 {
+                    itemLimits[item.slug] = limit
+                }
+            }
+            if !itemLimits.isEmpty {
+                limits[name] = itemLimits
+            }
+        }
+        guard !limits.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: limits, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return text
+    }
+
     private static func deployCloudflareWorkers(
         distDir: URL,
         accountID: String,
@@ -82,6 +116,7 @@ public enum Deploy {
         scriptName: String,
         enableWebmentions: Bool,
         reservationCollections: [String],
+        collectionLimitsJSON: String?,
         collectionsOwnerToken: String?,
         http: @escaping HTTPClient,
         log: (String) -> Void
@@ -155,6 +190,7 @@ public enum Deploy {
             webmentionsKVNamespaceID: webmentionsKVNamespaceID,
             collectionsKVNamespaceID: collectionsKVNamespaceID,
             reservationCollections: reservationCollections,
+            collectionLimitsJSON: collectionLimitsJSON,
             collectionsOwnerToken: collectionsOwnerToken,
             http: http
         )
@@ -286,6 +322,7 @@ public enum Deploy {
         webmentionsKVNamespaceID: String?,
         collectionsKVNamespaceID: String?,
         reservationCollections: [String],
+        collectionLimitsJSON: String?,
         collectionsOwnerToken: String?,
         http: @escaping HTTPClient
     ) async throws {
@@ -317,6 +354,13 @@ public enum Deploy {
                 "type": "plain_text",
                 "text": reservationCollections.joined(separator: ",")
             ])
+            if let collectionLimitsJSON {
+                bindings.append([
+                    "name": "SUMI_COLLECTIONS_LIMITS",
+                    "type": "plain_text",
+                    "text": collectionLimitsJSON
+                ])
+            }
             if let ownerToken = collectionsOwnerToken?.trimmingCharacters(in: .whitespacesAndNewlines),
                !ownerToken.isEmpty {
                 bindings.append([

@@ -233,6 +233,9 @@ enum CollectionPresentation {
         let title = itemTitle(item)
         output["title"] = title
         output["hasBody"] = !item.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let quantityLimit = Self.quantityLimit(for: item)
+        output["quantityLimit"] = quantityLimit
+        output["isUnlimitedQuantity"] = quantityLimit == 0
 
         let primaryImageField = fields.first(where: { $0.type == .image })
         let imageValue: String = {
@@ -267,6 +270,7 @@ enum CollectionPresentation {
         for field in fields {
             if field.showInList == false { continue }
             if field.key == primaryImageField?.key || field.key == primaryURLField?.key { continue }
+            if field.key == "quantity" { continue }
             if !groupByIsDate, let groupByKey, field.key == groupByKey { continue }
             guard let raw = item.frontmatter[field.key] else { continue }
             guard let display = formatFieldValue(raw, field: field, timeZone: timeZone), !display.isEmpty else {
@@ -336,6 +340,26 @@ enum CollectionPresentation {
         guard let key = key?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return false }
         if key == "date" { return true }
         return fieldByKey[key]?.type == .date
+    }
+
+    static func quantityLimit(for item: CustomCollectionItem) -> Int {
+        guard let raw = item.frontmatter["quantity"] else { return 1 }
+        switch raw {
+        case .number(let n):
+            let rounded = Int(n.rounded())
+            return rounded <= 0 ? 0 : rounded
+        case .string(let s):
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed == "unlimited" || trimmed == "infinite" || trimmed == "any" || trimmed == "0" {
+                return 0
+            }
+            if let n = Int(trimmed) {
+                return n <= 0 ? 0 : n
+            }
+            return 1
+        default:
+            return 1
+        }
     }
 
     private static func itemTitle(_ item: CustomCollectionItem) -> String {

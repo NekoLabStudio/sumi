@@ -93,6 +93,18 @@ final class CollectionsTests: XCTestCase {
         url: https://example.com/grinder
         ---
         """.write(to: wishlistDir.appendingPathComponent("espresso-grinder.md"), atomically: true, encoding: .utf8)
+        try """
+        ---
+        title: Film Roll
+        quantity: 3
+        ---
+        """.write(to: wishlistDir.appendingPathComponent("film-roll.md"), atomically: true, encoding: .utf8)
+        try """
+        ---
+        title: Guitar Strings
+        quantity: unlimited
+        ---
+        """.write(to: wishlistDir.appendingPathComponent("guitar-strings.md"), atomically: true, encoding: .utf8)
 
         let config = SumiConfig(
             site: SiteConfig(title: "Alice", url: "https://alice.uk", author: "Alice"),
@@ -151,6 +163,9 @@ final class CollectionsTests: XCTestCase {
         XCTAssertTrue(wishlistHTML.contains(#"data-reservations="true""#))
         XCTAssertTrue(wishlistHTML.contains(#"data-default-reveal-date="2026-12-25""#))
         XCTAssertTrue(wishlistHTML.contains("/_sumi/collections/wishlist/state"))
+        XCTAssertTrue(wishlistHTML.contains(#"data-reserve-slot="espresso-grinder" data-item-title="Espresso Grinder" data-item-link="https://example.com/grinder" data-quantity="1""#))
+        XCTAssertTrue(wishlistHTML.contains(#"data-reserve-slot="film-roll" data-item-title="Film Roll" data-item-link="" data-quantity="3""#))
+        XCTAssertTrue(wishlistHTML.contains(#"data-reserve-slot="guitar-strings" data-item-title="Guitar Strings" data-item-link="" data-quantity="0""#))
 
         let sitemap = try String(contentsOf: dist.appendingPathComponent("sitemap.xml"), encoding: .utf8)
         XCTAssertTrue(sitemap.contains("https://alice.uk/books/"))
@@ -162,6 +177,18 @@ final class CollectionsTests: XCTestCase {
         let dist = root.url.appendingPathComponent("dist")
         try FileManager.default.createDirectory(at: dist, withIntermediateDirectories: true)
         try "<html>ok</html>".write(to: dist.appendingPathComponent("index.html"), atomically: true, encoding: .utf8)
+        let wishlistDir = root.url.appendingPathComponent("content/collections/wishlist")
+        try FileManager.default.createDirectory(at: wishlistDir, withIntermediateDirectories: true)
+        try "---\ntitle: Film Roll\nquantity: 3\n---\n".write(
+            to: wishlistDir.appendingPathComponent("film-roll.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "---\ntitle: Guitar Strings\nquantity: unlimited\n---\n".write(
+            to: wishlistDir.appendingPathComponent("guitar-strings.md"),
+            atomically: true,
+            encoding: .utf8
+        )
 
         let config = SumiConfig(
             site: SiteConfig(title: "Alice", url: "https://alice.uk", author: "Alice"),
@@ -234,7 +261,13 @@ final class CollectionsTests: XCTestCase {
         XCTAssertTrue(names.contains("WEBMENTIONS"))
         XCTAssertTrue(names.contains("COLLECTIONS"))
         XCTAssertTrue(names.contains("SUMI_COLLECTIONS_ALLOWED"))
+        XCTAssertTrue(names.contains("SUMI_COLLECTIONS_LIMITS"))
         XCTAssertTrue(names.contains("SUMI_COLLECTIONS_OWNER_TOKEN"))
+        let limitsBinding = try XCTUnwrap(bindings.first(where: { ($0["name"] as? String) == "SUMI_COLLECTIONS_LIMITS" }))
+        let limitsText = try XCTUnwrap(limitsBinding["text"] as? String)
+        let limitsObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(limitsText.utf8)) as? [String: [String: Int]])
+        XCTAssertEqual(limitsObj["wishlist"]?["film-roll"], 3)
+        XCTAssertEqual(limitsObj["wishlist"]?["guitar-strings"], 0)
         XCTAssertFalse(names.contains("TURNSTILE_SITE_KEY"))
         XCTAssertFalse(names.contains("TURNSTILE_SECRET_KEY"))
     }
