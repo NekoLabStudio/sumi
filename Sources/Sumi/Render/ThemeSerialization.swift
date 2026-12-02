@@ -31,8 +31,25 @@ func escapeAttribute(_ value: String) -> String {
         .replacingOccurrences(of: ">", with: "&gt;")
 }
 
-func serializeSite(_ site: SiteConfig) -> [String: Any] {
-    [
+func serializeSite(_ site: SiteConfig, collections: [String: CollectionConfig]? = nil) -> [String: Any] {
+    let existingNavURLs = Set((site.navigation ?? []).map {
+        $0.url.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+    })
+    let collectionNavigation: [[String: Any]] = (collections ?? [:])
+        .sorted { $0.key < $1.key }
+        .compactMap { name, collectionConfig -> [String: Any]? in
+            guard collectionConfig.appearsInNavigation else { return nil }
+            let path = collectionConfig.effectivePath(name: name)
+            let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            guard !existingNavURLs.contains(normalized) else { return nil }
+            return [
+                "name": collectionConfig.title,
+                "url": path,
+                "icon": "",
+                "className": ""
+            ]
+        }
+    return [
         "title": site.title,
         "url": site.url,
         "author": site.author,
@@ -50,6 +67,7 @@ func serializeSite(_ site: SiteConfig) -> [String: Any] {
                 "className": $0.className ?? ""
             ]
         } ?? [],
+        "collectionNavigation": collectionNavigation,
         "social": site.social?.map {
             [
                 "name": $0.name,

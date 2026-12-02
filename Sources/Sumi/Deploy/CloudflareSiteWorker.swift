@@ -3,24 +3,47 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Bundles the self-hosted W3C Webmention receiver deployed alongside a Sumi
-/// site on Cloudflare Workers and automatically provisions its KV namespace.
-public enum CloudflareWebmentionsWorker {
-    public static let kvBindingName = "WEBMENTIONS"
-    public static let workerRoutes = ["/webmention", "/webmentions.jf2"]
+/// Provisioning details for a Cloudflare Turnstile widget used by interactive
+/// collection endpoints (such as wishlist reservations).
+public struct CloudflareTurnstileWidget: Equatable, Sendable {
+    public var siteKey: String
+    public var secret: String
 
-    public static func kvNamespaceTitle(for scriptName: String) -> String {
+    public init(siteKey: String, secret: String) {
+        self.siteKey = siteKey
+        self.secret = secret
+    }
+}
+
+/// Bundles the composable Cloudflare Worker deployed alongside a Sumi site on
+/// Cloudflare Workers, automatically provisioning KV namespaces and Turnstile
+/// widgets for enabled capabilities (Webmentions and/or Collection reservations).
+public enum CloudflareSiteWorker {
+    public static let webmentionsKVBindingName = "WEBMENTIONS"
+    public static let collectionsKVBindingName = "COLLECTIONS"
+    public static let webmentionsRoutes = ["/webmention", "/webmentions.jf2"]
+    public static let collectionsRoutes = ["/_sumi/collections/*"]
+
+    public static func webmentionsKVTitle(for scriptName: String) -> String {
         "\(scriptName)-webmentions"
+    }
+
+    public static func collectionsKVTitle(for scriptName: String) -> String {
+        "\(scriptName)-collections"
+    }
+
+    public static func turnstileWidgetName(for scriptName: String) -> String {
+        "\(scriptName)-collections"
     }
 
     public static func ensureKVNamespace(
         accountID: String,
         apiToken: String,
-        scriptName: String,
+        title: String,
+        featureDescription: String,
         http: @escaping HTTPClient,
         log: (String) -> Void
     ) async throws -> String {
-        let title = kvNamespaceTitle(for: scriptName)
         let encodedAccount = pathSegment(accountID)
 
         var page = 1
@@ -29,7 +52,7 @@ public enum CloudflareWebmentionsWorker {
             let request = makeRequest(url: listURL, method: "GET", bearerToken: apiToken)
             let response = try await http(request)
             if response.statusCode == 401 || response.statusCode == 403 {
-                throw SumiError.io("Cloudflare Workers webmentions require Workers KV Storage edit permission on CLOUDFLARE_API_TOKEN.")
+                throw SumiError.io("Cloudflare Workers \(featureDescription) require Workers KV Storage edit permission on CLOUDFLARE_API_TOKEN.")
             }
             let json = try decodeCloudflareJSON(response, action: "Cloudflare KV namespace lookup")
             let items = json["result"] as? [[String: Any]] ?? []
@@ -56,7 +79,7 @@ public enum CloudflareWebmentionsWorker {
         )
         let createResponse = try await http(createRequest)
         if createResponse.statusCode == 401 || createResponse.statusCode == 403 {
-            throw SumiError.io("Cloudflare Workers webmentions require Workers KV Storage edit permission on CLOUDFLARE_API_TOKEN.")
+            throw SumiError.io("Cloudflare Workers \(featureDescription) require Workers KV Storage edit permission on CLOUDFLARE_API_TOKEN.")
         }
         let created = try decodeCloudflareJSON(createResponse, action: "Cloudflare KV namespace creation")
         guard let id = (created["result"] as? [String: Any])?["id"] as? String, !id.isEmpty else {
@@ -64,6 +87,115 @@ public enum CloudflareWebmentionsWorker {
         }
         log("Cloudflare KV: created namespace \(title).")
         return id
+    }
+
+    public static func ensureTurnstileWidget(
+        accountID: String,
+        apiToken: String,
+        scriptName: String,
+        siteURL: String,
+        http: @escaping HTTPClient,
+        log: (String) -> Void
+    ) async throws -> CloudflareTurnstileWidget {
+        let name = turnstileWidgetName(for: scriptName)
+        let encodedAccount = pathSegment(accountID)
+        let targetDomains = resolvedTurnstileDomains(siteURL: siteURL, scriptName: scriptName)
+
+        var page = 1
+        while page <= 20 {
+            let listURL = "https://api.cloudflare.com/client/v4/accounts/\(encodedAccount)/challenges/widgets?per_page=100&page=\(page)"
+            let request = makeRequest(url: listURL, method: "GET", bearerToken: apiToken)
+            let response = try await http(request)
+            if response.statusCode == 401 || response.statusCode == 403 {
+                throw SumiError.io("Cloudflare Turnstile protection for collection reservations requires Turnstile edit permission on CLOUDFLARE_API_TOKEN.")
+            }
+            let json = try decodeCloudflareJSON(response, action: "Cloudflare Turnstile widget lookup")
+            let items = json["result"] as? [[String: Any]] ?? []
+            if let existing = items.first(where: { ($0["name"] as? String) == name }),
+               let siteKey = existing["sitekey"] as? String, !siteKey.isEmpty {
+                let existingDomains = existing["domains"] as? [String] ?? []
+                let mergedDomains = Array(Set(existingDomains + targetDomains)).sorted()
+                var secret = existing["secret"] as? String
+                if mergedDomains != existingDomains.sorted() {
+                    let updatePayload: [String: Any] = [
+                        "name": name,
+                        "domains": mergedDomains,
+                        "mode": (existing["mode"] as? String) ?? "managed"
+                    ]
+                    let updateBody = try JSONSerialization.data(withJSONObject: updatePayload)
+                    let updateURL = "https://api.cloudflare.com/client/v4/accounts/\(encodedAccount)/challenges/widgets/\(pathSegment(siteKey))"
+                    let updateResponse = try await http(makeRequest(
+                        url: updateURL,
+                        method: "PUT",
+                        bearerToken: apiToken,
+                        contentType: "application/json",
+                        body: updateBody
+                    ))
+                    let updated = try decodeCloudflareJSON(updateResponse, action: "Cloudflare Turnstile widget update")
+                    if let updatedSecret = (updated["result"] as? [String: Any])?["secret"] as? String, !updatedSecret.isEmpty {
+                        secret = updatedSecret
+                    }
+                    log("Cloudflare Turnstile: updated domains for widget \(name).")
+                }
+                if secret == nil || secret?.isEmpty == true {
+                    let detailURL = "https://api.cloudflare.com/client/v4/accounts/\(encodedAccount)/challenges/widgets/\(pathSegment(siteKey))"
+                    let detailResponse = try await http(makeRequest(url: detailURL, method: "GET", bearerToken: apiToken))
+                    let detail = try decodeCloudflareJSON(detailResponse, action: "Cloudflare Turnstile widget detail")
+                    secret = (detail["result"] as? [String: Any])?["secret"] as? String
+                }
+                guard let resolvedSecret = secret, !resolvedSecret.isEmpty else {
+                    throw SumiError.io("Cloudflare Turnstile widget \(name) did not return a secret key.")
+                }
+                return CloudflareTurnstileWidget(siteKey: siteKey, secret: resolvedSecret)
+            }
+            let resultInfo = json["result_info"] as? [String: Any]
+            let totalPages = resultInfo?["total_pages"] as? Int ?? 1
+            if page >= totalPages || items.isEmpty {
+                break
+            }
+            page += 1
+        }
+
+        let createPayload: [String: Any] = [
+            "name": name,
+            "domains": targetDomains,
+            "mode": "managed"
+        ]
+        let createBody = try JSONSerialization.data(withJSONObject: createPayload)
+        let createURL = "https://api.cloudflare.com/client/v4/accounts/\(encodedAccount)/challenges/widgets"
+        let createResponse = try await http(makeRequest(
+            url: createURL,
+            method: "POST",
+            bearerToken: apiToken,
+            contentType: "application/json",
+            body: createBody
+        ))
+        if createResponse.statusCode == 401 || createResponse.statusCode == 403 {
+            throw SumiError.io("Cloudflare Turnstile protection for collection reservations requires Turnstile edit permission on CLOUDFLARE_API_TOKEN.")
+        }
+        let created = try decodeCloudflareJSON(createResponse, action: "Cloudflare Turnstile widget creation")
+        guard let result = created["result"] as? [String: Any],
+              let siteKey = result["sitekey"] as? String, !siteKey.isEmpty,
+              let secret = result["secret"] as? String, !secret.isEmpty else {
+            throw SumiError.io("Cloudflare Turnstile widget creation did not return sitekey and secret.")
+        }
+        log("Cloudflare Turnstile: created managed widget \(name).")
+        return CloudflareTurnstileWidget(siteKey: siteKey, secret: secret)
+    }
+
+    static func resolvedTurnstileDomains(siteURL: String, scriptName: String) -> [String] {
+        var domains: [String] = []
+        if let parsed = URL(string: siteURL),
+           let host = parsed.host?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines),
+           !host.isEmpty,
+           host != "localhost",
+           host != "127.0.0.1" {
+            domains.append(host)
+        }
+        if domains.isEmpty {
+            domains.append("\(scriptName).workers.dev")
+        }
+        return domains
     }
 
     private static func makeRequest(
@@ -105,8 +237,9 @@ public enum CloudflareWebmentionsWorker {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    /// Self-contained Cloudflare Worker module serving static assets alongside
-    /// W3C Webmention ingestion (`POST /webmention`) and JF2 retrieval (`GET /webmentions.jf2`).
+    /// Composable Cloudflare Worker serving static assets alongside W3C Webmention
+    /// endpoints (`/webmention`, `/webmentions.jf2`) and collection reservation
+    /// endpoints (`/_sumi/collections/:name/...`).
     public static let script: String = #"""
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_PER_POST = 200;
@@ -116,8 +249,8 @@ const RECENT_KEY = "recent:index";
 function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization",
     ...extra
   };
 }
@@ -559,6 +692,275 @@ async function handleFeed(request, env) {
   );
 }
 
+function bytesToHex(bytes) {
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function generateCancelToken() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+async function sha256Hex(value) {
+  const data = new TextEncoder().encode(String(value || ""));
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function constantTimeEqual(a, b) {
+  const left = String(a || "");
+  const right = String(b || "");
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i++) {
+    diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function allowedCollections(env) {
+  const raw = String(env.SUMI_COLLECTIONS_ALLOWED || "").trim();
+  if (!raw) return null;
+  return new Set(raw.split(",").map((s) => s.trim()).filter(Boolean));
+}
+
+function isValidCollectionName(name, env) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return false;
+  const allowed = allowedCollections(env);
+  return !allowed || allowed.has(name);
+}
+
+function isValidItemSlug(slug) {
+  return typeof slug === "string" && slug.length > 0 && slug.length <= 160 && /^[A-Za-z0-9._-]+$/.test(slug);
+}
+
+function parseRevealDate(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const ms = Date.parse(trimmed + "T00:00:00Z");
+    return Number.isNaN(ms) ? null : trimmed;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+}
+
+function isRevealed(record, nowMs = Date.now()) {
+  if (!record || !record.revealAt) return true;
+  const raw = String(record.revealAt).trim();
+  if (!raw) return true;
+  const revealMs = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? Date.parse(raw + "T00:00:00Z")
+    : Date.parse(raw);
+  if (Number.isNaN(revealMs)) return true;
+  return nowMs >= revealMs;
+}
+
+async function readCollectionRecords(kv, name) {
+  const raw = await kv.get("col:" + name);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+async function writeCollectionRecords(kv, name, records) {
+  await kv.put("col:" + name, JSON.stringify(records));
+}
+
+function requireOwnerAuth(request, env) {
+  const expected = String(env.SUMI_COLLECTIONS_OWNER_TOKEN || "").trim();
+  if (!expected) {
+    return jsonResponse({ error: "Owner authentication is not configured." }, 503);
+  }
+  const header = request.headers.get("Authorization") || "";
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  if (!match || !constantTimeEqual(match[1].trim(), expected)) {
+    return jsonResponse({ error: "Unauthorised." }, 401);
+  }
+  return null;
+}
+
+async function verifyTurnstile(token, request, env) {
+  const secret = String(env.TURNSTILE_SECRET_KEY || "").trim();
+  if (!secret) return true;
+  const responseToken = String(token || "").trim();
+  if (!responseToken) return false;
+  const form = new URLSearchParams();
+  form.set("secret", secret);
+  form.set("response", responseToken);
+  const ip = request.headers.get("CF-Connecting-IP");
+  if (ip) form.set("remoteip", ip);
+  try {
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString()
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data && data.success === true);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function handleCollectionRequest(request, env, url) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders() });
+  }
+  if (!env.COLLECTIONS) {
+    return jsonResponse({ error: "Collection storage is not configured." }, 503);
+  }
+
+  const prefix = "/_sumi/collections/";
+  const rest = url.pathname.slice(prefix.length).replace(/\/+$/, "");
+  const segments = rest.split("/").map((segment) => {
+    try { return decodeURIComponent(segment); } catch (_) { return segment; }
+  });
+  const name = segments[0] || "";
+  if (!isValidCollectionName(name, env)) {
+    return jsonResponse({ error: "Collection not found." }, 404);
+  }
+
+  if (segments.length === 2 && segments[1] === "state" && request.method === "GET") {
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const items = {};
+    for (const slug of Object.keys(records)) {
+      items[slug] = { reserved: true };
+    }
+    return jsonResponse(
+      {
+        turnstileSiteKey: String(env.TURNSTILE_SITE_KEY || ""),
+        items
+      },
+      200,
+      "application/json; charset=utf-8",
+      { "Cache-Control": "no-store" }
+    );
+  }
+
+  if (segments.length === 2 && segments[1] === "reserve" && request.method === "POST") {
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return jsonResponse({ error: "Invalid JSON body." }, 400);
+    }
+    const slug = String(body.slug || "").trim();
+    const reserverName = String(body.name || "").trim();
+    const email = String(body.email || "").trim();
+    const revealAt = parseRevealDate(body.revealAt);
+    if (!isValidItemSlug(slug)) {
+      return jsonResponse({ error: "Invalid item identifier." }, 400);
+    }
+    if (!reserverName || reserverName.length > 120) {
+      return jsonResponse({ error: "Please provide a name." }, 400);
+    }
+    if (email.length > 200) {
+      return jsonResponse({ error: "Email address is too long." }, 400);
+    }
+    if (revealAt === null) {
+      return jsonResponse({ error: "Invalid reveal date." }, 400);
+    }
+    const verified = await verifyTurnstile(body.turnstileToken, request, env);
+    if (!verified) {
+      return jsonResponse({ error: "Verification failed. Please try again." }, 403);
+    }
+
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    if (records[slug]) {
+      return jsonResponse({ error: "This item has already been reserved." }, 409);
+    }
+    const cancelToken = generateCancelToken();
+    const cancelTokenHash = await sha256Hex(cancelToken);
+    const entry = {
+      reservedAt: new Date().toISOString(),
+      name: reserverName,
+      cancelTokenHash
+    };
+    if (email) entry.email = email;
+    if (revealAt) entry.revealAt = revealAt;
+    records[slug] = entry;
+    await writeCollectionRecords(env.COLLECTIONS, name, records);
+    return jsonResponse({ ok: true, slug, cancelToken }, 201, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+  }
+
+  if (segments.length === 2 && segments[1] === "unreserve" && request.method === "POST") {
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return jsonResponse({ error: "Invalid JSON body." }, 400);
+    }
+    const slug = String(body.slug || "").trim();
+    const cancelToken = String(body.cancelToken || "").trim();
+    if (!isValidItemSlug(slug) || !cancelToken) {
+      return jsonResponse({ error: "Invalid unreserve request." }, 400);
+    }
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const existing = records[slug];
+    if (!existing) {
+      return jsonResponse({ ok: true }, 200);
+    }
+    const candidateHash = await sha256Hex(cancelToken);
+    if (!constantTimeEqual(candidateHash, existing.cancelTokenHash || "")) {
+      return jsonResponse({ error: "Invalid cancellation token." }, 403);
+    }
+    delete records[slug];
+    await writeCollectionRecords(env.COLLECTIONS, name, records);
+    return jsonResponse({ ok: true }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+  }
+
+  if (segments.length === 2 && segments[1] === "reservations" && request.method === "GET") {
+    const authError = requireOwnerAuth(request, env);
+    if (authError) return authError;
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const nowMs = Date.now();
+    const revealed = {};
+    for (const [slug, record] of Object.entries(records)) {
+      if (!isRevealed(record, nowMs)) continue;
+      const item = {
+        name: record.name || "",
+        reservedAt: record.reservedAt || ""
+      };
+      if (record.email) item.email = record.email;
+      if (record.revealAt) item.revealAt = record.revealAt;
+      revealed[slug] = item;
+    }
+    return jsonResponse({ reservations: revealed }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+  }
+
+  if (segments.length === 4 && segments[1] === "reservations" && segments[3] === "status" && request.method === "GET") {
+    const authError = requireOwnerAuth(request, env);
+    if (authError) return authError;
+    const slug = segments[2] || "";
+    if (!isValidItemSlug(slug)) {
+      return jsonResponse({ error: "Invalid item identifier." }, 400);
+    }
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    return jsonResponse({ reserved: Boolean(records[slug]) }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+  }
+
+  if (segments.length === 3 && segments[1] === "reservations" && request.method === "DELETE") {
+    const authError = requireOwnerAuth(request, env);
+    if (authError) return authError;
+    const slug = segments[2] || "";
+    if (!isValidItemSlug(slug)) {
+      return jsonResponse({ error: "Invalid item identifier." }, 400);
+    }
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const existed = Boolean(records[slug]);
+    if (existed) {
+      delete records[slug];
+      await writeCollectionRecords(env.COLLECTIONS, name, records);
+    }
+    return jsonResponse({ ok: true, deleted: existed }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+  }
+
+  return jsonResponse({ error: "Not found." }, 404);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -571,6 +973,9 @@ export default {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders() });
       if (request.method === "GET") return handleFeed(request, env);
       return jsonResponse({ error: "Method not allowed." }, 405);
+    }
+    if (url.pathname.startsWith("/_sumi/collections/")) {
+      return handleCollectionRequest(request, env, url);
     }
     return env.ASSETS.fetch(request);
   }

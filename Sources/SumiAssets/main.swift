@@ -105,7 +105,7 @@ output += "\n"
 
 output += """
 
-    static let defaultTemplateNames = ["layout", "home", "category", "post", "page", "404", "feed.xml", "feed.json"]
+    static let defaultTemplateNames = ["layout", "home", "category", "post", "page", "collection", "404", "feed.xml", "feed.json"]
 
     static let defaultTemplates = [
         "layout": defaultThemeLayoutSumi,
@@ -113,6 +113,7 @@ output += """
         "category": defaultThemeCategorySumi,
         "post": defaultThemePostSumi,
         "page": defaultThemePageSumi,
+        "collection": defaultThemeCollectionSumi,
         "404": defaultThemeNotFoundSumi,
         "feed.xml": defaultThemeFeedXMLSumi,
         "feed.json": defaultThemeFeedJSONSumi

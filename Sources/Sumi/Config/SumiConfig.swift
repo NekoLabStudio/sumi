@@ -428,6 +428,146 @@ public struct WebmentionsConfig: Codable, Equatable, Sendable {
     }
 }
 
+public enum CollectionVisibility: String, Codable, Equatable, Sendable, CaseIterable {
+    case `public`
+    case unlisted
+}
+
+public enum CollectionLayout: String, Codable, Equatable, Sendable, CaseIterable {
+    case list
+    case grid
+}
+
+public enum CollectionSortOrder: String, Codable, Equatable, Sendable, CaseIterable {
+    case asc
+    case desc
+}
+
+public enum CollectionFieldType: String, Codable, Equatable, Sendable, CaseIterable {
+    case text
+    case number
+    case url
+    case image
+    case date
+    case select
+    case rating
+    case boolean
+}
+
+public struct CollectionFieldConfig: Codable, Equatable, Sendable {
+    public var key: String
+    public var label: String
+    public var type: CollectionFieldType
+    public var options: [String]?
+    public var showInList: Bool?
+
+    public init(
+        key: String,
+        label: String,
+        type: CollectionFieldType = .text,
+        options: [String]? = nil,
+        showInList: Bool? = nil
+    ) {
+        self.key = key
+        self.label = label
+        self.type = type
+        self.options = options
+        self.showInList = showInList
+    }
+}
+
+public struct CollectionReservationsConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var defaultRevealDate: String?
+    public var turnstile: Bool?
+
+    public init(
+        enabled: Bool = true,
+        defaultRevealDate: String? = nil,
+        turnstile: Bool? = nil
+    ) {
+        self.enabled = enabled
+        self.defaultRevealDate = defaultRevealDate
+        self.turnstile = turnstile
+    }
+}
+
+public struct CollectionConfig: Codable, Equatable, Sendable {
+    public var title: String
+    public var description: String?
+    public var path: String?
+    public var visibility: CollectionVisibility?
+    public var navigation: Bool?
+    public var layout: CollectionLayout?
+    public var groupBy: String?
+    public var sortBy: String?
+    public var sortOrder: CollectionSortOrder?
+    public var fields: [CollectionFieldConfig]?
+    public var reservations: CollectionReservationsConfig?
+
+    public init(
+        title: String,
+        description: String? = nil,
+        path: String? = nil,
+        visibility: CollectionVisibility? = nil,
+        navigation: Bool? = nil,
+        layout: CollectionLayout? = nil,
+        groupBy: String? = nil,
+        sortBy: String? = nil,
+        sortOrder: CollectionSortOrder? = nil,
+        fields: [CollectionFieldConfig]? = nil,
+        reservations: CollectionReservationsConfig? = nil
+    ) {
+        self.title = title
+        self.description = description
+        self.path = path
+        self.visibility = visibility
+        self.navigation = navigation
+        self.layout = layout
+        self.groupBy = groupBy
+        self.sortBy = sortBy
+        self.sortOrder = sortOrder
+        self.fields = fields
+        self.reservations = reservations
+    }
+
+    public var effectiveVisibility: CollectionVisibility {
+        visibility ?? .public
+    }
+
+    public var effectiveLayout: CollectionLayout {
+        layout ?? .list
+    }
+
+    public var effectiveSortOrder: CollectionSortOrder {
+        sortOrder ?? .asc
+    }
+
+    public var appearsInNavigation: Bool {
+        effectiveVisibility == .public && navigation != false
+    }
+
+    public var reservationsEnabled: Bool {
+        reservations?.enabled == true
+    }
+
+    public var turnstileEnabled: Bool {
+        reservationsEnabled && reservations?.turnstile != false
+    }
+
+    public func effectivePath(name: String) -> String {
+        let raw = (path?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "/\(name)/"
+        var normalized = raw
+        if !normalized.hasPrefix("/") {
+            normalized = "/" + normalized
+        }
+        if !normalized.hasSuffix("/") {
+            normalized += "/"
+        }
+        return normalized
+    }
+}
+
 public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
     public var version: String
     public var site: SiteConfig
@@ -448,6 +588,7 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
     public var syndication: SyndicationConfig?
     public var comments: Bool?
     public var webmentions: WebmentionsConfig?
+    public var collections: [String: CollectionConfig]?
 
     enum CodingKeys: String, CodingKey, CaseIterable {
         case schema = "$schema"
@@ -472,6 +613,7 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         case syndication
         case comments
         case webmentions
+        case collections
     }
 
     public init(
@@ -493,7 +635,8 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         deploy: DeployConfig? = nil,
         syndication: SyndicationConfig? = nil,
         comments: Bool? = nil,
-        webmentions: WebmentionsConfig? = nil
+        webmentions: WebmentionsConfig? = nil,
+        collections: [String: CollectionConfig]? = nil
     ) {
         self.version = version
         self.site = site
@@ -514,6 +657,7 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         self.syndication = syndication
         self.comments = comments
         self.webmentions = webmentions
+        self.collections = collections
     }
 
     public init(from decoder: Decoder) throws {
@@ -542,6 +686,7 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         syndication = try container.decodeIfPresent(SyndicationConfig.self, forKey: .syndication)
         comments = try container.decodeIfPresent(Bool.self, forKey: .comments)
         webmentions = try container.decodeIfPresent(WebmentionsConfig.self, forKey: .webmentions)
+        collections = try container.decodeIfPresent([String: CollectionConfig].self, forKey: .collections)
         try validate()
     }
 
@@ -567,6 +712,7 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         try container.encodeIfPresent(syndication, forKey: .syndication)
         try container.encodeIfPresent(comments, forKey: .comments)
         try container.encodeIfPresent(webmentions, forKey: .webmentions)
+        try container.encodeIfPresent(collections, forKey: .collections)
     }
 
     public var recordedVersion: String {
@@ -581,6 +727,22 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
         commentsEnabled
             && deploy?.provider == .cloudflareWorkers
             && webmentions?.provider == .cloudflareWorkers
+    }
+
+    public var reservationEnabledCollections: [(name: String, config: CollectionConfig)] {
+        (collections ?? [:])
+            .filter { $0.value.reservationsEnabled }
+            .sorted { $0.key < $1.key }
+            .map { (name: $0.key, config: $0.value) }
+    }
+
+    public var usesCloudflareWorkersCollections: Bool {
+        deploy?.provider == .cloudflareWorkers && !reservationEnabledCollections.isEmpty
+    }
+
+    public var usesCloudflareWorkersTurnstile: Bool {
+        deploy?.provider == .cloudflareWorkers
+            && reservationEnabledCollections.contains(where: { $0.config.turnstileEnabled })
     }
 
     public func resolvedWebmentionEndpoint() -> String? {
@@ -680,6 +842,50 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
                   scheme == "https" || scheme == "http",
                   url.host?.isEmpty == false else {
                 throw SumiError.config("webmentions.feedUrl must be a valid http or https URL.")
+            }
+        }
+        let reservedCollectionNames = Set(["posts", "pages", "categories", "photoPosts", "videoPosts"])
+        var seenCollectionPaths = Set<String>()
+        for (name, collection) in (collections ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard Self.isSumiIdentifier(name) else {
+                throw SumiError.config("Collection name \(name) must be a valid Sumi identifier.")
+            }
+            guard !reservedCollectionNames.contains(name) else {
+                throw SumiError.config("Collection name \(name) conflicts with a built-in collection.")
+            }
+            if collection.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw SumiError.config("Collection \(name) must have a non-empty title.")
+            }
+            let path = collection.effectivePath(name: name)
+            if path == "/" {
+                throw SumiError.config("Collection \(name) path must not be '/'.")
+            }
+            if !seenCollectionPaths.insert(path).inserted {
+                throw SumiError.config("Collection \(name) path '\(path)' conflicts with another collection.")
+            }
+            var seenKeys = Set<String>()
+            for field in collection.fields ?? [] {
+                let key = field.key.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !key.isEmpty, Self.isSumiIdentifier(key) else {
+                    throw SumiError.config("Collection \(name) field key '\(field.key)' must be a valid Sumi identifier.")
+                }
+                guard seenKeys.insert(key).inserted else {
+                    throw SumiError.config("Collection \(name) has duplicate field key '\(key)'.")
+                }
+                if field.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw SumiError.config("Collection \(name) field '\(key)' must have a non-empty label.")
+                }
+            }
+            if collection.reservationsEnabled && deploy?.provider != .cloudflareWorkers {
+                throw SumiError.config("Collection \(name) reservations require Cloudflare Workers deployment.")
+            }
+            if let revealDate = collection.reservations?.defaultRevealDate?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !revealDate.isEmpty {
+                let validRevealDate = revealDate.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
+                    || ContentLoader.parseDate(revealDate) != nil
+                guard validRevealDate else {
+                    throw SumiError.config("Collection \(name) reservations.defaultRevealDate '\(revealDate)' must be a valid ISO date (YYYY-MM-DD).")
+                }
             }
         }
     }

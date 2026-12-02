@@ -136,9 +136,12 @@ public enum AdapterSupport {
     /// strings in every supported CI provider.
     static func workflowEnvironmentVariables(for config: SumiConfig) -> [String] {
         let syndication = SyndicationProviderName.allCases.flatMap(syndicationRequirements)
+        var extras: [String] = []
+        if config.deploy?.provider == .cloudflareWorkers {
+            extras.append("SUMI_COLLECTIONS_OWNER_TOKEN")
+        }
         var seen = Set<String>()
-        return (deployRequirements(for: config) + syndication)
-            .map(\.environmentVariable)
+        return ((deployRequirements(for: config) + syndication).map(\.environmentVariable) + extras)
             .filter { seen.insert($0).inserted }
     }
 

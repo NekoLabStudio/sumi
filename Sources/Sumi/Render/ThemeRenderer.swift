@@ -66,7 +66,7 @@ struct ThemeRenderer: @unchecked Sendable {
         self.sumiTemplateCache = SumiTemplateCache(environment: sumiEnvironment)
         let timeZone = try ContentLoader.siteTimeZone(config)
         self.timeZone = timeZone
-        self.serializedSite = serializeSite(config.site)
+        self.serializedSite = serializeSite(config.site, collections: config.collections)
         let serializedPosts = posts.map { serializePost($0, timeZone: timeZone, config: config) }
         let serializedPages = pages.map(serializePage)
         let serializedPostsByURL = ThemeRenderer.index(
@@ -97,6 +97,9 @@ struct ThemeRenderer: @unchecked Sendable {
             "videoPosts": self.serializedVideoPosts,
         ]
         for (name, items) in customCollections {
+            if let configured = config.collections?[name], configured.effectiveVisibility != .public {
+                continue
+            }
             serializedCollections[name] = items.map { serializeCustomCollectionItem($0, timeZone: timeZone) }
         }
         self.serializedCollections = serializedCollections
@@ -181,6 +184,37 @@ struct ThemeRenderer: @unchecked Sendable {
                     title: page.title, canonicalUrl: page.canonicalUrl,
                     description: plainText(page.excerpt)),
             ])
+    }
+
+    func collection(
+        _ name: String,
+        collectionConfig: CollectionConfig,
+        items: [CustomCollectionItem]
+    ) throws -> String {
+        let template = try customTemplateExists("collection-\(name)") ? "collection-\(name)" : "collection"
+        let serialized = CollectionPresentation.serialize(
+            name: name,
+            collectionConfig: collectionConfig,
+            items: items,
+            siteConfig: config,
+            timeZone: timeZone
+        )
+        let canonicalUrl = serialized["canonicalUrl"] as? String ?? ""
+        let robots = collectionConfig.effectiveVisibility == .unlisted ? "noindex, nofollow" : nil
+        return try renderBody(
+            template,
+            context: [
+                "title": collectionConfig.title,
+                "collection": serialized,
+                "meta": meta(
+                    title: collectionConfig.title,
+                    canonicalUrl: canonicalUrl,
+                    description: collectionConfig.description ?? config.site.description,
+                    feeds: collectionConfig.effectiveVisibility == .unlisted ? [] : nil,
+                    robots: robots
+                )
+            ]
+        )
     }
 
     func notFound() throws -> String {

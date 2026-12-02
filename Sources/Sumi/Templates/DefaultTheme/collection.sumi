@@ -1,0 +1,374 @@
+<section class="collection-page collection-layout-{collection.layout}" data-sumi-collection="{collection.name}"@if collection.reservationsEnabled { data-reservations="true" data-state-endpoint="{collection.stateEndpoint}" data-reserve-endpoint="{collection.reserveEndpoint}" data-unreserve-endpoint="{collection.unreserveEndpoint}" data-default-reveal-date="{collection.defaultRevealDate}"}>
+  <header class="entry-header collection-header">
+    <h1>{collection.title}</h1>
+    @if collection.description != "" {<p class="collection-description">{collection.description}</p>}
+  </header>
+
+  @if collection.itemCount == 0 {
+  <p class="collection-empty">No items yet.</p>
+  } else {
+  @for group in collection.groups {
+  <div class="collection-group">
+    @if group.title != "" {<h2 class="collection-group-title">{group.title}</h2>}
+    <div class="collection-items collection-items-{collection.layout}">
+      @for item in group.items {
+      <article class="collection-item" data-item-slug="{item.slug}">
+        @if item.image != "" {
+        <div class="collection-item-media">
+          @if item.link != "" {
+          <a href="{item.link}" rel="noopener noreferrer"><img src="{item.image}" alt="{item.title}" loading="lazy"></a>
+          } else {
+          <img src="{item.image}" alt="{item.title}" loading="lazy">
+          }
+        </div>
+        }
+        <div class="collection-item-body">
+          <div class="collection-item-heading">
+            <h3 class="collection-item-title">
+              @if item.link != "" {
+              <a href="{item.link}" rel="noopener noreferrer">{item.title}</a>
+              } else {
+              <span>{item.title}</span>
+              }
+            </h3>
+            @if item.link != "" {<a class="collection-item-ext" href="{item.link}" rel="noopener noreferrer" aria-label="{item.linkLabel}">&#8599;</a>}
+          </div>
+          @if item.metaFields.size > 0 {
+          <dl class="collection-item-meta">
+            @for field in item.metaFields {
+            <div class="collection-meta-pair">
+              @if field.isRating {
+              <dt class="sr-only">{field.label}</dt>
+              <dd class="collection-rating" aria-label="{field.label}: {field.display}">{field.display}</dd>
+              } else if field.isBoolean {
+              <dt class="sr-only">{field.label}</dt>
+              <dd class="collection-flag">{field.display}</dd>
+              } else if field.isUrl {
+              <dt>{field.label}</dt>
+              <dd><a href="{field.href}" rel="noopener noreferrer">{field.display}</a></dd>
+              } else {
+              <dt>{field.label}</dt>
+              <dd>{field.display}</dd>
+              }
+            </div>
+            }
+          </dl>
+          }
+          @if item.hasBody {
+          <div class="collection-item-notes">{item.html}</div>
+          }
+          @if collection.reservationsEnabled {
+          <div class="collection-reservation-slot" data-reserve-slot="{item.slug}" data-item-title="{item.title}"></div>
+          }
+        </div>
+      </article>
+      }
+    </div>
+  </div>
+  }
+  }
+
+  @if collection.reservationsEnabled {
+  <dialog class="collection-reserve-dialog" id="sumi-reserve-dialog">
+    <form method="dialog" class="collection-reserve-form" id="sumi-reserve-form">
+      <h2 class="collection-reserve-heading">Reserve item</h2>
+      <p class="collection-reserve-item-name" id="sumi-reserve-item-name"></p>
+      <label class="collection-field">
+        <span>Your name</span>
+        <input type="text" name="name" id="sumi-reserve-name" required autocomplete="name" maxlength="120">
+      </label>
+      <label class="collection-field">
+        <span>Email (optional)</span>
+        <input type="email" name="email" id="sumi-reserve-email" autocomplete="email" maxlength="200" placeholder="For a thank-you note later">
+      </label>
+      <label class="collection-field">
+        <span>Reveal on (optional)</span>
+        <input type="date" name="revealAt" id="sumi-reserve-reveal">
+        <small>Keep who reserved it a surprise until this date.</small>
+      </label>
+      <div class="collection-turnstile" id="sumi-reserve-turnstile" hidden></div>
+      <p class="collection-reserve-error" id="sumi-reserve-error" hidden></p>
+      <div class="collection-reserve-actions">
+        <button type="button" class="collection-btn-secondary" id="sumi-reserve-cancel">Cancel</button>
+        <button type="submit" class="collection-btn-primary" id="sumi-reserve-submit">Reserve</button>
+      </div>
+    </form>
+  </dialog>
+  @script(language: "javascript") {
+  function initSumiCollections() {
+    var root = document.querySelector("[data-sumi-collection][data-reservations='true']");
+    if (!root || root.dataset.sumiReservationsInit) return;
+    root.dataset.sumiReservationsInit = "1";
+
+    var collectionName = root.dataset.sumiCollection || "";
+    var stateEndpoint = root.dataset.stateEndpoint || "";
+    var reserveEndpoint = root.dataset.reserveEndpoint || "";
+    var unreserveEndpoint = root.dataset.unreserveEndpoint || "";
+    var defaultRevealDate = root.dataset.defaultRevealDate || "";
+    var storageKey = "sumi.reservations." + collectionName;
+
+    var dialog = document.getElementById("sumi-reserve-dialog");
+    var form = document.getElementById("sumi-reserve-form");
+    var itemNameEl = document.getElementById("sumi-reserve-item-name");
+    var nameInput = document.getElementById("sumi-reserve-name");
+    var emailInput = document.getElementById("sumi-reserve-email");
+    var revealInput = document.getElementById("sumi-reserve-reveal");
+    var turnstileContainer = document.getElementById("sumi-reserve-turnstile");
+    var errorEl = document.getElementById("sumi-reserve-error");
+    var cancelBtn = document.getElementById("sumi-reserve-cancel");
+    var submitBtn = document.getElementById("sumi-reserve-submit");
+
+    var reservedMap = {};
+    var turnstileSiteKey = "";
+    var turnstileWidgetId = null;
+    var turnstileToken = "";
+    var activeSlug = "";
+
+    function readTokens() {
+      try {
+        var parsed = JSON.parse(localStorage.getItem(storageKey) || "{}");
+        return (parsed && typeof parsed === "object") ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function saveToken(slug, token) {
+      try {
+        var tokens = readTokens();
+        if (token) {
+          tokens[slug] = token;
+        } else {
+          delete tokens[slug];
+        }
+        localStorage.setItem(storageKey, JSON.stringify(tokens));
+      } catch (_) {}
+    }
+
+    function showError(message) {
+      if (!errorEl) return;
+      if (message) {
+        errorEl.textContent = message;
+        errorEl.hidden = false;
+      } else {
+        errorEl.textContent = "";
+        errorEl.hidden = true;
+      }
+    }
+
+    function ensureTurnstileScript() {
+      return new Promise(function (resolve, reject) {
+        if (window.turnstile) {
+          resolve(window.turnstile);
+          return;
+        }
+        var existing = document.querySelector("script[data-sumi-turnstile]");
+        if (existing) {
+          existing.addEventListener("load", function () { resolve(window.turnstile); });
+          existing.addEventListener("error", reject);
+          return;
+        }
+        var script = document.createElement("script");
+        script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+        script.async = true;
+        script.defer = true;
+        script.dataset.sumiTurnstile = "1";
+        script.onload = function () { resolve(window.turnstile); };
+        script.onerror = reject;
+        document.head.appendChild(script);
+      });
+    }
+
+    function mountTurnstile() {
+      if (!turnstileSiteKey || !turnstileContainer) return;
+      turnstileToken = "";
+      turnstileContainer.hidden = false;
+      ensureTurnstileScript().then(function (ts) {
+        if (!ts) return;
+        if (turnstileWidgetId !== null) {
+          try { ts.reset(turnstileWidgetId); } catch (_) {}
+          return;
+        }
+        turnstileContainer.innerHTML = "";
+        turnstileWidgetId = ts.render(turnstileContainer, {
+          sitekey: turnstileSiteKey,
+          callback: function (token) {
+            turnstileToken = token || "";
+            showError("");
+          },
+          "expired-callback": function () {
+            turnstileToken = "";
+          },
+          "error-callback": function () {
+            turnstileToken = "";
+          }
+        });
+      }).catch(function () {
+        showError("Could not load verification widget.");
+      });
+    }
+
+    function renderSlots() {
+      var tokens = readTokens();
+      var slots = root.querySelectorAll("[data-reserve-slot]");
+      slots.forEach(function (slot) {
+        var slug = slot.dataset.reserveSlot || "";
+        var title = slot.dataset.itemTitle || slug;
+        var card = slot.closest(".collection-item");
+        var isReserved = Boolean(reservedMap[slug] && reservedMap[slug].reserved);
+        var myToken = tokens[slug] || "";
+
+        slot.innerHTML = "";
+        if (card) {
+          card.classList.toggle("is-reserved", isReserved);
+        }
+
+        if (isReserved) {
+          var badge = document.createElement("span");
+          badge.className = "collection-reserved-status";
+          badge.textContent = myToken ? "Reserved by you" : "Reserved";
+          slot.appendChild(badge);
+          if (myToken) {
+            var undoBtn = document.createElement("button");
+            undoBtn.type = "button";
+            undoBtn.className = "collection-btn-link";
+            undoBtn.textContent = "Unreserve";
+            undoBtn.addEventListener("click", function () {
+              handleUnreserve(slug, myToken, undoBtn);
+            });
+            slot.appendChild(undoBtn);
+          }
+        } else {
+          if (myToken) {
+            saveToken(slug, "");
+          }
+          var reserveBtn = document.createElement("button");
+          reserveBtn.type = "button";
+          reserveBtn.className = "collection-btn-reserve";
+          reserveBtn.textContent = "Reserve";
+          reserveBtn.addEventListener("click", function () {
+            openDialog(slug, title);
+          });
+          slot.appendChild(reserveBtn);
+        }
+      });
+    }
+
+    function openDialog(slug, title) {
+      if (!dialog) return;
+      activeSlug = slug;
+      if (itemNameEl) itemNameEl.textContent = title;
+      if (nameInput) nameInput.value = "";
+      if (emailInput) emailInput.value = "";
+      if (revealInput) revealInput.value = defaultRevealDate || "";
+      showError("");
+      if (submitBtn) submitBtn.disabled = false;
+      dialog.showModal();
+      mountTurnstile();
+      if (nameInput) nameInput.focus();
+    }
+
+    function handleUnreserve(slug, cancelToken, button) {
+      button.disabled = true;
+      fetch(unreserveEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: slug, cancelToken: cancelToken })
+      }).then(function (res) {
+        if (!res.ok) throw new Error("Could not cancel reservation.");
+        delete reservedMap[slug];
+        saveToken(slug, "");
+        renderSlots();
+      }).catch(function () {
+        button.disabled = false;
+      });
+    }
+
+    if (cancelBtn && dialog) {
+      cancelBtn.addEventListener("click", function () {
+        dialog.close();
+      });
+    }
+
+    if (form && dialog) {
+      form.addEventListener("submit", function (event) {
+        event.preventDefault();
+        if (!activeSlug) return;
+        var name = (nameInput ? nameInput.value : "").trim();
+        var email = (emailInput ? emailInput.value : "").trim();
+        var revealAt = (revealInput ? revealInput.value : "").trim();
+        if (!name) {
+          showError("Please enter your name.");
+          return;
+        }
+        if (turnstileSiteKey && !turnstileToken) {
+          showError("Please complete the verification check.");
+          return;
+        }
+        showError("");
+        if (submitBtn) submitBtn.disabled = true;
+        var payload = {
+          slug: activeSlug,
+          name: name,
+          email: email || undefined,
+          revealAt: revealAt || undefined,
+          turnstileToken: turnstileToken || undefined
+        };
+        fetch(reserveEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        }).then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            return { ok: res.ok, status: res.status, data: data };
+          });
+        }).then(function (result) {
+          if (!result.ok) {
+            if (result.status === 409) {
+              reservedMap[activeSlug] = { reserved: true };
+              renderSlots();
+              dialog.close();
+              return;
+            }
+            showError((result.data && result.data.error) || "Could not reserve this item.");
+            if (submitBtn) submitBtn.disabled = false;
+            if (turnstileSiteKey && window.turnstile && turnstileWidgetId !== null) {
+              try { window.turnstile.reset(turnstileWidgetId); } catch (_) {}
+              turnstileToken = "";
+            }
+            return;
+          }
+          reservedMap[activeSlug] = { reserved: true };
+          if (result.data && result.data.cancelToken) {
+            saveToken(activeSlug, result.data.cancelToken);
+          }
+          renderSlots();
+          dialog.close();
+        }).catch(function () {
+          showError("Network error while reserving this item.");
+          if (submitBtn) submitBtn.disabled = false;
+        });
+      });
+    }
+
+    fetch(stateEndpoint, { headers: { Accept: "application/json" } })
+      .then(function (res) {
+        if (!res.ok) throw new Error("State unavailable");
+        return res.json();
+      })
+      .then(function (data) {
+        reservedMap = (data && data.items && typeof data.items === "object") ? data.items : {};
+        turnstileSiteKey = (data && typeof data.turnstileSiteKey === "string") ? data.turnstileSiteKey : "";
+        renderSlots();
+      })
+      .catch(function () {});
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initSumiCollections);
+  } else {
+    initSumiCollections();
+  }
+  }
+  }
+</section>

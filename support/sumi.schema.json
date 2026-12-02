@@ -43,6 +43,14 @@
       "description": "Whether the default theme renders the comments section and webmention links on posts."
     },
     "webmentions": { "$ref": "#/$defs/webmentions" },
+    "collections": {
+      "type": "object",
+      "description": "Named content collections stored under content/collections/<name>/ with configurable layout, visibility, fields and optional Cloudflare Workers reservations.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": { "$ref": "#/$defs/collection" }
+    },
     "photos": {
       "$ref": "#/$defs/media",
       "deprecated": true,
@@ -333,6 +341,67 @@
           "type": "string",
           "description": "Optional JF2 feed URL used to read incoming webmentions from a custom receiver. Inferred automatically for Webmention.io and Cloudflare Workers."
         }
+      }
+    },
+    "collection": {
+      "type": "object",
+      "required": ["title"],
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "path": { "type": "string" },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "unlisted"],
+          "default": "public"
+        },
+        "navigation": { "type": "boolean" },
+        "layout": {
+          "type": "string",
+          "enum": ["list", "grid"],
+          "default": "list"
+        },
+        "groupBy": { "type": "string" },
+        "sortBy": { "type": "string" },
+        "sortOrder": {
+          "type": "string",
+          "enum": ["asc", "desc"],
+          "default": "asc"
+        },
+        "fields": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/collectionField" }
+        },
+        "reservations": { "$ref": "#/$defs/collectionReservations" }
+      }
+    },
+    "collectionField": {
+      "type": "object",
+      "required": ["key", "label", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "label": { "type": "string", "minLength": 1 },
+        "type": {
+          "type": "string",
+          "enum": ["text", "number", "url", "image", "date", "select", "rating", "boolean"]
+        },
+        "options": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "showInList": { "type": "boolean" }
+      }
+    },
+    "collectionReservations": {
+      "type": "object",
+      "required": ["enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "defaultRevealDate": { "type": "string" },
+        "turnstile": { "type": "boolean", "default": true }
       }
     }
   }

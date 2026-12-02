@@ -41,7 +41,13 @@ public enum Deploy {
                 accountID: accountID,
                 apiToken: apiToken,
                 scriptName: projectName,
+                siteURL: config.site.url,
                 enableWebmentions: config.usesCloudflareWorkersWebmentions,
+                reservationCollections: config.usesCloudflareWorkersCollections
+                    ? config.reservationEnabledCollections.map(\.name)
+                    : [],
+                enableTurnstile: config.usesCloudflareWorkersTurnstile,
+                collectionsOwnerToken: mergedEnv["SUMI_COLLECTIONS_OWNER_TOKEN"],
                 http: http,
                 log: log
             )
@@ -76,7 +82,11 @@ public enum Deploy {
         accountID: String,
         apiToken: String,
         scriptName: String,
+        siteURL: String,
         enableWebmentions: Bool,
+        reservationCollections: [String],
+        enableTurnstile: Bool,
+        collectionsOwnerToken: String?,
         http: @escaping HTTPClient,
         log: (String) -> Void
     ) async throws {
@@ -116,15 +126,43 @@ public enum Deploy {
         )
         let webmentionsKVNamespaceID: String?
         if enableWebmentions {
-            webmentionsKVNamespaceID = try await CloudflareWebmentionsWorker.ensureKVNamespace(
+            webmentionsKVNamespaceID = try await CloudflareSiteWorker.ensureKVNamespace(
                 accountID: accountID,
                 apiToken: apiToken,
-                scriptName: scriptName,
+                title: CloudflareSiteWorker.webmentionsKVTitle(for: scriptName),
+                featureDescription: "webmentions",
                 http: http,
                 log: log
             )
         } else {
             webmentionsKVNamespaceID = nil
+        }
+        let collectionsKVNamespaceID: String?
+        let turnstileWidget: CloudflareTurnstileWidget?
+        if !reservationCollections.isEmpty {
+            collectionsKVNamespaceID = try await CloudflareSiteWorker.ensureKVNamespace(
+                accountID: accountID,
+                apiToken: apiToken,
+                title: CloudflareSiteWorker.collectionsKVTitle(for: scriptName),
+                featureDescription: "collection reservations",
+                http: http,
+                log: log
+            )
+            if enableTurnstile {
+                turnstileWidget = try await CloudflareSiteWorker.ensureTurnstileWidget(
+                    accountID: accountID,
+                    apiToken: apiToken,
+                    scriptName: scriptName,
+                    siteURL: siteURL,
+                    http: http,
+                    log: log
+                )
+            } else {
+                turnstileWidget = nil
+            }
+        } else {
+            collectionsKVNamespaceID = nil
+            turnstileWidget = nil
         }
         let workerStarted = Date()
         try await uploadCloudflareWorker(
@@ -133,6 +171,10 @@ public enum Deploy {
             scriptName: scriptName,
             completionJWT: completionJWT,
             webmentionsKVNamespaceID: webmentionsKVNamespaceID,
+            collectionsKVNamespaceID: collectionsKVNamespaceID,
+            reservationCollections: reservationCollections,
+            turnstileWidget: turnstileWidget,
+            collectionsOwnerToken: collectionsOwnerToken,
             http: http
         )
         log("Cloudflare Worker uploaded in \(BuildFormatting.formatDuration(since: workerStarted)).")
@@ -261,6 +303,10 @@ public enum Deploy {
         scriptName: String,
         completionJWT: String,
         webmentionsKVNamespaceID: String?,
+        collectionsKVNamespaceID: String?,
+        reservationCollections: [String],
+        turnstileWidget: CloudflareTurnstileWidget?,
+        collectionsOwnerToken: String?,
         http: @escaping HTTPClient
     ) async throws {
         var assetConfig: [String: Any] = [
@@ -270,15 +316,52 @@ public enum Deploy {
         var bindings: [[String: Any]] = [
             ["name": "ASSETS", "type": "assets"]
         ]
-        let workerSource: String
+        var workerRoutes: [String] = []
         if let webmentionsKVNamespaceID {
-            assetConfig["run_worker_first"] = CloudflareWebmentionsWorker.workerRoutes
+            workerRoutes.append(contentsOf: CloudflareSiteWorker.webmentionsRoutes)
             bindings.append([
-                "name": CloudflareWebmentionsWorker.kvBindingName,
+                "name": CloudflareSiteWorker.webmentionsKVBindingName,
                 "type": "kv_namespace",
                 "namespace_id": webmentionsKVNamespaceID
             ])
-            workerSource = CloudflareWebmentionsWorker.script
+        }
+        if let collectionsKVNamespaceID {
+            workerRoutes.append(contentsOf: CloudflareSiteWorker.collectionsRoutes)
+            bindings.append([
+                "name": CloudflareSiteWorker.collectionsKVBindingName,
+                "type": "kv_namespace",
+                "namespace_id": collectionsKVNamespaceID
+            ])
+            bindings.append([
+                "name": "SUMI_COLLECTIONS_ALLOWED",
+                "type": "plain_text",
+                "text": reservationCollections.joined(separator: ",")
+            ])
+            if let turnstileWidget {
+                bindings.append([
+                    "name": "TURNSTILE_SITE_KEY",
+                    "type": "plain_text",
+                    "text": turnstileWidget.siteKey
+                ])
+                bindings.append([
+                    "name": "TURNSTILE_SECRET_KEY",
+                    "type": "secret_text",
+                    "text": turnstileWidget.secret
+                ])
+            }
+            if let ownerToken = collectionsOwnerToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !ownerToken.isEmpty {
+                bindings.append([
+                    "name": "SUMI_COLLECTIONS_OWNER_TOKEN",
+                    "type": "secret_text",
+                    "text": ownerToken
+                ])
+            }
+        }
+        let workerSource: String
+        if !workerRoutes.isEmpty {
+            assetConfig["run_worker_first"] = workerRoutes
+            workerSource = CloudflareSiteWorker.script
         } else {
             workerSource = cloudflareWorkerScript
         }

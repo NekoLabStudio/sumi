@@ -107,14 +107,20 @@ public enum ContentLoader {
 
     public static func loadCollections(root: URL, config: SumiConfig) throws -> [String: [CustomCollectionItem]] {
         let collectionsRoot = root.appendingPathComponent(config.content.collections)
+        let configured = config.collections ?? [:]
+        var collections: [String: [CustomCollectionItem]] = [:]
+
+        for (name, _) in configured {
+            collections[name] = []
+        }
+
         guard FileManager.default.fileExists(atPath: collectionsRoot.path) else {
-            return [:]
+            return collections
         }
         let reserved = Set(["posts", "pages", "categories", "photoPosts", "videoPosts"])
         let directories = try FileManager.default.contentsOfDirectory(at: collectionsRoot, includingPropertiesForKeys: [.isDirectoryKey])
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        var collections: [String: [CustomCollectionItem]] = [:]
         for directory in directories {
             let name = directory.lastPathComponent
             guard name.range(of: #"^[A-Za-z_][A-Za-z0-9_]*$"#, options: .regularExpression) != nil else {
