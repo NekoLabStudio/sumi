@@ -381,6 +381,7 @@
   }
   initSumiComments();
   document.addEventListener("sumi:navigate", initSumiComments);
+  document.addEventListener("sumi:navigate:after-swap", initSumiComments);
   }
   }
 }

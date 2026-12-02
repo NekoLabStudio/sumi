@@ -44,8 +44,12 @@ final class SumiMigrationTests: XCTestCase {
 
         let migrated = try snapshot(site.url)
         let freshSnapshot = try snapshot(fresh.url)
-        // `update.yml` is created only by `init`, never added during migration so existing sites stay in control of updates.
-        XCTAssertEqual(Set(migrated.keys), Set(freshSnapshot.keys).subtracting([".github/workflows/update.yml"]))
+        // `update.yml` is created only by `init`, and `collection.sumi` was added after the 2.3.1
+        // ejected theme fixture (older ejected themes fall back to the built-in default automatically).
+        XCTAssertEqual(
+            Set(migrated.keys),
+            Set(freshSnapshot.keys).subtracting([".github/workflows/update.yml", "theme/pages/collection.sumi"])
+        )
 
         // Stock SiteFooter and SiteStyles are refreshed to drop the removed footer credit,
         // while other previously ejected templates stay intact after renaming .plume -> .sumi.

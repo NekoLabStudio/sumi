@@ -36,12 +36,21 @@ public enum Deploy {
             guard let apiToken = mergedEnv["CLOUDFLARE_API_TOKEN"], !apiToken.isEmpty else {
                 throw SumiError.config("Cloudflare Workers deployment requires CLOUDFLARE_API_TOKEN.")
             }
+            let reservationCollectionNames = config.usesCloudflareWorkersCollections
+                ? config.reservationEnabledCollections.map(\.name)
+                : []
+            let collectionLimitsJSON = reservationCollectionNames.isEmpty
+                ? nil
+                : Self.collectionQuantityLimitsJSON(root: root, config: config, collectionNames: reservationCollectionNames)
             try await deployCloudflareWorkers(
                 distDir: distDir,
                 accountID: accountID,
                 apiToken: apiToken,
                 scriptName: projectName,
                 enableWebmentions: config.usesCloudflareWorkersWebmentions,
+                reservationCollections: reservationCollectionNames,
+                collectionLimitsJSON: collectionLimitsJSON,
+                collectionsOwnerToken: mergedEnv["SUMI_COLLECTIONS_OWNER_TOKEN"],
                 http: http,
                 log: log
             )
@@ -71,12 +80,44 @@ public enum Deploy {
         }
     }
 
+    private static func collectionQuantityLimitsJSON(
+        root: URL,
+        config: SumiConfig,
+        collectionNames: [String]
+    ) -> String? {
+        guard let loaded = try? ContentLoader.loadCollections(root: root, config: config) else {
+            return nil
+        }
+        var limits: [String: [String: Int]] = [:]
+        for name in collectionNames {
+            var itemLimits: [String: Int] = [:]
+            for item in loaded[name] ?? [] {
+                let limit = CollectionPresentation.quantityLimit(for: item)
+                if limit != 1 {
+                    itemLimits[item.slug] = limit
+                }
+            }
+            if !itemLimits.isEmpty {
+                limits[name] = itemLimits
+            }
+        }
+        guard !limits.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: limits, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return text
+    }
+
     private static func deployCloudflareWorkers(
         distDir: URL,
         accountID: String,
         apiToken: String,
         scriptName: String,
         enableWebmentions: Bool,
+        reservationCollections: [String],
+        collectionLimitsJSON: String?,
+        collectionsOwnerToken: String?,
         http: @escaping HTTPClient,
         log: (String) -> Void
     ) async throws {
@@ -116,15 +157,29 @@ public enum Deploy {
         )
         let webmentionsKVNamespaceID: String?
         if enableWebmentions {
-            webmentionsKVNamespaceID = try await CloudflareWebmentionsWorker.ensureKVNamespace(
+            webmentionsKVNamespaceID = try await CloudflareSiteWorker.ensureKVNamespace(
                 accountID: accountID,
                 apiToken: apiToken,
-                scriptName: scriptName,
+                title: CloudflareSiteWorker.webmentionsKVTitle(for: scriptName),
+                featureDescription: "webmentions",
                 http: http,
                 log: log
             )
         } else {
             webmentionsKVNamespaceID = nil
+        }
+        let collectionsKVNamespaceID: String?
+        if !reservationCollections.isEmpty {
+            collectionsKVNamespaceID = try await CloudflareSiteWorker.ensureKVNamespace(
+                accountID: accountID,
+                apiToken: apiToken,
+                title: CloudflareSiteWorker.collectionsKVTitle(for: scriptName),
+                featureDescription: "collection reservations",
+                http: http,
+                log: log
+            )
+        } else {
+            collectionsKVNamespaceID = nil
         }
         let workerStarted = Date()
         try await uploadCloudflareWorker(
@@ -133,6 +188,10 @@ public enum Deploy {
             scriptName: scriptName,
             completionJWT: completionJWT,
             webmentionsKVNamespaceID: webmentionsKVNamespaceID,
+            collectionsKVNamespaceID: collectionsKVNamespaceID,
+            reservationCollections: reservationCollections,
+            collectionLimitsJSON: collectionLimitsJSON,
+            collectionsOwnerToken: collectionsOwnerToken,
             http: http
         )
         log("Cloudflare Worker uploaded in \(BuildFormatting.formatDuration(since: workerStarted)).")
@@ -261,6 +320,10 @@ public enum Deploy {
         scriptName: String,
         completionJWT: String,
         webmentionsKVNamespaceID: String?,
+        collectionsKVNamespaceID: String?,
+        reservationCollections: [String],
+        collectionLimitsJSON: String?,
+        collectionsOwnerToken: String?,
         http: @escaping HTTPClient
     ) async throws {
         var assetConfig: [String: Any] = [
@@ -270,15 +333,47 @@ public enum Deploy {
         var bindings: [[String: Any]] = [
             ["name": "ASSETS", "type": "assets"]
         ]
-        let workerSource: String
+        var workerRoutes: [String] = []
         if let webmentionsKVNamespaceID {
-            assetConfig["run_worker_first"] = CloudflareWebmentionsWorker.workerRoutes
+            workerRoutes.append(contentsOf: CloudflareSiteWorker.webmentionsRoutes)
             bindings.append([
-                "name": CloudflareWebmentionsWorker.kvBindingName,
+                "name": CloudflareSiteWorker.webmentionsKVBindingName,
                 "type": "kv_namespace",
                 "namespace_id": webmentionsKVNamespaceID
             ])
-            workerSource = CloudflareWebmentionsWorker.script
+        }
+        if let collectionsKVNamespaceID {
+            workerRoutes.append(contentsOf: CloudflareSiteWorker.collectionsRoutes)
+            bindings.append([
+                "name": CloudflareSiteWorker.collectionsKVBindingName,
+                "type": "kv_namespace",
+                "namespace_id": collectionsKVNamespaceID
+            ])
+            bindings.append([
+                "name": "SUMI_COLLECTIONS_ALLOWED",
+                "type": "plain_text",
+                "text": reservationCollections.joined(separator: ",")
+            ])
+            if let collectionLimitsJSON {
+                bindings.append([
+                    "name": "SUMI_COLLECTIONS_LIMITS",
+                    "type": "plain_text",
+                    "text": collectionLimitsJSON
+                ])
+            }
+            if let ownerToken = collectionsOwnerToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !ownerToken.isEmpty {
+                bindings.append([
+                    "name": "SUMI_COLLECTIONS_OWNER_TOKEN",
+                    "type": "secret_text",
+                    "text": ownerToken
+                ])
+            }
+        }
+        let workerSource: String
+        if !workerRoutes.isEmpty {
+            assetConfig["run_worker_first"] = workerRoutes
+            workerSource = CloudflareSiteWorker.script
         } else {
             workerSource = cloudflareWorkerScript
         }

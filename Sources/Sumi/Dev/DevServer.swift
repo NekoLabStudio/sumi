@@ -39,6 +39,13 @@ public final class DevServer: @unchecked Sendable {
     private var running = false
     private var inputSignature: String?
     private let rebuildLock = NSLock()
+    private struct DevReservationEntry {
+        var token: String
+        var revealAt: String?
+    }
+
+    private let devReservationsLock = NSLock()
+    private var devReservations: [String: [String: [DevReservationEntry]]] = [:]
     private var lastSignatureCheck: TimeInterval?
     private var buildCounter = 0
     private let changePollTimeout: TimeInterval = 25
@@ -150,6 +157,10 @@ public final class DevServer: @unchecked Sendable {
 
         if rebuildOnRequest && shouldCheckRebuild(for: request.pathOnly) { rebuildIfNeeded() }
         let includeBody = request.method != "HEAD"
+        if request.pathOnly.hasPrefix("/_sumi/collections/") {
+            handleDevCollectionRequest(client, request: request, includeBody: includeBody)
+            return
+        }
         if DevSupport.isReservedPath(request.pathOnly) {
             if request.pathOnly == DevSupport.changesPath {
                 handleChangeNotifications(client, request: request, includeBody: includeBody)
@@ -212,6 +223,162 @@ public final class DevServer: @unchecked Sendable {
         rebuildLock.lock()
         defer { rebuildLock.unlock() }
         return String(buildCounter)
+    }
+
+    private func handleDevCollectionRequest(_ client: Int32, request: HTTPRequest, includeBody: Bool) {
+        let prefix = "/_sumi/collections/"
+        let rest = String(request.pathOnly.dropFirst(prefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let segments = rest.split(separator: "/").map(String.init)
+        guard segments.count == 2 else {
+            writeResponse(client, status: 404, contentType: "application/json; charset=utf-8", body: Data("{\"error\":\"Not found.\"}".utf8), includeBody: includeBody, cacheControl: "no-store")
+            return
+        }
+        let name = segments[0]
+        let action = segments[1]
+        guard config.collections?[name]?.reservationsEnabled == true else {
+            writeResponse(client, status: 404, contentType: "application/json; charset=utf-8", body: Data("{\"error\":\"Collection not found.\"}".utf8), includeBody: includeBody, cacheControl: "no-store")
+            return
+        }
+
+        if action == "state" && request.method == "GET" {
+            let limits = devQuantityLimits(for: name)
+            devReservationsLock.lock()
+            let entriesBySlug = devReservations[name] ?? [:]
+            devReservationsLock.unlock()
+            let now = Date()
+            var items: [String: [String: Any]] = [:]
+            for (itemSlug, entries) in entriesBySlug where !entries.isEmpty {
+                let limit = limits[itemSlug] ?? 1
+                let isFull = limit > 0 && entries.count >= limit
+                let hidden = isFull && entries.allSatisfy { Self.isDevRevealDateReached($0.revealAt, now: now) }
+                items[itemSlug] = [
+                    "reserved": isFull,
+                    "count": entries.count,
+                    "limit": limit,
+                    "hidden": hidden
+                ]
+            }
+            let data = (try? JSONSerialization.data(withJSONObject: ["items": items])) ?? Data("{\"items\":{}}".utf8)
+            writeResponse(client, status: 200, contentType: "application/json; charset=utf-8", body: data, includeBody: includeBody, cacheControl: "no-store")
+            return
+        }
+
+        let json = request.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        let slug = (json["slug"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if action == "reserve" && request.method == "POST" {
+            let reserverName = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !slug.isEmpty, !reserverName.isEmpty else {
+                writeResponse(client, status: 400, contentType: "application/json; charset=utf-8", body: Data("{\"error\":\"Please provide a name.\"}".utf8), includeBody: includeBody, cacheControl: "no-store")
+                return
+            }
+            let revealAt = (json["revealAt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedRevealAt = (revealAt?.isEmpty == false) ? revealAt : nil
+            let limits = devQuantityLimits(for: name)
+            let hintedLimit: Int? = {
+                if let n = json["quantity"] as? Int { return n <= 0 ? 0 : n }
+                if let n = json["quantity"] as? Double { let r = Int(n.rounded()); return r <= 0 ? 0 : r }
+                if let s = json["quantity"] as? String {
+                    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if trimmed == "unlimited" { return 0 }
+                    if let n = Int(trimmed) { return n <= 0 ? 0 : n }
+                }
+                return nil
+            }()
+            let limit = limits[slug] ?? hintedLimit ?? 1
+            devReservationsLock.lock()
+            var entries = devReservations[name]?[slug] ?? []
+            if limit > 0 && entries.count >= limit {
+                devReservationsLock.unlock()
+                writeResponse(client, status: 409, contentType: "application/json; charset=utf-8", body: Data("{\"error\":\"This item has already been reserved.\"}".utf8), includeBody: includeBody, cacheControl: "no-store")
+                return
+            }
+            let cancelToken = UUID().uuidString.lowercased()
+            entries.append(DevReservationEntry(token: cancelToken, revealAt: normalizedRevealAt))
+            devReservations[name, default: [:]][slug] = entries
+            let count = entries.count
+            let isFull = limit > 0 && count >= limit
+            let hidden = isFull && entries.allSatisfy { Self.isDevRevealDateReached($0.revealAt, now: Date()) }
+            devReservationsLock.unlock()
+            let payload: [String: Any] = [
+                "ok": true,
+                "slug": slug,
+                "cancelToken": cancelToken,
+                "count": count,
+                "limit": limit,
+                "reserved": isFull,
+                "hidden": hidden
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":true}".utf8)
+            writeResponse(client, status: 201, contentType: "application/json; charset=utf-8", body: data, includeBody: includeBody, cacheControl: "no-store")
+            return
+        }
+
+        if action == "unreserve" && request.method == "POST" {
+            let cancelToken = (json["cancelToken"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let limits = devQuantityLimits(for: name)
+            let limit = limits[slug] ?? 1
+            devReservationsLock.lock()
+            var entries = devReservations[name]?[slug] ?? []
+            if !entries.isEmpty {
+                guard let idx = entries.firstIndex(where: { $0.token == cancelToken }) else {
+                    devReservationsLock.unlock()
+                    writeResponse(client, status: 403, contentType: "application/json; charset=utf-8", body: Data("{\"error\":\"Invalid cancellation token.\"}".utf8), includeBody: includeBody, cacheControl: "no-store")
+                    return
+                }
+                entries.remove(at: idx)
+                if entries.isEmpty {
+                    devReservations[name]?.removeValue(forKey: slug)
+                } else {
+                    devReservations[name, default: [:]][slug] = entries
+                }
+            }
+            let count = entries.count
+            let isFull = limit > 0 && count >= limit
+            let hidden = isFull && entries.allSatisfy { Self.isDevRevealDateReached($0.revealAt, now: Date()) }
+            devReservationsLock.unlock()
+            let payload: [String: Any] = [
+                "ok": true,
+                "count": count,
+                "limit": limit,
+                "reserved": isFull,
+                "hidden": hidden
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":true}".utf8)
+            writeResponse(client, status: 200, contentType: "application/json; charset=utf-8", body: data, includeBody: includeBody, cacheControl: "no-store")
+            return
+        }
+
+        writeResponse(client, status: 405, contentType: "application/json; charset=utf-8", body: Data("{\"error\":\"Method not allowed.\"}".utf8), includeBody: includeBody, cacheControl: "no-store")
+    }
+
+    private static func isDevRevealDateReached(_ revealAt: String?, now: Date) -> Bool {
+        guard let raw = revealAt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return false
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd"
+        if let date = formatter.date(from: raw) {
+            return now >= date
+        }
+        if let iso = ISO8601DateFormatter().date(from: raw) {
+            return now >= iso
+        }
+        return false
+    }
+
+    private func devQuantityLimits(for collectionName: String) -> [String: Int] {
+        guard let loaded = try? ContentLoader.loadCollections(root: root, config: config),
+              let items = loaded[collectionName] else {
+            return [:]
+        }
+        var limits: [String: Int] = [:]
+        for item in items {
+            limits[item.slug] = CollectionPresentation.quantityLimit(for: item)
+        }
+        return limits
     }
 
     private func handleChangeNotifications(_ client: Int32, request: HTTPRequest, includeBody: Bool) {

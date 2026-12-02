@@ -3,24 +3,31 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Bundles the self-hosted W3C Webmention receiver deployed alongside a Sumi
-/// site on Cloudflare Workers and automatically provisions its KV namespace.
-public enum CloudflareWebmentionsWorker {
-    public static let kvBindingName = "WEBMENTIONS"
-    public static let workerRoutes = ["/webmention", "/webmentions.jf2"]
+/// Bundles the composable Cloudflare Worker deployed alongside a Sumi site on
+/// Cloudflare Workers, automatically provisioning KV namespaces for enabled
+/// capabilities (Webmentions and/or Collection reservations).
+public enum CloudflareSiteWorker {
+    public static let webmentionsKVBindingName = "WEBMENTIONS"
+    public static let collectionsKVBindingName = "COLLECTIONS"
+    public static let webmentionsRoutes = ["/webmention", "/webmentions.jf2"]
+    public static let collectionsRoutes = ["/_sumi/collections/*"]
 
-    public static func kvNamespaceTitle(for scriptName: String) -> String {
+    public static func webmentionsKVTitle(for scriptName: String) -> String {
         "\(scriptName)-webmentions"
+    }
+
+    public static func collectionsKVTitle(for scriptName: String) -> String {
+        "\(scriptName)-collections"
     }
 
     public static func ensureKVNamespace(
         accountID: String,
         apiToken: String,
-        scriptName: String,
+        title: String,
+        featureDescription: String,
         http: @escaping HTTPClient,
         log: (String) -> Void
     ) async throws -> String {
-        let title = kvNamespaceTitle(for: scriptName)
         let encodedAccount = pathSegment(accountID)
 
         var page = 1
@@ -29,7 +36,7 @@ public enum CloudflareWebmentionsWorker {
             let request = makeRequest(url: listURL, method: "GET", bearerToken: apiToken)
             let response = try await http(request)
             if response.statusCode == 401 || response.statusCode == 403 {
-                throw SumiError.io("Cloudflare Workers webmentions require Workers KV Storage edit permission on CLOUDFLARE_API_TOKEN.")
+                throw SumiError.io("Cloudflare Workers \(featureDescription) require Workers KV Storage edit permission on CLOUDFLARE_API_TOKEN.")
             }
             let json = try decodeCloudflareJSON(response, action: "Cloudflare KV namespace lookup")
             let items = json["result"] as? [[String: Any]] ?? []
@@ -56,7 +63,7 @@ public enum CloudflareWebmentionsWorker {
         )
         let createResponse = try await http(createRequest)
         if createResponse.statusCode == 401 || createResponse.statusCode == 403 {
-            throw SumiError.io("Cloudflare Workers webmentions require Workers KV Storage edit permission on CLOUDFLARE_API_TOKEN.")
+            throw SumiError.io("Cloudflare Workers \(featureDescription) require Workers KV Storage edit permission on CLOUDFLARE_API_TOKEN.")
         }
         let created = try decodeCloudflareJSON(createResponse, action: "Cloudflare KV namespace creation")
         guard let id = (created["result"] as? [String: Any])?["id"] as? String, !id.isEmpty else {
@@ -105,8 +112,9 @@ public enum CloudflareWebmentionsWorker {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    /// Self-contained Cloudflare Worker module serving static assets alongside
-    /// W3C Webmention ingestion (`POST /webmention`) and JF2 retrieval (`GET /webmentions.jf2`).
+    /// Composable Cloudflare Worker serving static assets alongside W3C Webmention
+    /// endpoints (`/webmention`, `/webmentions.jf2`) and collection reservation
+    /// endpoints (`/_sumi/collections/:name/...`).
     public static let script: String = #"""
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_PER_POST = 200;
@@ -116,8 +124,8 @@ const RECENT_KEY = "recent:index";
 function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization",
     ...extra
   };
 }
@@ -176,6 +184,7 @@ function stripTags(html) {
     .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(?:p|div|li|blockquote|h[1-6])>/gi, "\n\n")
+    .replace(/<\/?(?:a|abbr|b|bdi|bdo|cite|code|data|del|dfn|em|font|i|ins|kbd|label|mark|q|s|samp|small|span|strong|sub|sup|time|u|var|wbr)\b[^>]*>/gi, "")
     .replace(/<[^>]+>/g, " ");
   return decodeEntities(cleaned)
     .replace(/\r\n?/g, "\n")
@@ -559,6 +568,383 @@ async function handleFeed(request, env) {
   );
 }
 
+function bytesToHex(bytes) {
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function generateCancelToken() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+async function sha256Hex(value) {
+  const data = new TextEncoder().encode(String(value || ""));
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function constantTimeEqual(a, b) {
+  const left = String(a || "");
+  const right = String(b || "");
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i++) {
+    diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function allowedCollections(env) {
+  const raw = String(env.SUMI_COLLECTIONS_ALLOWED || "").trim();
+  if (!raw) return null;
+  return new Set(raw.split(",").map((s) => s.trim()).filter(Boolean));
+}
+
+function collectionLimits(env) {
+  const raw = String(env.SUMI_COLLECTIONS_LIMITS || "").trim();
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function resolveItemLimit(collectionName, slug, bodyQuantity, env) {
+  const limits = collectionLimits(env);
+  const colLimits = limits && limits[collectionName];
+  if (colLimits && typeof colLimits === "object" && Object.prototype.hasOwnProperty.call(colLimits, slug)) {
+    const configured = Number(colLimits[slug]);
+    if (Number.isFinite(configured)) {
+      return configured <= 0 ? 0 : Math.floor(configured);
+    }
+  }
+  if (bodyQuantity !== undefined && bodyQuantity !== null && bodyQuantity !== "") {
+    if (String(bodyQuantity).trim().toLowerCase() === "unlimited") return 0;
+    const hinted = Number(bodyQuantity);
+    if (Number.isFinite(hinted)) {
+      return hinted <= 0 ? 0 : Math.floor(hinted);
+    }
+  }
+  return 1;
+}
+
+function normalizeEntries(rawEntry) {
+  if (!rawEntry) return [];
+  if (Array.isArray(rawEntry)) return rawEntry.filter((item) => item && typeof item === "object");
+  if (typeof rawEntry === "object") return [rawEntry];
+  return [];
+}
+
+function isValidCollectionName(name, env) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return false;
+  const allowed = allowedCollections(env);
+  return !allowed || allowed.has(name);
+}
+
+function isValidItemSlug(slug) {
+  return typeof slug === "string" && slug.length > 0 && slug.length <= 160 && /^[A-Za-z0-9._-]+$/.test(slug);
+}
+
+function parseRevealDate(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const ms = Date.parse(trimmed + "T00:00:00Z");
+    return Number.isNaN(ms) ? null : trimmed;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+}
+
+function isRevealed(record, nowMs = Date.now()) {
+  if (!record || !record.revealAt) return true;
+  const raw = String(record.revealAt).trim();
+  if (!raw) return true;
+  const revealMs = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? Date.parse(raw + "T00:00:00Z")
+    : Date.parse(raw);
+  if (Number.isNaN(revealMs)) return true;
+  return nowMs >= revealMs;
+}
+
+async function readCollectionRecords(kv, name) {
+  const raw = await kv.get("col:" + name);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+async function writeCollectionRecords(kv, name, records) {
+  await kv.put("col:" + name, JSON.stringify(records));
+}
+
+function requireOwnerAuth(request, env) {
+  const expected = String(env.SUMI_COLLECTIONS_OWNER_TOKEN || "").trim();
+  if (!expected) {
+    return jsonResponse({ error: "Owner authentication is not configured." }, 503);
+  }
+  const header = request.headers.get("Authorization") || "";
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  if (!match || !constantTimeEqual(match[1].trim(), expected)) {
+    return jsonResponse({ error: "Unauthorised." }, 401);
+  }
+  return null;
+}
+
+const RESERVE_RATE_LIMIT_MAX = 10;
+const RESERVE_RATE_LIMIT_TTL_SECONDS = 600;
+
+function isAllowedOrigin(request, url) {
+  const origin = (request.headers.get("Origin") || "").trim();
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    return normalizeHost(parsed.hostname) === normalizeHost(url.hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function checkReserveRateLimit(kv, request) {
+  const ip = (request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "")
+    .split(",")[0]
+    .trim();
+  if (!ip) return true;
+  const key = "rl:reserve:" + (await sha256Hex(ip));
+  const raw = await kv.get(key);
+  const count = raw ? parseInt(raw, 10) : 0;
+  if (Number.isFinite(count) && count >= RESERVE_RATE_LIMIT_MAX) {
+    return false;
+  }
+  await kv.put(key, String((Number.isFinite(count) ? count : 0) + 1), {
+    expirationTtl: RESERVE_RATE_LIMIT_TTL_SECONDS
+  });
+  return true;
+}
+
+async function handleCollectionRequest(request, env, url) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders() });
+  }
+  if (!env.COLLECTIONS) {
+    return jsonResponse({ error: "Collection storage is not configured." }, 503);
+  }
+
+  const prefix = "/_sumi/collections/";
+  const rest = url.pathname.slice(prefix.length).replace(/\/+$/, "");
+  const segments = rest.split("/").map((segment) => {
+    try { return decodeURIComponent(segment); } catch (_) { return segment; }
+  });
+  const name = segments[0] || "";
+  if (!isValidCollectionName(name, env)) {
+    return jsonResponse({ error: "Collection not found." }, 404);
+  }
+
+  if (segments.length === 2 && segments[1] === "state" && request.method === "GET") {
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const nowMs = Date.now();
+    const items = {};
+    for (const [slug, rawEntry] of Object.entries(records)) {
+      const entries = normalizeEntries(rawEntry);
+      if (entries.length === 0) continue;
+      const limit = resolveItemLimit(name, slug, undefined, env);
+      const isFull = limit > 0 && entries.length >= limit;
+      const hidden = isFull && entries.every((entry) => Boolean(entry.revealAt) && isRevealed(entry, nowMs));
+      items[slug] = { reserved: isFull, count: entries.length, limit, hidden };
+    }
+    return jsonResponse(
+      { items },
+      200,
+      "application/json; charset=utf-8",
+      { "Cache-Control": "no-store" }
+    );
+  }
+
+  if (segments.length === 2 && segments[1] === "reserve" && request.method === "POST") {
+    if (!isAllowedOrigin(request, url)) {
+      return jsonResponse({ error: "Cross-origin reservations are not allowed." }, 403);
+    }
+    const ct = (request.headers.get("content-type") || "").toLowerCase();
+    if (!ct.includes("application/json")) {
+      return jsonResponse({ error: "Expected application/json request." }, 415);
+    }
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return jsonResponse({ error: "Invalid JSON body." }, 400);
+    }
+    if (String(body.website || "").trim()) {
+      return jsonResponse({ error: "Could not reserve this item." }, 400);
+    }
+    const allowed = await checkReserveRateLimit(env.COLLECTIONS, request);
+    if (!allowed) {
+      return jsonResponse({ error: "Too many reservation attempts. Please try again later." }, 429);
+    }
+    const slug = String(body.slug || "").trim();
+    const reserverName = String(body.name || "").trim();
+    const email = String(body.email || "").trim();
+    const revealAt = parseRevealDate(body.revealAt);
+    if (!isValidItemSlug(slug)) {
+      return jsonResponse({ error: "Invalid item identifier." }, 400);
+    }
+    if (!reserverName || reserverName.length > 120) {
+      return jsonResponse({ error: "Please provide a name." }, 400);
+    }
+    if (email.length > 200) {
+      return jsonResponse({ error: "Email address is too long." }, 400);
+    }
+    if (revealAt === null) {
+      return jsonResponse({ error: "Invalid reveal date." }, 400);
+    }
+
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const entries = normalizeEntries(records[slug]);
+    const limit = resolveItemLimit(name, slug, body.quantity, env);
+    if (limit > 0 && entries.length >= limit) {
+      return jsonResponse({ error: "This item has already been reserved." }, 409);
+    }
+    const cancelToken = generateCancelToken();
+    const cancelTokenHash = await sha256Hex(cancelToken);
+    const entry = {
+      id: generateCancelToken().slice(0, 16),
+      reservedAt: new Date().toISOString(),
+      name: reserverName,
+      cancelTokenHash
+    };
+    if (email) entry.email = email;
+    if (revealAt) entry.revealAt = revealAt;
+    entries.push(entry);
+    records[slug] = entries;
+    await writeCollectionRecords(env.COLLECTIONS, name, records);
+    const nowMs = Date.now();
+    const isFull = limit > 0 && entries.length >= limit;
+    const hidden = isFull && entries.every((item) => Boolean(item.revealAt) && isRevealed(item, nowMs));
+    return jsonResponse(
+      { ok: true, slug, cancelToken, count: entries.length, limit, reserved: isFull, hidden },
+      201,
+      "application/json; charset=utf-8",
+      { "Cache-Control": "no-store" }
+    );
+  }
+
+  if (segments.length === 2 && segments[1] === "unreserve" && request.method === "POST") {
+    if (!isAllowedOrigin(request, url)) {
+      return jsonResponse({ error: "Cross-origin requests are not allowed." }, 403);
+    }
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return jsonResponse({ error: "Invalid JSON body." }, 400);
+    }
+    const slug = String(body.slug || "").trim();
+    const cancelToken = String(body.cancelToken || "").trim();
+    if (!isValidItemSlug(slug) || !cancelToken) {
+      return jsonResponse({ error: "Invalid unreserve request." }, 400);
+    }
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const entries = normalizeEntries(records[slug]);
+    const limit = resolveItemLimit(name, slug, undefined, env);
+    if (entries.length === 0) {
+      return jsonResponse({ ok: true, count: 0, limit, reserved: false }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+    }
+    const candidateHash = await sha256Hex(cancelToken);
+    const matchIndex = entries.findIndex((item) => constantTimeEqual(candidateHash, item.cancelTokenHash || ""));
+    if (matchIndex === -1) {
+      return jsonResponse({ error: "Invalid cancellation token." }, 403);
+    }
+    entries.splice(matchIndex, 1);
+    if (entries.length === 0) {
+      delete records[slug];
+    } else {
+      records[slug] = entries;
+    }
+    await writeCollectionRecords(env.COLLECTIONS, name, records);
+    return jsonResponse(
+      { ok: true, count: entries.length, limit, reserved: limit > 0 && entries.length >= limit },
+      200,
+      "application/json; charset=utf-8",
+      { "Cache-Control": "no-store" }
+    );
+  }
+
+  if (segments.length === 2 && segments[1] === "reservations" && request.method === "GET") {
+    const authError = requireOwnerAuth(request, env);
+    if (authError) return authError;
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const nowMs = Date.now();
+    const revealed = {};
+    for (const [slug, rawEntry] of Object.entries(records)) {
+      const entries = normalizeEntries(rawEntry);
+      const visible = [];
+      for (const record of entries) {
+        if (!isRevealed(record, nowMs)) continue;
+        const item = {
+          id: record.id || "",
+          name: record.name || "",
+          reservedAt: record.reservedAt || ""
+        };
+        if (record.email) item.email = record.email;
+        if (record.revealAt) item.revealAt = record.revealAt;
+        visible.push(item);
+      }
+      if (visible.length > 0) {
+        revealed[slug] = visible;
+      }
+    }
+    return jsonResponse({ reservations: revealed }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+  }
+
+  if (segments.length === 4 && segments[1] === "reservations" && segments[3] === "status" && request.method === "GET") {
+    const authError = requireOwnerAuth(request, env);
+    if (authError) return authError;
+    const slug = segments[2] || "";
+    if (!isValidItemSlug(slug)) {
+      return jsonResponse({ error: "Invalid item identifier." }, 400);
+    }
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const count = normalizeEntries(records[slug]).length;
+    return jsonResponse({ reserved: count > 0, count }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+  }
+
+  if (segments.length === 3 && segments[1] === "reservations" && request.method === "DELETE") {
+    const authError = requireOwnerAuth(request, env);
+    if (authError) return authError;
+    const slug = segments[2] || "";
+    if (!isValidItemSlug(slug)) {
+      return jsonResponse({ error: "Invalid item identifier." }, 400);
+    }
+    const targetId = (url.searchParams.get("id") || "").trim();
+    const records = await readCollectionRecords(env.COLLECTIONS, name);
+    const entries = normalizeEntries(records[slug]);
+    let deleted = false;
+    if (entries.length > 0) {
+      if (targetId) {
+        const remaining = entries.filter((item) => item.id !== targetId);
+        deleted = remaining.length !== entries.length;
+        if (remaining.length === 0) {
+          delete records[slug];
+        } else {
+          records[slug] = remaining;
+        }
+      } else {
+        delete records[slug];
+        deleted = true;
+      }
+      if (deleted) {
+        await writeCollectionRecords(env.COLLECTIONS, name, records);
+      }
+    }
+    return jsonResponse({ ok: true, deleted }, 200, "application/json; charset=utf-8", { "Cache-Control": "no-store" });
+  }
+
+  return jsonResponse({ error: "Not found." }, 404);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -571,6 +957,9 @@ export default {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders() });
       if (request.method === "GET") return handleFeed(request, env);
       return jsonResponse({ error: "Method not allowed." }, 405);
+    }
+    if (url.pathname.startsWith("/_sumi/collections/")) {
+      return handleCollectionRequest(request, env, url);
     }
     return env.ASSETS.fetch(request);
   }

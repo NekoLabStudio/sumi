@@ -14,6 +14,7 @@ struct SumiAssetsPlugin: BuildToolPlugin {
             ("defaultThemeCategorySumi", "Sources/Sumi/Templates/DefaultTheme/category.sumi"),
             ("defaultThemePostSumi", "Sources/Sumi/Templates/DefaultTheme/post.sumi"),
             ("defaultThemePageSumi", "Sources/Sumi/Templates/DefaultTheme/page.sumi"),
+            ("defaultThemeCollectionSumi", "Sources/Sumi/Templates/DefaultTheme/collection.sumi"),
             ("defaultThemeNotFoundSumi", "Sources/Sumi/Templates/DefaultTheme/404.sumi"),
             ("defaultThemeFeedXMLSumi", "Sources/Sumi/Templates/DefaultTheme/feed.xml.sumi"),
             ("defaultThemeFeedJSONSumi", "Sources/Sumi/Templates/DefaultTheme/feed.json.sumi"),

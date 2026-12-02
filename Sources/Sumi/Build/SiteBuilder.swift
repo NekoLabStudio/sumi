@@ -107,6 +107,19 @@ public enum SiteBuilder {
                 try write(try renderer.page(page), to: dist.appendingPathComponent("\(page.urlPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/index.html"))
             }
         }
+        let configuredCollections = (config.collections ?? [:])
+            .sorted { $0.key < $1.key }
+        if !configuredCollections.isEmpty {
+            try timer.measure("rendered collections") {
+                try BuildConcurrency.run(configuredCollections) { entry in
+                    let path = entry.value.effectivePath(name: entry.key)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    let items = customCollections[entry.key] ?? []
+                    let rendered = try renderer.collection(entry.key, collectionConfig: entry.value, items: items)
+                    try write(rendered, to: dist.appendingPathComponent("\(path)/index.html"))
+                }
+            }
+        }
         let webmentionReplies = try timer.measure("loaded webmentions") {
             try WebmentionLoader.load(root: root, config: config)
         }
@@ -123,7 +136,11 @@ public enum SiteBuilder {
             try write(try renderer.notFound(), to: dist.appendingPathComponent("404.html"))
             try write(try renderer.xmlFeed(posts: posts), to: dist.appendingPathComponent("feed.xml"))
             try write(try renderer.jsonFeed(posts: posts), to: dist.appendingPathComponent("feed.json"))
-            let sitemapUrls = [config.site.url] + posts.map(\.canonicalUrl) + pages.map(\.canonicalUrl) + categories.map { "\(config.site.url.replacingOccurrences(of: #"/$"#, with: "", options: .regularExpression))\($0.urlPath)" }
+            let baseURL = config.site.url.replacingOccurrences(of: #"/$"#, with: "", options: .regularExpression)
+            let publicCollectionUrls = configuredCollections
+                .filter { $0.value.effectiveVisibility == .public }
+                .map { "\(baseURL)\($0.value.effectivePath(name: $0.key))" }
+            let sitemapUrls = [config.site.url] + posts.map(\.canonicalUrl) + pages.map(\.canonicalUrl) + publicCollectionUrls + categories.map { "\(baseURL)\($0.urlPath)" }
             try write(FeedRenderer.sitemap(config: config, urls: sitemapUrls), to: dist.appendingPathComponent("sitemap.xml"))
             try write(try SyndicationManifest.encode(posts: posts, root: root), to: dist.appendingPathComponent(SyndicationManifest.fileName))
         }

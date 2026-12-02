@@ -53,6 +53,7 @@ async function run() {
   await testFrameLazyLoadsFromSrc();
   await testFrameScopesNavigation();
   await testFormInterceptionAppliesEnvelope();
+  await testFormInterceptionIgnoresDialogAndPreventedSubmits();
   await testNoJsFormPathIntact();
   await testNavigationSwapSyncsHeadMetas();
   await testReactiveBindingsUpdateBeforeAndAfterDomMutation();
@@ -196,6 +197,25 @@ async function testFormInterceptionAppliesEnvelope() {
   check("form posted to its action", calls.some((c) => c.url.indexOf("/todos") !== -1 && (c.init.method || "").toUpperCase() === "POST"));
   check("returned envelope applied", document.querySelector("#todos li") &&
     document.querySelector("#todos li").textContent === "Milk");
+}
+
+async function testFormInterceptionIgnoresDialogAndPreventedSubmits() {
+  console.log("form: ignores method=dialog and already-prevented submits");
+  const { window, document, calls } = setup(
+    '<form id="dlg" method="dialog"><input name="name" value="Ivo"></form>' +
+    '<form id="custom" action="/custom" method="post"><input name="name" value="Ivo"></form>',
+    {}
+  );
+  const dlg = document.getElementById("dlg");
+  dlg.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await tick();
+  check("dialog form does not trigger fetch", calls.length === 0);
+
+  const custom = document.getElementById("custom");
+  custom.addEventListener("submit", (event) => event.preventDefault());
+  custom.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await tick();
+  check("prevented submit does not trigger fetch", calls.length === 0);
 }
 
 // --- no-JS fallback: the form is untouched, so a plain submit still works --

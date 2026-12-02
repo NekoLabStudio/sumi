@@ -10,6 +10,7 @@ public struct PublicAppConnectionConfig: Codable, Equatable {
     public var instanceUrl: String?
     public var postsPath: String
     public var mediaPath: String
+    public var collectionsPath: String?
     public var syndicationProviders: [SyndicationTarget]
     public var categories: [String]
     public var deployProvider: DeployProviderName?
@@ -38,6 +39,7 @@ public enum AppConnectionSupport {
             instanceUrl: connection?.instanceUrl ?? inferred.instanceUrl,
             postsPath: config.content.posts,
             mediaPath: config.content.media,
+            collectionsPath: config.content.collections,
             syndicationProviders: config.syndication?.providers ?? [],
             categories: connection?.categories ?? [],
             deployProvider: config.deploy?.provider,
