@@ -18,7 +18,7 @@ MASTODON_ACCESS_TOKEN=...
 
 ## Getting an access token
 
-On your instance, open Preferences, then Development, then New application. Name it anything you like, give it the `write:statuses` and `write:media` scopes (the permissions to post and to upload images) and save. Copy the access token from the application page.
+On your instance, open Preferences, then Development, then New application. Name it anything you like, give it the `write:statuses`, `write:media` and `read:search` scopes (the permissions to post, upload images and resolve remote posts for replies) and save. Copy the access token from the application page.
 
 ## What gets posted
 

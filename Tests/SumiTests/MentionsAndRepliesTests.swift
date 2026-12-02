@@ -192,6 +192,116 @@ final class MentionsAndRepliesTests: XCTestCase {
         XCTAssertTrue(updatedMastodon.contains("id: \"999001\""))
     }
 
+    func testSyndicateRepliesResolvesRemoteActivityPubURLOnMastodon() async throws {
+        let root = try TemporaryDirectory()
+        let repliesDir = root.url.appendingPathComponent("content/replies")
+        try FileManager.default.createDirectory(at: repliesDir, withIntermediateDirectories: true)
+
+        let config = SumiConfig(
+            site: SiteConfig(title: "Journal", url: "https://example.com", author: "Ivo"),
+            syndication: SyndicationConfig(providers: [.mastodon])
+        )
+
+        let apReply = repliesDir.appendingPathComponent("2026-12-01-manton.md")
+        try """
+        ---
+        date: 2026-12-01T23:30:00Z
+        syndicate:
+          - mastodon
+        in_reply_to:
+          url: https://www.manton.org/2026/12/01/finished-writing-a-blog-post.html
+        ---
+
+        Thoughtful take!
+        """.write(to: apReply, atomically: true, encoding: .utf8)
+
+        var requests: [(method: String, url: String, auth: String?, body: [String: Any])] = []
+        let http: HTTPClient = { request in
+            let url = request.url?.absoluteString ?? ""
+            let body = (request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+            requests.append((request.httpMethod ?? "GET", url, request.value(forHTTPHeaderField: "Authorization"), body))
+
+            if url.hasPrefix("https://mastodon.social/api/v2/search") {
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "statuses": [
+                        [
+                            "id": "888111",
+                            "account": ["acct": "manton@manton.org"]
+                        ]
+                    ]
+                ])
+                return HTTPResponse(statusCode: 200, body: data)
+            }
+            if url == "https://mastodon.social/api/v1/statuses" {
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "id": "999222",
+                    "url": "https://mastodon.social/@ivo/999222"
+                ])
+                return HTTPResponse(statusCode: 200, body: data)
+            }
+            return HTTPResponse(statusCode: 404)
+        }
+
+        let env = [
+            "MASTODON_INSTANCE_URL": "https://mastodon.social",
+            "MASTODON_ACCESS_TOKEN": "masto-token"
+        ]
+
+        let summary = try await Syndicator.syndicateReplies(root: root.url, config: config, env: env, http: http, log: { _ in })
+        XCTAssertTrue(summary.changed)
+        XCTAssertEqual(summary.published, 1)
+        XCTAssertEqual(summary.failed, 0)
+
+        let searchReq = try XCTUnwrap(requests.first { $0.url.contains("/api/v2/search") })
+        XCTAssertEqual(searchReq.auth, "Bearer masto-token")
+        XCTAssertTrue(searchReq.url.contains("resolve=true"))
+        XCTAssertTrue(searchReq.url.contains("type=statuses"))
+
+        let statusReq = try XCTUnwrap(requests.first { $0.url == "https://mastodon.social/api/v1/statuses" })
+        XCTAssertEqual(statusReq.body["in_reply_to_id"] as? String, "888111")
+        XCTAssertEqual(statusReq.body["status"] as? String, "@manton@manton.org Thoughtful take!")
+
+        let updated = try String(contentsOf: apReply, encoding: .utf8)
+        XCTAssertTrue(updated.contains("inReplyToId: \"888111\""))
+    }
+
+    func testSyndicateRepliesReportsMissingSearchScopeClearly() async throws {
+        let root = try TemporaryDirectory()
+        let repliesDir = root.url.appendingPathComponent("content/replies")
+        try FileManager.default.createDirectory(at: repliesDir, withIntermediateDirectories: true)
+
+        let config = SumiConfig(
+            site: SiteConfig(title: "Journal", url: "https://example.com", author: "Ivo"),
+            syndication: SyndicationConfig(providers: [.mastodon])
+        )
+
+        let apReply = repliesDir.appendingPathComponent("2026-12-01-scope-error.md")
+        try """
+        ---
+        date: 2026-12-01T23:31:00Z
+        syndicate:
+          - mastodon
+        in_reply_to:
+          url: https://www.manton.org/2026/12/01/post.html
+        ---
+
+        Testing scope error.
+        """.write(to: apReply, atomically: true, encoding: .utf8)
+
+        let http: HTTPClient = { _ in HTTPResponse(statusCode: 403) }
+        let env = [
+            "MASTODON_INSTANCE_URL": "https://mastodon.social",
+            "MASTODON_ACCESS_TOKEN": "masto-token"
+        ]
+
+        let summary = try await Syndicator.syndicateReplies(root: root.url, config: config, env: env, http: http, log: { _ in })
+        XCTAssertEqual(summary.published, 0)
+        XCTAssertEqual(summary.failed, 1)
+
+        let updated = try String(contentsOf: apReply, encoding: .utf8)
+        XCTAssertTrue(updated.contains("read:search"))
+    }
+
     func testWorkflowsIsolateRepliesFromSitePublish() throws {
         let config = SumiConfig(
             site: SiteConfig(title: "Journal", url: "https://example.com", author: "Ivo"),
