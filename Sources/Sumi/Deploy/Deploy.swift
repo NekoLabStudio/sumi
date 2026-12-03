@@ -48,6 +48,7 @@ public enum Deploy {
                 apiToken: apiToken,
                 scriptName: projectName,
                 enableWebmentions: config.usesCloudflareWorkersWebmentions,
+                enableMarkdownNegotiation: config.publishesMarkdown,
                 reservationCollections: reservationCollectionNames,
                 collectionLimitsJSON: collectionLimitsJSON,
                 collectionsOwnerToken: mergedEnv["SUMI_COLLECTIONS_OWNER_TOKEN"],
@@ -115,6 +116,7 @@ public enum Deploy {
         apiToken: String,
         scriptName: String,
         enableWebmentions: Bool,
+        enableMarkdownNegotiation: Bool,
         reservationCollections: [String],
         collectionLimitsJSON: String?,
         collectionsOwnerToken: String?,
@@ -189,6 +191,7 @@ public enum Deploy {
             completionJWT: completionJWT,
             webmentionsKVNamespaceID: webmentionsKVNamespaceID,
             collectionsKVNamespaceID: collectionsKVNamespaceID,
+            enableMarkdownNegotiation: enableMarkdownNegotiation,
             reservationCollections: reservationCollections,
             collectionLimitsJSON: collectionLimitsJSON,
             collectionsOwnerToken: collectionsOwnerToken,
@@ -321,6 +324,7 @@ public enum Deploy {
         completionJWT: String,
         webmentionsKVNamespaceID: String?,
         collectionsKVNamespaceID: String?,
+        enableMarkdownNegotiation: Bool,
         reservationCollections: [String],
         collectionLimitsJSON: String?,
         collectionsOwnerToken: String?,
@@ -369,6 +373,9 @@ public enum Deploy {
                     "text": ownerToken
                 ])
             }
+        }
+        if enableMarkdownNegotiation {
+            workerRoutes.append(contentsOf: CloudflareSiteWorker.markdownRoutes)
         }
         let workerSource: String
         if !workerRoutes.isEmpty {

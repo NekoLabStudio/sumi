@@ -169,7 +169,8 @@
       "additionalProperties": false,
       "properties": {
         "html": { "type": "boolean", "default": true, "description": "Allow raw HTML in Markdown." },
-        "breaks": { "type": "boolean", "default": true, "description": "Treat single line breaks as hard breaks." }
+        "breaks": { "type": "boolean", "default": true, "description": "Treat single line breaks as hard breaks." },
+        "publish": { "type": "boolean", "default": true, "description": "Emit Markdown counterparts (/index.md and .md files for posts and pages) and negotiate Accept: text/markdown where supported." }
       }
     },
     "assets": {

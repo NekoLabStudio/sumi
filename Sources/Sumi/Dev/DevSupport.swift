@@ -76,7 +76,57 @@ public enum DevSupport {
         if lower.hasSuffix(".woff") { return "font/woff" }
         if lower.hasSuffix(".ttf") { return "font/ttf" }
         if lower.hasSuffix(".txt") { return "text/plain; charset=utf-8" }
+        if lower.hasSuffix(".md") || lower.hasSuffix(".markdown") { return "text/markdown; charset=utf-8" }
         return "application/octet-stream"
+    }
+
+    public static func acceptsMarkdown(_ acceptHeader: String?) -> Bool {
+        guard let acceptHeader, !acceptHeader.isEmpty else { return false }
+        for rawEntry in acceptHeader.split(separator: ",") {
+            let parts = rawEntry.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard let mediaType = parts.first?.lowercased(),
+                  mediaType == "text/markdown" || mediaType == "text/x-markdown" else {
+                continue
+            }
+            var quality = 1.0
+            for param in parts.dropFirst() {
+                let kv = param.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                if kv.count == 2, kv[0].lowercased() == "q", let parsed = Double(kv[1]) {
+                    quality = parsed
+                }
+            }
+            if quality > 0 {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func markdownAssetPath(for urlPathname: String) -> String? {
+        let decoded = urlPathname.removingPercentEncoding ?? urlPathname
+        let clean = decoded.replacingOccurrences(of: #"^/+"#, with: "", options: .regularExpression)
+        if clean.isEmpty {
+            return "index.md"
+        }
+        let withoutTrailing = clean.replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression)
+        if withoutTrailing.isEmpty {
+            return "index.md"
+        }
+        let lower = withoutTrailing.lowercased()
+        if lower.hasSuffix(".md") {
+            return nil
+        }
+        if lower.hasSuffix(".html") {
+            return String(withoutTrailing.dropLast(5)) + ".md"
+        }
+        if lower.hasSuffix(".htm") {
+            return String(withoutTrailing.dropLast(4)) + ".md"
+        }
+        let lastComponent = withoutTrailing.split(separator: "/").last.map(String.init) ?? withoutTrailing
+        guard URL(fileURLWithPath: lastComponent).pathExtension.isEmpty else {
+            return nil
+        }
+        return "\(withoutTrailing).md"
     }
 
     public enum ByteRangeResult: Equatable {

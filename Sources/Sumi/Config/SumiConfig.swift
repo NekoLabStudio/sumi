@@ -87,6 +87,13 @@ public enum PostUrlStyle: String, Codable, Equatable {
 public struct MarkdownConfig: Codable, Equatable {
     public var html: Bool?
     public var breaks: Bool?
+    public var publish: Bool?
+
+    public init(html: Bool? = nil, breaks: Bool? = nil, publish: Bool? = nil) {
+        self.html = html
+        self.breaks = breaks
+        self.publish = publish
+    }
 }
 
 public struct AssetsConfig: Codable, Equatable {
@@ -714,6 +721,10 @@ public struct SumiConfig: Codable, Equatable, @unchecked Sendable {
 
     public var commentsEnabled: Bool {
         comments != false
+    }
+
+    public var publishesMarkdown: Bool {
+        markdown?.publish != false
     }
 
     public var usesCloudflareWorkersWebmentions: Bool {

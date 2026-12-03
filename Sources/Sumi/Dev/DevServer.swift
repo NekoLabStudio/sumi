@@ -170,6 +170,29 @@ public final class DevServer: @unchecked Sendable {
             return
         }
         let dist = root.appendingPathComponent(config.build?.output ?? "dist")
+        if request.method == "OPTIONS", request.pathOnly.lowercased().hasSuffix(".md") {
+            writeResponse(client, status: 204, contentType: "text/plain; charset=utf-8", body: Data(), includeBody: false, corsOrigin: "*")
+            return
+        }
+        if config.publishesMarkdown,
+           request.method == "GET" || request.method == "HEAD",
+           DevSupport.acceptsMarkdown(request.acceptHeader),
+           let mdRelative = DevSupport.markdownAssetPath(for: request.pathOnly) {
+            let mdFile = dist.appendingPathComponent(mdRelative).standardizedFileURL
+            if mdFile.path.hasPrefix(dist.standardizedFileURL.path + "/"),
+               let mdBody = try? Data(contentsOf: mdFile) {
+                writeResponse(
+                    client,
+                    status: 200,
+                    contentType: "text/markdown; charset=utf-8",
+                    body: mdBody,
+                    includeBody: includeBody,
+                    vary: "Accept",
+                    corsOrigin: "*"
+                )
+                return
+            }
+        }
         if request.method == "GET" || request.method == "HEAD",
            let redirectPath = DevSupport.trailingSlashRedirectPath(for: request.pathOnly) {
             let redirectRelative = DevSupport.staticFilePath(for: redirectPath)
@@ -189,12 +212,20 @@ public final class DevServer: @unchecked Sendable {
         let contentType = DevSupport.contentType(for: file.path)
         if contentType.hasPrefix("text/html") {
             body = DevSupport.injectingLiveReload(into: body, token: currentBuildToken())
-            writeResponse(client, status: 200, contentType: contentType, body: body, includeBody: includeBody)
+            writeResponse(
+                client,
+                status: 200,
+                contentType: contentType,
+                body: body,
+                includeBody: includeBody,
+                vary: config.publishesMarkdown ? "Accept" : nil
+            )
             return
         }
+        let corsOrigin = contentType.hasPrefix("text/markdown") ? "*" : nil
         switch DevSupport.byteRange(header: request.rangeHeader, totalLength: body.count) {
         case .none:
-            writeResponse(client, status: 200, contentType: contentType, body: body, includeBody: includeBody, acceptRanges: true)
+            writeResponse(client, status: 200, contentType: contentType, body: body, includeBody: includeBody, acceptRanges: true, corsOrigin: corsOrigin)
         case .range(let range):
             let slice = Data(body[range.lowerBound...range.upperBound])
             writeResponse(
@@ -204,7 +235,8 @@ public final class DevServer: @unchecked Sendable {
                 body: slice,
                 includeBody: includeBody,
                 acceptRanges: true,
-                contentRange: "bytes \(range.lowerBound)-\(range.upperBound)/\(body.count)"
+                contentRange: "bytes \(range.lowerBound)-\(range.upperBound)/\(body.count)",
+                corsOrigin: corsOrigin
             )
         case .unsatisfiable:
             writeResponse(
@@ -472,8 +504,17 @@ public final class DevServer: @unchecked Sendable {
         let rangeHeader = lines.dropFirst()
             .first { $0.lowercased().hasPrefix("range:") }
             .map { String($0.split(separator: ":", maxSplits: 1).last ?? "").trimmingCharacters(in: .whitespaces) }
+        let acceptHeader = lines.dropFirst()
+            .first { $0.lowercased().hasPrefix("accept:") }
+            .map { String($0.split(separator: ":", maxSplits: 1).last ?? "").trimmingCharacters(in: .whitespaces) }
         let body = Data(data[headerRange.upperBound...])
-        return HTTPRequest(method: parts[0], path: parts[1], rangeHeader: rangeHeader, body: body.isEmpty ? nil : body)
+        return HTTPRequest(
+            method: parts[0],
+            path: parts[1],
+            rangeHeader: rangeHeader,
+            acceptHeader: acceptHeader,
+            body: body.isEmpty ? nil : body
+        )
     }
 
     private func writeResponse(
@@ -484,7 +525,9 @@ public final class DevServer: @unchecked Sendable {
         includeBody: Bool = true,
         cacheControl: String? = nil,
         acceptRanges: Bool = false,
-        contentRange: String? = nil
+        contentRange: String? = nil,
+        vary: String? = nil,
+        corsOrigin: String? = nil
     ) {
         let reason = statusReason(status)
         var header = "HTTP/1.1 \(status) \(reason)\r\n"
@@ -498,6 +541,14 @@ public final class DevServer: @unchecked Sendable {
         }
         if let cacheControl {
             header += "Cache-Control: \(cacheControl)\r\n"
+        }
+        if let vary {
+            header += "Vary: \(vary)\r\n"
+        }
+        if let corsOrigin {
+            header += "Access-Control-Allow-Origin: \(corsOrigin)\r\n"
+            header += "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
+            header += "Access-Control-Allow-Headers: Content-Type, Accept\r\n"
         }
         header += "Connection: close\r\n\r\n"
         var response = Data(header.utf8)
@@ -525,6 +576,7 @@ public final class DevServer: @unchecked Sendable {
     private func statusReason(_ status: Int) -> String {
         switch status {
         case 200: "OK"
+        case 204: "No Content"
         case 206: "Partial Content"
         case 304: "Not Modified"
         case 308: "Permanent Redirect"
@@ -540,6 +592,7 @@ private struct HTTPRequest {
     var method: String
     var path: String
     var rangeHeader: String?
+    var acceptHeader: String?
     var body: Data?
 
     var pathOnly: String {

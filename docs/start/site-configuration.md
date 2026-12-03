@@ -91,13 +91,14 @@ If you prefer URLs without the date, switch to slug-only post URLs:
 }
 ```
 
-Markdown allows raw HTML and hard line breaks by default. You can change that with:
+Markdown allows raw HTML and hard line breaks by default, and Sumi also publishes clean Markdown files alongside the HTML (`/index.md` for recent posts, plus `.md` counterparts for published posts and pages, advertised with `<link rel="alternate" type="text/markdown">` and negotiated via `Accept: text/markdown` in `./sumi dev` and Cloudflare Workers). You can adjust or disable any of these with:
 
 ```json
 {
   "markdown": {
     "html": true,
-    "breaks": true
+    "breaks": true,
+    "publish": true
   }
 }
 ```
