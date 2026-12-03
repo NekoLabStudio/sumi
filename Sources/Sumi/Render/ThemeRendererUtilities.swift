@@ -20,7 +20,8 @@ extension ThemeRenderer {
         canonicalUrl: String,
         description: String?,
         feeds: [[String: Any]]? = nil,
-        robots: String? = nil
+        robots: String? = nil,
+        markdownUrl: String? = nil
     ) -> [String: Any] {
         let webmentionEndpoint = config.resolvedWebmentionEndpoint() ?? ""
         let webmentionFeedUrl: String = {
@@ -34,6 +35,7 @@ extension ThemeRenderer {
             "robots": robots ?? "",
             "webmentionEndpoint": webmentionEndpoint,
             "webmentionFeedUrl": webmentionFeedUrl,
+            "markdownUrl": markdownUrl ?? "",
             "feedAlternates": feeds ?? [
                 [
                     "type": "application/rss+xml", "title": "\(config.site.title) RSS",

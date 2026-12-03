@@ -11,6 +11,29 @@ public enum CloudflareSiteWorker {
     public static let collectionsKVBindingName = "COLLECTIONS"
     public static let webmentionsRoutes = ["/webmention", "/webmentions.jf2"]
     public static let collectionsRoutes = ["/_sumi/collections/*"]
+    public static let markdownRoutes = [
+        "/*",
+        "!/media/*",
+        "!/assets/*",
+        "!/_sumi/assets/*",
+        "!/*.css",
+        "!/*.js",
+        "!/*.mjs",
+        "!/*.png",
+        "!/*.jpg",
+        "!/*.jpeg",
+        "!/*.gif",
+        "!/*.webp",
+        "!/*.avif",
+        "!/*.svg",
+        "!/*.ico",
+        "!/*.mp4",
+        "!/*.webm",
+        "!/*.woff",
+        "!/*.woff2",
+        "!/*.xml",
+        "!/*.json"
+    ]
 
     public static func webmentionsKVTitle(for scriptName: String) -> String {
         "\(scriptName)-webmentions"
@@ -945,23 +968,110 @@ async function handleCollectionRequest(request, env, url) {
   return jsonResponse({ error: "Not found." }, 404);
 }
 
+function acceptsMarkdown(acceptHeader) {
+  if (!acceptHeader) return false;
+  const entries = String(acceptHeader).split(",");
+  for (const rawEntry of entries) {
+    const parts = rawEntry.split(";").map((part) => part.trim()).filter(Boolean);
+    if (parts.length === 0) continue;
+    const mediaType = parts[0].toLowerCase();
+    if (mediaType !== "text/markdown" && mediaType !== "text/x-markdown") continue;
+    let q = 1;
+    for (let i = 1; i < parts.length; i++) {
+      const match = parts[i].match(/^q\s*=\s*([0-9.]+)$/i);
+      if (match) {
+        const parsed = Number(match[1]);
+        if (!Number.isNaN(parsed)) q = parsed;
+      }
+    }
+    if (q > 0) return true;
+  }
+  return false;
+}
+
+function markdownAssetPath(pathname) {
+  const path = String(pathname || "/");
+  if (path === "/" || path === "") return "/index.md";
+  const withoutTrailing = path.replace(/\/+$/, "");
+  if (!withoutTrailing) return "/index.md";
+  const lower = withoutTrailing.toLowerCase();
+  if (lower.endsWith(".md")) return null;
+  if (lower.endsWith(".html")) return withoutTrailing.slice(0, -5) + ".md";
+  if (lower.endsWith(".htm")) return withoutTrailing.slice(0, -4) + ".md";
+  const lastSegment = withoutTrailing.split("/").pop() || "";
+  if (lastSegment.includes(".")) return null;
+  return `${withoutTrailing}.md`;
+}
+
+function withHeaders(response, extraHeaders) {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(extraHeaders)) {
+    if (key.toLowerCase() === "vary") {
+      const existing = headers.get("Vary");
+      if (!existing) {
+        headers.set("Vary", value);
+      } else if (!existing.toLowerCase().split(",").map((s) => s.trim()).includes(value.toLowerCase())) {
+        headers.set("Vary", `${existing}, ${value}`);
+      }
+    } else {
+      headers.set(key, value);
+    }
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/webmention") {
+    if (url.pathname === "/webmention" && env.WEBMENTIONS) {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders() });
       if (request.method === "POST") return handleReceive(request, env);
       return jsonResponse({ error: "Send a POST request with source and target parameters." }, 405);
     }
-    if (url.pathname === "/webmentions.jf2") {
+    if (url.pathname === "/webmentions.jf2" && env.WEBMENTIONS) {
       if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders() });
       if (request.method === "GET") return handleFeed(request, env);
       return jsonResponse({ error: "Method not allowed." }, 405);
     }
-    if (url.pathname.startsWith("/_sumi/collections/")) {
+    if (url.pathname.startsWith("/_sumi/collections/") && env.COLLECTIONS) {
       return handleCollectionRequest(request, env, url);
     }
-    return env.ASSETS.fetch(request);
+    if (url.pathname.toLowerCase().endsWith(".md")) {
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders() });
+      const mdResponse = await env.ASSETS.fetch(request);
+      if (mdResponse.status === 200) {
+        return withHeaders(mdResponse, {
+          "Content-Type": "text/markdown; charset=utf-8",
+          "Access-Control-Allow-Origin": "*"
+        });
+      }
+      return mdResponse;
+    }
+    if ((request.method === "GET" || request.method === "HEAD") && acceptsMarkdown(request.headers.get("Accept"))) {
+      const mdPath = markdownAssetPath(url.pathname);
+      if (mdPath) {
+        const mdUrl = new URL(mdPath, url);
+        const mdRequest = new Request(mdUrl.toString(), { method: request.method, headers: request.headers });
+        const mdResponse = await env.ASSETS.fetch(mdRequest);
+        if (mdResponse.status === 200) {
+          return withHeaders(mdResponse, {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "Vary": "Accept",
+            "Access-Control-Allow-Origin": "*"
+          });
+        }
+      }
+    }
+    const response = await env.ASSETS.fetch(request);
+    const contentType = response.headers.get("Content-Type") || "";
+    if (contentType.toLowerCase().startsWith("text/html")) {
+      return withHeaders(response, { "Vary": "Accept" });
+    }
+    return response;
   }
 };
 """#

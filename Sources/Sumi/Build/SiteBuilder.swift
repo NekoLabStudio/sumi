@@ -145,6 +145,23 @@ public enum SiteBuilder {
             try write(try SyndicationManifest.encode(posts: posts, root: root), to: dist.appendingPathComponent(SyndicationManifest.fileName))
         }
 
+        if config.publishesMarkdown {
+            try timer.measure("rendered markdown") {
+                try write(
+                    MarkdownPublisher.home(config: config, posts: posts, timeZone: renderer.timeZone),
+                    to: dist.appendingPathComponent("index.md")
+                )
+                try BuildConcurrency.run(posts) { post in
+                    let relative = MarkdownPublisher.outputRelativePath(for: post.urlPath)
+                    try write(MarkdownPublisher.post(post), to: dist.appendingPathComponent(relative))
+                }
+                try BuildConcurrency.run(pages) { page in
+                    let relative = MarkdownPublisher.outputRelativePath(for: page.urlPath)
+                    try write(MarkdownPublisher.page(page), to: dist.appendingPathComponent(relative))
+                }
+            }
+        }
+
         let mediaSummary = try timer.measure("processed media") {
             try ImageOptimizer.copyOptimizedMedia(
                 from: root.appendingPathComponent(config.content.media),

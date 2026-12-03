@@ -11,6 +11,7 @@
   @if meta.canonicalUrl {<link rel="canonical" href="{meta.canonicalUrl}"><meta property="og:url" content="{meta.canonicalUrl}">}
   @if meta.webmentionEndpoint {<link rel="webmention" href="{meta.webmentionEndpoint}">}
   @if meta.webmentionFeedUrl {<link rel="alternate" type="application/jf2feed+json" href="{meta.webmentionFeedUrl}">}
+  @if meta.markdownUrl {<link rel="alternate" type="text/markdown" href="{meta.markdownUrl}">}
   @for feed in meta.feedAlternates {
   <link rel="alternate" type="{feed.type}" title="{feed.title}" href="{feed.href}">
   }

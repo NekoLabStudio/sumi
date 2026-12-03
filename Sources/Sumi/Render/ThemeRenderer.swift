@@ -111,7 +111,8 @@ struct ThemeRenderer: @unchecked Sendable {
     }
 
     func home(posts: [NormalizedPost], pagination: [String: Any], title: String) throws -> String {
-        try renderBody(
+        let isFirstPage = (pagination["current"] as? Int ?? 1) == 1
+        return try renderBody(
             "home",
             context: [
                 "title": title,
@@ -119,7 +120,8 @@ struct ThemeRenderer: @unchecked Sendable {
                 "pagination": pagination,
                 "meta": meta(
                     title: title, canonicalUrl: config.site.url,
-                    description: config.site.description),
+                    description: config.site.description,
+                    markdownUrl: (config.publishesMarkdown && isFirstPage) ? "/index.md" : nil),
             ])
     }
 
@@ -170,7 +172,9 @@ struct ThemeRenderer: @unchecked Sendable {
                 "post": serializedPost(post),
                 "meta": meta(
                     title: post.title ?? defaultTitle,
-                    canonicalUrl: post.canonicalUrl, description: plainText(post.excerpt)),
+                    canonicalUrl: post.canonicalUrl,
+                    description: plainText(post.excerpt),
+                    markdownUrl: config.publishesMarkdown ? MarkdownPublisher.markdownPath(for: post.urlPath) : nil),
             ])
     }
 
@@ -181,8 +185,10 @@ struct ThemeRenderer: @unchecked Sendable {
             context: [
                 "page": serializedPage(page),
                 "meta": meta(
-                    title: page.title, canonicalUrl: page.canonicalUrl,
-                    description: plainText(page.excerpt)),
+                    title: page.title,
+                    canonicalUrl: page.canonicalUrl,
+                    description: plainText(page.excerpt),
+                    markdownUrl: config.publishesMarkdown ? MarkdownPublisher.markdownPath(for: page.urlPath) : nil),
             ])
     }
 
