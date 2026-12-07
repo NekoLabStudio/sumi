@@ -15,8 +15,10 @@ export function htmlToPlainText(html: string): string {
 }
 
 export function canonicalPostUrl(siteUrl: string, urlPath: string): string {
+  const trimmed = urlPath.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
   const base = siteUrl.replace(/\/+$/, "");
-  const path = urlPath.startsWith("/") ? urlPath : `/${urlPath}`;
+  const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
   return `${base}${path}`;
 }
 

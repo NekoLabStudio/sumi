@@ -1,6 +1,11 @@
 import type { Database, MediaStore } from "../ports/index.js";
 import { sha256Hex } from "../auth/crypto.js";
 import {
+  normalizeThemeCollectionSchemas,
+  reconcileThemeCollections,
+  type SaveCollectionInput,
+} from "../collections/db.js";
+import {
   decodeThemeFileBody,
   isAllowedThemeFile,
   MAX_THEME_FILE_BYTES,
@@ -37,6 +42,7 @@ export interface ThemeManifest {
   version?: string;
   navigation?: boolean;
   settings?: ThemeSettingSchema[];
+  collections?: SaveCollectionInput[];
 }
 
 export interface StoredThemeStaticFile {
@@ -341,6 +347,15 @@ export async function saveCustomTheme(
     }
   }
 
+  const normalizedCollections = normalizeThemeCollectionSchemas(input.manifest.collections);
+  const normalizedManifest: ThemeManifest = {
+    ...input.manifest,
+    ...(normalizedCollections.length > 0 ? { collections: normalizedCollections } : { collections: undefined }),
+  };
+  if (normalizedManifest.collections === undefined) {
+    delete normalizedManifest.collections;
+  }
+
   await db.batch([
     {
       sql: `INSERT OR REPLACE INTO themes (
@@ -353,7 +368,7 @@ export async function saveCustomTheme(
         input.id,
         input.name,
         source,
-        JSON.stringify(input.manifest),
+        JSON.stringify(normalizedManifest),
         versionHash,
         input.githubRepo ?? null,
         input.githubBranch ?? null,
@@ -380,7 +395,7 @@ export async function saveCustomTheme(
     id: input.id,
     name: input.name,
     source,
-    manifest: input.manifest,
+    manifest: normalizedManifest,
     files: templateFiles,
     staticFiles,
     versionHash,
@@ -395,6 +410,16 @@ export async function saveCustomTheme(
   };
 
   getDbCache(db).set(input.id, saved);
+
+  if (normalizedCollections.length > 0) {
+    const activeRow = await db.first<{ theme_id: string }>(
+      "SELECT theme_id FROM site_settings WHERE id = 1"
+    );
+    if (activeRow?.theme_id === input.id) {
+      await reconcileThemeCollections(db, normalizedCollections);
+    }
+  }
+
   return saved;
 }
 

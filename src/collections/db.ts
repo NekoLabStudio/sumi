@@ -308,6 +308,181 @@ export async function upsertCollection(db: Database, input: SaveCollectionInput)
   return (await getCollection(db, name))!;
 }
 
+const VALID_FIELD_TYPES = new Set<CollectionFieldType>([
+  "text",
+  "number",
+  "url",
+  "image",
+  "date",
+  "select",
+  "rating",
+  "boolean",
+]);
+
+function normalizeDeclaredFields(raw: unknown): CollectionField[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CollectionField[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const rawKey = typeof rec.key === "string" ? rec.key.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") : "";
+    if (!rawKey || seen.has(rawKey)) continue;
+    const rawType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "text";
+    const type: CollectionFieldType = VALID_FIELD_TYPES.has(rawType as CollectionFieldType)
+      ? (rawType as CollectionFieldType)
+      : "text";
+    const label = typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : rawKey;
+    const options =
+      type === "select" && Array.isArray(rec.options)
+        ? Array.from(new Set(rec.options.map((o) => String(o ?? "").trim()).filter(Boolean)))
+        : undefined;
+    const field: CollectionField = {
+      key: rawKey,
+      label,
+      type,
+      ...(options && options.length > 0 ? { options } : {}),
+      ...(typeof rec.showInList === "boolean" ? { showInList: rec.showInList } : {}),
+    };
+    seen.add(rawKey);
+    out.push(field);
+  }
+  return out;
+}
+
+export function normalizeThemeCollectionSchemas(raw: unknown): SaveCollectionInput[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SaveCollectionInput[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const rawTitle = typeof rec.title === "string" ? rec.title.trim() : "";
+    const rawName = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (!rawTitle && !rawName) continue;
+    const name = normalizeCollectionName(rawName || rawTitle);
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const title = rawTitle || name;
+    const description = typeof rec.description === "string" && rec.description.trim() ? rec.description.trim() : undefined;
+    const path = typeof rec.path === "string" && rec.path.trim() ? normalizeCollectionPath(name, rec.path) : undefined;
+    const visibility: CollectionVisibility | undefined =
+      rec.visibility === "unlisted" ? "unlisted" : rec.visibility === "public" ? "public" : undefined;
+    const navigation = typeof rec.navigation === "boolean" ? rec.navigation : undefined;
+    const layout: CollectionLayout | undefined =
+      rec.layout === "grid" ? "grid" : rec.layout === "list" ? "list" : undefined;
+    const groupBy = typeof rec.groupBy === "string" && rec.groupBy.trim() ? rec.groupBy.trim() : undefined;
+    const sortBy = typeof rec.sortBy === "string" && rec.sortBy.trim() ? rec.sortBy.trim() : undefined;
+    const sortOrder: CollectionSortOrder | undefined =
+      rec.sortOrder === "desc" ? "desc" : rec.sortOrder === "asc" ? "asc" : undefined;
+    const fields = normalizeDeclaredFields(rec.fields);
+    out.push({
+      name,
+      title,
+      ...(description !== undefined ? { description } : {}),
+      ...(path !== undefined ? { path } : {}),
+      ...(visibility !== undefined ? { visibility } : {}),
+      ...(navigation !== undefined ? { navigation } : {}),
+      ...(layout !== undefined ? { layout } : {}),
+      ...(groupBy !== undefined ? { groupBy } : {}),
+      ...(sortBy !== undefined ? { sortBy } : {}),
+      ...(sortOrder !== undefined ? { sortOrder } : {}),
+      ...(fields.length > 0 ? { fields } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Ensures every collection declared by a theme manifest exists and includes
+ * its required field schema. Additive and non-destructive: never deletes
+ * existing items, user-added fields or user overrides.
+ */
+export async function reconcileThemeCollections(
+  db: Database,
+  rawSchemas: SaveCollectionInput[] | undefined
+): Promise<void> {
+  const schemas = normalizeThemeCollectionSchemas(rawSchemas);
+  if (schemas.length === 0) return;
+
+  for (const schema of schemas) {
+    const name = normalizeCollectionName(schema.name?.trim() || schema.title);
+    const existing = await getCollection(db, name);
+    if (!existing) {
+      await upsertCollection(db, schema);
+      continue;
+    }
+
+    const declaredFields = schema.fields ?? [];
+    const mergedFields: CollectionField[] = existing.fields.map((f) => ({
+      ...f,
+      ...(f.options ? { options: [...f.options] } : {}),
+    }));
+    let changed = false;
+
+    for (const decl of declaredFields) {
+      const idx = mergedFields.findIndex((f) => f.key === decl.key);
+      if (idx === -1) {
+        mergedFields.push(decl);
+        changed = true;
+        continue;
+      }
+      const cur = mergedFields[idx]!;
+      if (cur.type !== decl.type) {
+        mergedFields[idx] = {
+          ...cur,
+          type: decl.type,
+          ...(decl.type === "select" && decl.options?.length ? { options: [...decl.options] } : {}),
+        };
+        if (decl.type !== "select") {
+          delete mergedFields[idx]!.options;
+        }
+        changed = true;
+      } else if (decl.type === "select" && decl.options?.length) {
+        const currentOptions = cur.options ?? [];
+        const lowerSet = new Set(currentOptions.map((o) => o.toLowerCase()));
+        const missing = decl.options.filter((o) => !lowerSet.has(o.toLowerCase()));
+        if (missing.length > 0) {
+          mergedFields[idx] = { ...cur, options: [...currentOptions, ...missing] };
+          changed = true;
+        }
+      }
+    }
+
+    const nextDescription = existing.description ?? schema.description ?? null;
+    const nextGroupBy = existing.groupBy ?? schema.groupBy ?? null;
+    const nextSortBy = existing.sortBy ?? schema.sortBy ?? null;
+    const nextSortOrder =
+      !existing.sortBy && schema.sortBy && schema.sortOrder ? schema.sortOrder : existing.sortOrder;
+
+    if (
+      nextDescription !== existing.description ||
+      nextGroupBy !== existing.groupBy ||
+      nextSortBy !== existing.sortBy ||
+      nextSortOrder !== existing.sortOrder
+    ) {
+      changed = true;
+    }
+
+    if (changed) {
+      await upsertCollection(db, {
+        name: existing.name,
+        title: existing.title,
+        description: nextDescription,
+        path: existing.path,
+        visibility: existing.visibility,
+        navigation: existing.navigation,
+        layout: existing.layout,
+        groupBy: nextGroupBy,
+        sortBy: nextSortBy,
+        sortOrder: nextSortOrder,
+        fields: mergedFields,
+        reservations: existing.reservations,
+      });
+    }
+  }
+}
+
 export async function deleteCollection(db: Database, name: string): Promise<boolean> {
   const existing = await getCollection(db, name);
   if (!existing) return false;

@@ -379,6 +379,7 @@ export async function handlePutThemeApi(c: AppContext): Promise<Response> {
     version: body.manifest?.version ?? "1.0.0",
     navigation: body.manifest?.navigation ?? true,
     settings: body.manifest?.settings ?? [],
+    ...(body.manifest?.collections ? { collections: body.manifest.collections } : {}),
   };
 
   if (!runtime.media) {

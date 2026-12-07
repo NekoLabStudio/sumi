@@ -16,7 +16,10 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function sortItems(col: CollectionRecord, items: CollectionItemRecord[]): CollectionItemRecord[] {
+export function sortCollectionItems(
+  col: CollectionRecord,
+  items: CollectionItemRecord[]
+): CollectionItemRecord[] {
   if (!col.sortBy) return items;
   const key = col.sortBy;
   const field = col.fields.find((f) => f.key === key);
@@ -45,7 +48,7 @@ function groupItems(
   col: CollectionRecord,
   items: CollectionItemRecord[]
 ): Array<{ heading: string; items: CollectionItemRecord[] }> {
-  const sorted = sortItems(col, items);
+  const sorted = sortCollectionItems(col, items);
   if (!col.groupBy) return [{ heading: "", items: sorted }];
 
   const key = col.groupBy;

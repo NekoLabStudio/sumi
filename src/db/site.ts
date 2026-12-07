@@ -1,4 +1,6 @@
 import type { Database } from "../ports/index.js";
+import { reconcileThemeCollections } from "../collections/db.js";
+import { getCustomTheme } from "./themes.js";
 import {
   DEFAULT_ACTIVITYPUB_CONFIG,
   DEFAULT_FEATURES,
@@ -278,6 +280,13 @@ export async function updateSiteSettings(
       next.updatedAt,
     ]
   );
+
+  if (patch.themeId !== undefined) {
+    const activeTheme = await getCustomTheme(db, next.themeId);
+    if (activeTheme?.manifest.collections?.length) {
+      await reconcileThemeCollections(db, activeTheme.manifest.collections);
+    }
+  }
 
   return next;
 }

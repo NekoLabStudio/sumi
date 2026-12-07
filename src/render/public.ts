@@ -36,8 +36,10 @@ import {
   listCollectionItems,
   listCollections,
   listPublicReservationStatus,
+  type CollectionItemRecord,
+  type CollectionRecord,
 } from "../collections/db.js";
-import { renderCollectionHtml } from "../collections/render.js";
+import { renderCollectionHtml, sortCollectionItems } from "../collections/render.js";
 import { hasBlogrollFollowing } from "../following/db.js";
 import type { Database } from "../ports/index.js";
 
@@ -79,6 +81,36 @@ async function discoveryMeta(db: Database, site: SiteSettings, origin: string, p
   }
 
   return { activityPubHref, activityPubActorHref, fediverseCreator, atprotoPublicationUri, blogrollHref };
+}
+
+export type TemplateCollection = CollectionRecord & {
+  items: CollectionItemRecord[];
+};
+
+async function loadPublicCollectionsContext(db: Database): Promise<{
+  collections: Record<string, TemplateCollection>;
+  collectionList: TemplateCollection[];
+}> {
+  const all = await listCollections(db);
+  const publicCols = all.filter((col) => col.visibility === "public");
+  if (publicCols.length === 0) {
+    return { collections: {}, collectionList: [] };
+  }
+  const itemsLists = await Promise.all(
+    publicCols.map((col) => listCollectionItems(db, col.name, { includeDrafts: false }))
+  );
+  const collections: Record<string, TemplateCollection> = {};
+  const collectionList: TemplateCollection[] = [];
+  for (let i = 0; i < publicCols.length; i++) {
+    const col = publicCols[i]!;
+    const enriched: TemplateCollection = {
+      ...col,
+      items: sortCollectionItems(col, itemsLists[i] ?? []),
+    };
+    collections[col.name] = enriched;
+    collectionList.push(enriched);
+  }
+  return { collections, collectionList };
 }
 
 function defaultFeeds(site: SiteSettings) {
@@ -191,11 +223,12 @@ export async function handleHomePage(c: AppContext, pageNumber = 1): Promise<Res
   const theme = await resolveTheme(runtime.db, site.themeId);
 
   const offset = (pageNumber - 1) * site.postsPerPage;
-  const [postResult, articleResult, pageResult, categories] = await Promise.all([
+  const [postResult, articleResult, pageResult, categories, publicCols] = await Promise.all([
     listPosts(runtime.db, { kind: "post", status: "published", limit: site.postsPerPage, offset }),
     listPosts(runtime.db, { kind: "post", status: "published", titledOnly: true, limit: Math.max(site.postsPerPage, 20), offset: 0 }),
     listPosts(runtime.db, { kind: "page", status: "published", limit: 50, offset: 0 }),
     listCategories(runtime.db),
+    loadPublicCollectionsContext(runtime.db),
   ]);
 
   const totalPages = Math.max(1, Math.ceil(postResult.total / site.postsPerPage));
@@ -219,6 +252,8 @@ export async function handleHomePage(c: AppContext, pageNumber = 1): Promise<Res
     articles: articleResult.items.map((p) => serializePost(p, site, mediaVariants)),
     pages: pageResult.items.map((p) => serializePost(p, site)),
     categories,
+    collections: publicCols.collections,
+    collectionList: publicCols.collectionList,
     pagination: buildPagination(pageNumber, postResult.total, site.postsPerPage, ""),
   });
 
@@ -236,10 +271,11 @@ export async function handleCategoryPage(c: AppContext, pageNumber = 1): Promise
   const slug = categorySlug(rawSlug);
 
   const offset = (pageNumber - 1) * site.postsPerPage;
-  const [postResult, pageResult, categories] = await Promise.all([
+  const [postResult, pageResult, categories, publicCols] = await Promise.all([
     listPosts(runtime.db, { kind: "post", status: "published", category: slug, limit: site.postsPerPage, offset }),
     listPosts(runtime.db, { kind: "page", status: "published", limit: 50, offset: 0 }),
     listCategories(runtime.db),
+    loadPublicCollectionsContext(runtime.db),
   ]);
 
   const matched = categories.find((cat) => cat.slug === slug);
@@ -263,6 +299,8 @@ export async function handleCategoryPage(c: AppContext, pageNumber = 1): Promise
     category: matched,
     posts: postResult.items.map((p) => serializePost(p, site, mediaVariants)),
     pages: pageResult.items.map((p) => serializePost(p, site)),
+    collections: publicCols.collections,
+    collectionList: publicCols.collectionList,
     pagination: buildPagination(pageNumber, postResult.total, site.postsPerPage, `/categories/${slug}`),
   });
 
@@ -427,19 +465,35 @@ export async function handleEntryOrNotFound(c: AppContext): Promise<Response> {
     const collection = await getCollectionByPath(runtime.db, url.pathname);
     if (collection) {
       const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? url.origin);
-      const [items, reservationStatus, theme] = await Promise.all([
+      const [rawItems, reservationStatus, theme, pageResult, publicCols] = await Promise.all([
         listCollectionItems(runtime.db, collection.name, { includeDrafts: false }),
         collection.reservations?.enabled
           ? listPublicReservationStatus(runtime.db, collection.name)
           : Promise.resolve({}),
         resolveTheme(runtime.db, site.themeId),
+        listPosts(runtime.db, { kind: "page", status: "published", limit: 50 }),
+        loadPublicCollectionsContext(runtime.db),
       ]);
-      const customHtml = await renderOptionalThemeTemplate(theme, "collection", {
-        site,
-        collection,
-        items,
-        reservationStatus,
-      });
+      const items = sortCollectionItems(collection, rawItems);
+      const hasCollectionTemplate = "collection.liquid" in theme.files;
+      const customHtml = hasCollectionTemplate
+        ? await renderThemePublicLiquidPage(theme, "collection.liquid", {
+            site,
+            meta: {
+              title: `${collection.title} | ${site.title}`,
+              description: collection.description || site.description,
+              canonicalUrl: `${site.url}${collection.path}`,
+              feedAlternates: defaultFeeds(site),
+              ...(await discoveryMeta(runtime.db, site, url.origin)),
+            },
+            pages: pageResult.items.map((p) => serializePost(p, site)),
+            collection,
+            items,
+            reservationStatus,
+            collections: publicCols.collections,
+            collectionList: publicCols.collectionList,
+          })
+        : null;
       const html = customHtml ?? renderCollectionHtml(site, collection, items, reservationStatus);
       return htmlResponse(html, 200, false);
     }
@@ -488,11 +542,12 @@ export async function handleEntryOrNotFound(c: AppContext): Promise<Response> {
         });
       }
 
-      const [postResult, articleResult, pageResult, categories] = await Promise.all([
+      const [postResult, articleResult, pageResult, categories, publicCols] = await Promise.all([
         listPosts(runtime.db, { kind: "post", status: "published", limit: 200, offset: 0 }),
         listPosts(runtime.db, { kind: "post", status: "published", titledOnly: true, limit: 200, offset: 0 }),
         listPosts(runtime.db, { kind: "page", status: "published", limit: 50, offset: 0 }),
         listCategories(runtime.db),
+        loadPublicCollectionsContext(runtime.db),
       ]);
       const mediaVariants = await loadMediaVariantMap(runtime.db, [...postResult.items, ...articleResult.items]);
       const serializedPosts = postResult.items.map((p) => serializePost(p, site, mediaVariants));
@@ -513,6 +568,8 @@ export async function handleEntryOrNotFound(c: AppContext): Promise<Response> {
         photoPosts,
         pages: pageResult.items.map((p) => serializePost(p, site)),
         categories,
+        collections: publicCols.collections,
+        collectionList: publicCols.collectionList,
       });
       return htmlResponse(html, 200, false);
     }
@@ -579,7 +636,7 @@ export async function handleEntryOrNotFound(c: AppContext): Promise<Response> {
     fediverseHandle: entry.kind === "post" || entry.kind === "reply" ? metaDiscovery.fediverseCreator ?? null : null,
   });
   const canonicalUrl = `${site.url}${serialized.urlPath}`;
-  const [pageResult, rawWebmentions, adjacent, allPostsForPage, allArticlesForPage] = await Promise.all([
+  const [pageResult, rawWebmentions, adjacent, allPostsForPage, allArticlesForPage, publicCols] = await Promise.all([
     listPosts(runtime.db, { kind: "page", status: "published", limit: 50 }),
     entry.kind === "post" || entry.kind === "reply"
       ? listWebmentionsForPost(runtime.db, entry.id, canonicalUrl)
@@ -591,6 +648,7 @@ export async function handleEntryOrNotFound(c: AppContext): Promise<Response> {
     entry.kind === "page"
       ? listPosts(runtime.db, { kind: "post", status: "published", titledOnly: true, limit: 200, offset: 0 })
       : Promise.resolve({ items: [], total: 0 }),
+    loadPublicCollectionsContext(runtime.db),
   ]);
   const webmentions = orderThreadedWebmentions(
     rawWebmentions.map((wm) => serializeWebmention(wm, site, entry, Boolean(pdsPost)))
@@ -631,6 +689,8 @@ export async function handleEntryOrNotFound(c: AppContext): Promise<Response> {
     articles: pageArticles,
     photoPosts: pagePhotoPosts,
     pages: pageResult.items.map((p) => serializePost(p, site)),
+    collections: publicCols.collections,
+    collectionList: publicCols.collectionList,
     webmentions,
   });
 
@@ -642,7 +702,10 @@ export async function handleNotFound(c: AppContext): Promise<Response> {
   const origin = new URL(c.req.url).origin;
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
   const theme = await resolveTheme(runtime.db, site.themeId);
-  const pageResult = await listPosts(runtime.db, { kind: "page", status: "published", limit: 50 });
+  const [pageResult, publicCols] = await Promise.all([
+    listPosts(runtime.db, { kind: "page", status: "published", limit: 50 }),
+    loadPublicCollectionsContext(runtime.db),
+  ]);
 
   const html = await renderThemedPage(theme, "404", {
     site,
@@ -651,6 +714,8 @@ export async function handleNotFound(c: AppContext): Promise<Response> {
       feedAlternates: defaultFeeds(site),
     },
     pages: pageResult.items.map((p) => serializePost(p, site)),
+    collections: publicCols.collections,
+    collectionList: publicCols.collectionList,
   });
 
   return htmlResponse(html, 404);

@@ -40,7 +40,7 @@ const layoutLiquid = `<!doctype html>
   <main>{{ content }}</main>
   {% render 'partials/footer', site: site, now: now, themeDisplay: themeDisplay %}
   {% if enableNavigation %}
-  <script type="application/json" data-sumi-navigation>{"root":"main","viewTransitions":true,"scroll":"top","progressBar":true,"progressBarDelay":450}</script>
+  <script type="application/json" data-sumi-navigation>{"root":"main","viewTransitions":false,"scroll":"top","progressBar":true,"progressBarDelay":450}</script>
   <script src="/_sumi/runtime.js" defer></script>
   {% endif %}
   {% if themeDisplay.showReplies %}

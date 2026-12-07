@@ -6,10 +6,15 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { Liquid } from "liquidjs";
 import { createStandaloneRuntime } from "../adapters/standalone/runtime.js";
 import { runMigrations } from "../db/migrations.js";
-import { updateSiteSettings } from "../db/site.js";
+import { updateSiteSettings, type SiteSettings } from "../db/site.js";
 import { createPost } from "../db/posts.js";
 import { saveCustomTheme, type ThemeManifest } from "../db/themes.js";
-import { upsertCollection, upsertCollectionItem } from "../collections/db.js";
+import {
+  upsertCollection,
+  upsertCollectionItem,
+  type SaveCollectionInput,
+  type SaveCollectionItemInput,
+} from "../collections/db.js";
 import { upsertWebmention } from "../webmentions/db.js";
 import { createApp } from "../routes.js";
 import { EDITORIAL_THEME } from "../themes/editorial/theme.js";
@@ -119,6 +124,7 @@ export async function loadLocalThemeDir(dirPath: string): Promise<LocalThemeBund
     version: rawManifest.version ?? "1.0.0",
     navigation: rawManifest.navigation ?? true,
     settings: rawManifest.settings ?? [],
+    ...(rawManifest.collections ? { collections: rawManifest.collections } : {}),
   };
 
   return { id, name, manifest, files };
@@ -540,6 +546,50 @@ function buildDevRequest(req: IncomingMessage, origin: string): Request {
   return new Request(url, { method: req.method ?? "GET", headers });
 }
 
+interface ThemePreviewSeed {
+  site?: Partial<SiteSettings>;
+  media?: Record<string, string>;
+  collections?: Array<SaveCollectionInput & { items?: SaveCollectionItemInput[] }>;
+}
+
+async function applyThemePreviewSeed(
+  runtime: SumiRuntime,
+  origin: string,
+  themeDir: string
+): Promise<boolean> {
+  let raw: string;
+  try {
+    raw = await readFile(join(themeDir, ".sumi-preview.json"), "utf8");
+  } catch {
+    return false;
+  }
+  const seed = JSON.parse(raw) as ThemePreviewSeed;
+  if (seed.media && typeof seed.media === "object" && runtime.media) {
+    for (const [key, body] of Object.entries(seed.media)) {
+      if (typeof body !== "string" || !key.startsWith("media/")) continue;
+      const contentType = key.endsWith(".svg") ? "image/svg+xml" : "text/plain; charset=utf-8";
+      await runtime.media.put(key, new TextEncoder().encode(body), { contentType });
+    }
+  }
+  if (seed.site && typeof seed.site === "object") {
+    await updateSiteSettings(runtime.db, { ...seed.site, url: origin }, origin);
+  }
+  if (Array.isArray(seed.collections)) {
+    for (const col of seed.collections) {
+      if (!col || typeof col !== "object" || !col.title) continue;
+      const { items, ...colInput } = col;
+      const saved = await upsertCollection(runtime.db, colInput);
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (!item || typeof item !== "object" || !item.title) continue;
+          await upsertCollectionItem(runtime.db, saved.name, item);
+        }
+      }
+    }
+  }
+  return true;
+}
+
 export async function cmdThemeDev(dirArg: string | undefined, flags: Record<string, string | boolean>): Promise<void> {
   const themeDir = resolve(dirArg ?? ".");
   const host = typeof flags.host === "string" ? flags.host : "127.0.0.1";
@@ -557,6 +607,7 @@ export async function cmdThemeDev(dirArg: string | undefined, flags: Record<stri
   });
 
   await seedThemeDevSite(handle.runtime, origin);
+  await applyThemePreviewSeed(handle.runtime, origin, themeDir);
 
   let reloadSeq = 0;
   const applyThemeBundle = async (bundle: LocalThemeBundle): Promise<void> => {
@@ -631,10 +682,14 @@ export async function cmdThemeDev(dirArg: string | undefined, flags: Record<stri
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const watcher = watch(themeDir, { recursive: true }, (_event, filename) => {
-    if (filename && (filename.startsWith(".") || filename.includes("node_modules"))) return;
+    const isPreviewFile = filename === ".sumi-preview.json";
+    if (filename && !isPreviewFile && (filename.startsWith(".") || filename.includes("node_modules"))) return;
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(async () => {
       try {
+        if (isPreviewFile) {
+          await applyThemePreviewSeed(handle.runtime, origin, themeDir);
+        }
         const next = await loadLocalThemeDir(themeDir);
         await applyThemeBundle(next);
         console.log(`Reloaded theme "${next.name}" (${Object.keys(next.files).length} files)`);

@@ -240,6 +240,48 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     expect(att?.type).toBe("Image");
     expect(att?.url).toBe("https://example.test/media/2026/11/harbour.jpg");
 
+    // Absolute photo, video and avatar URLs must never be double-prefixed with siteUrl
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        avatar: "https://example.test/media/2026/12/avatar.jpg",
+      }),
+    });
+    const absNoteRes = await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        markdown: "Absolute media URLs.",
+        photos: [{ url: "https://example.test/media/2026/12/abs-photo.jpg", alt: "Curtain shadow" }],
+        videos: [{ url: "https://example.test/media/2026/12/abs-clip.mp4", alt: "Clip" }],
+      }),
+    });
+    const absNotePost = (await absNoteRes.json()) as { id: string };
+    const absNoteObj = (await (
+      await h.request(`/users/ivo/notes/${absNotePost.id}`, {
+        headers: { accept: "application/activity+json" },
+      })
+    ).json()) as {
+      attachment?: Array<{ type: string; url: string }>;
+    };
+    const absAttachments = Array.isArray(absNoteObj.attachment)
+      ? absNoteObj.attachment
+      : absNoteObj.attachment
+        ? [absNoteObj.attachment]
+        : [];
+    expect(absAttachments.map((a) => a.url)).toEqual([
+      "https://example.test/media/2026/12/abs-photo.jpg",
+      "https://example.test/media/2026/12/abs-clip.mp4",
+    ]);
+
+    const actorWithAbsAvatar = (await (
+      await h.request("/users/ivo", {
+        headers: { accept: "application/activity+json" },
+      })
+    ).json()) as { icon?: { url?: string } };
+    expect(actorWithAbsAvatar.icon?.url).toBe("https://example.test/media/2026/12/avatar.jpg");
+
     // Followers admin API
     const followersRes = await h.request("/api/v1/activitypub/followers", {
       headers: { authorization: `Bearer ${token}` },

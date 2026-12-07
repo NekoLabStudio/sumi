@@ -247,6 +247,7 @@ export async function installThemeFromGitHub(
     version: snapshot.manifestFromFile.version ?? "1.0.0",
     navigation: snapshot.manifestFromFile.navigation ?? true,
     settings: snapshot.manifestFromFile.settings ?? [],
+    ...(snapshot.manifestFromFile.collections ? { collections: snapshot.manifestFromFile.collections } : {}),
   };
 
   const saved = await saveCustomTheme(runtime.db, runtime.media, {
@@ -332,6 +333,11 @@ export async function syncGitHubTheme(
       version: snapshot.manifestFromFile.version ?? existing.manifest.version ?? "1.0.0",
       navigation: snapshot.manifestFromFile.navigation ?? existing.manifest.navigation ?? true,
       settings: snapshot.manifestFromFile.settings ?? existing.manifest.settings ?? [],
+      ...(snapshot.manifestFromFile.collections !== undefined
+        ? { collections: snapshot.manifestFromFile.collections }
+        : existing.manifest.collections
+          ? { collections: existing.manifest.collections }
+          : {}),
     };
 
     const saved = await saveCustomTheme(runtime.db, runtime.media, {

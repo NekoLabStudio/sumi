@@ -501,4 +501,272 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     expect(unresData.available).toBe(true);
     expect(unresData.hidden).toBe(false);
   });
+
+  it("exposes public collections with sorted published items to theme templates while excluding unlisted collections and drafts", async () => {
+    // Public releases collection sorted newest-first by release_date
+    const relRes = await h.request("/api/v1/collections", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "releases",
+        title: "Releases",
+        path: "/releases/",
+        visibility: "public",
+        sortBy: "release_date",
+        sortOrder: "desc",
+        fields: [
+          { key: "release_date", label: "Release Date", type: "date" },
+          { key: "bandcamp", label: "Bandcamp", type: "url" },
+        ],
+      }),
+    });
+    expect(relRes.status).toBe(201);
+
+    await h.request("/api/v1/collections/releases/items", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        slug: "older-ep",
+        title: "Older EP",
+        status: "published",
+        fields: { release_date: "2025-05-01", bandcamp: "https://bandcamp.com/older" },
+      }),
+    });
+    await h.request("/api/v1/collections/releases/items", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        slug: "newer-single",
+        title: "Newer Single",
+        status: "published",
+        fields: { release_date: "2026-10-15", bandcamp: "https://bandcamp.com/newer" },
+      }),
+    });
+    await h.request("/api/v1/collections/releases/items", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        slug: "unreleased-demo",
+        title: "Unreleased Demo",
+        status: "draft",
+        fields: { release_date: "2027-01-01" },
+      }),
+    });
+
+    // Unlisted collection that must NEVER leak into home.liquid
+    const secretRes = await h.request("/api/v1/collections", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "secret_list",
+        title: "Secret List",
+        visibility: "unlisted",
+      }),
+    });
+    expect(secretRes.status).toBe(201);
+    await h.request("/api/v1/collections/secret_list/items", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ title: "Hidden Gift", status: "published" }),
+    });
+
+    // Install custom theme using collections.releases.items and a fragment collection.liquid
+    const themeRes = await h.request("/api/v1/themes/col-test", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Collection Test",
+        manifest: { id: "col-test", name: "Collection Test", version: "1.0.0" },
+        files: {
+          "layout.liquid": "<!doctype html><html><head><title>{{ meta.title }}</title></head><body data-theme='{{ theme.id }}'>{{ content }}</body></html>",
+          "home.liquid":
+            "<ol>{% for r in collections.releases.items %}<li>{{ r.title }}|{{ r.fields.bandcamp }}</li>{% endfor %}</ol>" +
+            "<div id='names'>{% for c in collectionList %}{{ c.name }},{% endfor %}</div>" +
+            "{% if collections.secret_list %}LEAKED{% endif %}",
+          "collection.liquid": "<section id='col'><h1>{{ collection.title }}</h1>{% for it in items %}<span>{{ it.title }}</span>{% endfor %}</section>",
+        },
+      }),
+    });
+    expect(themeRes.status).toBe(200);
+
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ themeId: "col-test" }),
+    });
+
+    const homeHtml = await (await h.request("/")).text();
+    expect(homeHtml).toContain("Newer Single|https://bandcamp.com/newer");
+    expect(homeHtml).toContain("Older EP|https://bandcamp.com/older");
+    expect(homeHtml.indexOf("Newer Single")).toBeLessThan(homeHtml.indexOf("Older EP"));
+    expect(homeHtml).not.toContain("Unreleased Demo");
+    expect(homeHtml).not.toContain("secret_list");
+    expect(homeHtml).not.toContain("LEAKED");
+
+    const colHtml = await (await h.request("/releases/")).text();
+    expect(colHtml).toContain("data-theme='col-test'");
+    expect(colHtml).toContain("<section id='col'><h1>Releases</h1><span>Newer Single</span><span>Older EP</span></section>");
+    expect(colHtml).not.toContain("Unreleased Demo");
+  });
+
+  it("auto-creates and non-destructively reconciles collections declared in theme.json on activation and active-theme updates", async () => {
+    // 1. Upload a theme that declares a `releases` collection (not activated yet -> collection should not be created yet)
+    const put1 = await h.request("/api/v1/themes/band-theme", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Band Theme",
+        manifest: {
+          id: "band-theme",
+          name: "Band Theme",
+          version: "1.0.0",
+          collections: [
+            {
+              name: "releases",
+              title: "Releases",
+              path: "/releases/",
+              visibility: "public",
+              navigation: false,
+              layout: "grid",
+              sortBy: "release_date",
+              sortOrder: "desc",
+              fields: [
+                { key: "release_date", label: "Release date", type: "date" },
+                { key: "format", label: "Format", type: "select", options: ["Single", "EP"] },
+                { key: "bandcamp", label: "Bandcamp", type: "url" },
+              ],
+            },
+          ],
+        },
+        files: {
+          "layout.liquid": "<!doctype html><html><body>{{ content }}</body></html>",
+          "home.liquid": "<main>Band</main>",
+        },
+      }),
+    });
+    expect(put1.status).toBe(200);
+
+    const beforeActivate = await h.request("/api/v1/collections/releases", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(beforeActivate.status).toBe(404);
+
+    // 2. Activate the theme -> `releases` collection is created automatically
+    const act = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ themeId: "band-theme" }),
+    });
+    expect(act.status).toBe(200);
+
+    const afterActivate = (await (
+      await h.request("/api/v1/collections/releases", {
+        headers: { authorization: `Bearer ${token}` },
+      })
+    ).json()) as {
+      collection: {
+        name: string;
+        path: string;
+        sortBy: string | null;
+        sortOrder: string;
+        fields: Array<{ key: string; type: string; options?: string[] }>;
+      };
+    };
+    expect(afterActivate.collection.name).toBe("releases");
+    expect(afterActivate.collection.path).toBe("/releases/");
+    expect(afterActivate.collection.sortBy).toBe("release_date");
+    expect(afterActivate.collection.sortOrder).toBe("desc");
+    expect(afterActivate.collection.fields.map((f) => f.key)).toEqual(["release_date", "format", "bandcamp"]);
+
+    // 3. Add a published item and customise the collection (add a user field + create a mismatched type + remove sortBy)
+    await h.request("/api/v1/collections/releases/items", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        slug: "bleed-a-little",
+        title: "Bleed a Little",
+        fields: { release_date: "2026-09-18", producer: "Salford Sound" },
+      }),
+    });
+    await h.request("/api/v1/collections/releases", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        sortBy: "",
+        fields: [
+          { key: "format", label: "Format", type: "text" },
+          { key: "producer", label: "Producer", type: "text" },
+        ],
+      }),
+    });
+
+    // 4. Update the active theme with an extra `vinyl` field + extra `Album` option -> reconciles automatically without losing item or user field
+    const put2 = await h.request("/api/v1/themes/band-theme", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Band Theme",
+        manifest: {
+          id: "band-theme",
+          name: "Band Theme",
+          version: "1.1.0",
+          collections: [
+            {
+              name: "releases",
+              title: "Releases",
+              sortBy: "release_date",
+              sortOrder: "desc",
+              fields: [
+                { key: "release_date", label: "Release date", type: "date" },
+                { key: "format", label: "Format", type: "select", options: ["Single", "EP", "Album"] },
+                { key: "bandcamp", label: "Bandcamp", type: "url" },
+                { key: "vinyl", label: "Vinyl", type: "url" },
+              ],
+            },
+          ],
+        },
+        files: {
+          "layout.liquid": "<!doctype html><html><body>{{ content }}</body></html>",
+          "home.liquid": "<main>Band v2</main>",
+        },
+      }),
+    });
+    expect(put2.status).toBe(200);
+
+    const reconciled = (await (
+      await h.request("/api/v1/collections/releases", {
+        headers: { authorization: `Bearer ${token}` },
+      })
+    ).json()) as {
+      collection: {
+        sortBy: string | null;
+        sortOrder: string;
+        fields: Array<{ key: string; type: string; options?: string[] }>;
+      };
+      items: Array<{ slug: string; fields: Record<string, unknown> }>;
+    };
+    expect(reconciled.collection.sortBy).toBe("release_date");
+    expect(reconciled.collection.sortOrder).toBe("desc");
+    const byKey = Object.fromEntries(reconciled.collection.fields.map((f) => [f.key, f]));
+    expect(byKey.producer?.type).toBe("text");
+    expect(byKey.format?.type).toBe("select");
+    expect(byKey.format?.options).toEqual(["Single", "EP", "Album"]);
+    expect(byKey.bandcamp?.type).toBe("url");
+    expect(byKey.vinyl?.type).toBe("url");
+    expect(reconciled.items).toHaveLength(1);
+    expect(reconciled.items[0]?.slug).toBe("bleed-a-little");
+
+    // 5. Deactivating the theme leaves the collection and its items intact
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ themeId: "editorial" }),
+    });
+    const afterDeactivate = (await (
+      await h.request("/api/v1/collections/releases", {
+        headers: { authorization: `Bearer ${token}` },
+      })
+    ).json()) as { items: unknown[] };
+    expect(afterDeactivate.items).toHaveLength(1);
+  });
 });

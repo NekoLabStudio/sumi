@@ -31,7 +31,7 @@ Use **Profile links** to list your profiles on other sites (such as GitHub, Mast
 
 ## Sumi Drive
 
-Sumi includes a lightweight client-side navigation runtime served at `/_sumi/runtime.js`. When enabled on a theme (and in the admin UI), internal links swap content in place with browser view transitions and a delayed progress bar, falling back to standard page loads if JavaScript is unavailable.
+Sumi includes a lightweight client-side navigation runtime served at `/_sumi/runtime.js`. When enabled on a theme (and in the admin UI), internal links swap content in place with a delayed progress bar (and optional browser view transitions in custom themes), falling back to standard page loads if JavaScript is unavailable.
 
 ## Building a custom theme
 

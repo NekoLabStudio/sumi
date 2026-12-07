@@ -61,7 +61,7 @@ const layoutLiquid = `<!doctype html>
     <main class="notebook-main">{{ content }}</main>
   </div>
   {% if enableNavigation %}
-  <script type="application/json" data-sumi-navigation>{"root":"main","viewTransitions":true,"scroll":"top","progressBar":true,"progressBarDelay":450}</script>
+  <script type="application/json" data-sumi-navigation>{"root":"main","viewTransitions":false,"scroll":"top","progressBar":true,"progressBarDelay":450}</script>
   <script src="/_sumi/runtime.js" defer></script>
   {% endif %}
   {% if themeDisplay.showReplies %}
