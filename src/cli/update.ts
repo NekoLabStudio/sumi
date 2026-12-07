@@ -33,6 +33,7 @@ export function detectBinaryAssetName(
   if (platform === "darwin" && arch === "arm64") return "sumi-darwin-arm64";
   if (platform === "linux" && arch === "x64") return "sumi-linux-x64";
   if (platform === "linux" && arch === "arm64") return "sumi-linux-arm64";
+  if (platform === "win32" && arch === "x64") return "sumi-windows-x64.exe";
   return null;
 }
 
@@ -288,7 +289,8 @@ async function updateSelfHostedBinary(
 
   const explicitTarget = strFlag(flags, "target");
   const execBase = basename(process.execPath).toLowerCase();
-  const runningUnderInterpreter = execBase === "node" || execBase === "node.exe" || execBase === "bun";
+  const runningUnderInterpreter =
+    execBase === "node" || execBase === "node.exe" || execBase === "bun" || execBase === "bun.exe";
   if (!explicitTarget && runningUnderInterpreter) {
     throw new Error(
       `Sumi is currently running under ${execBase} (${process.execPath}), not as a standalone binary. Pull the latest source and rebuild, or pass --target /path/to/sumi to install the compiled binary there.`
@@ -337,8 +339,20 @@ async function updateSelfHostedBinary(
   const tmpPath = join(dirname(targetPath), `.sumi-update-${randomBytes(8).toString("hex")}.tmp`);
   try {
     await writeFile(tmpPath, binBytes, { flag: "wx", mode: 0o755 });
-    await chmod(tmpPath, 0o755);
-    await rename(tmpPath, targetPath);
+    if (process.platform === "win32" && !explicitTarget) {
+      const oldPath = `${targetPath}.old`;
+      await unlink(oldPath).catch(() => {});
+      await rename(targetPath, oldPath);
+      try {
+        await rename(tmpPath, targetPath);
+      } catch (err) {
+        await rename(oldPath, targetPath).catch(() => {});
+        throw err;
+      }
+    } else {
+      await chmod(tmpPath, 0o755);
+      await rename(tmpPath, targetPath);
+    }
   } catch (err) {
     await unlink(tmpPath).catch(() => {});
     throw err;

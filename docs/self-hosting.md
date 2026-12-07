@@ -1,14 +1,22 @@
 # Self-hosting Sumi
 
-You can run Sumi on any macOS or Linux machine, VPS or home server using either the standalone binary or the official Docker image. Both include SQLite, WASM image optimisation, video streaming, ActivityPub and the embedded ATProto PDS in a single process.
+You can run Sumi on any macOS, Linux or Windows machine, VPS or home server using either the standalone binary or the official Docker image. Both include SQLite, WASM image optimisation, video streaming, ActivityPub and the embedded ATProto PDS in a single process.
 
 ## Option 1: Standalone binary
 
-Install the prebuilt binary for macOS (Apple Silicon) or Linux (x86_64 or arm64) with SHA-256 checksum verification:
+Install the prebuilt binary on macOS (Apple Silicon) or Linux (x86_64 or arm64) with Homebrew:
+
+```bash
+brew install nekolabstudio/tap/sumi
+```
+
+Or use the shell installer with SHA-256 checksum verification:
 
 ```bash
 curl -fsSL https://oss.nekolab.studio/sumi/install.sh | sh
 ```
+
+On Windows (x86_64), download `sumi-windows-x64.exe` from [GitHub Releases](https://github.com/NekoLabStudio/sumi/releases) and verify it against `SHA256SUMS.txt`.
 
 To install into a custom folder without `sudo`, pass `--dir`:
 

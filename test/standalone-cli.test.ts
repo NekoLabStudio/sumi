@@ -394,6 +394,11 @@ describe("Sumi CLI: theme dev tooling and remote site management", () => {
     expect(migAgain.applied).toEqual([]);
 
     // 2. sumi update binary with Ed25519 signature + SHA-256 verification into --target
+    expect(detectBinaryAssetName("darwin", "arm64")).toBe("sumi-darwin-arm64");
+    expect(detectBinaryAssetName("linux", "x64")).toBe("sumi-linux-x64");
+    expect(detectBinaryAssetName("linux", "arm64")).toBe("sumi-linux-arm64");
+    expect(detectBinaryAssetName("win32", "x64")).toBe("sumi-windows-x64.exe");
+    expect(detectBinaryAssetName("darwin", "x64")).toBeNull();
     const assetName = detectBinaryAssetName();
     expect(assetName).toBeTruthy();
     const fakeBin = new TextEncoder().encode("#!/bin/sh\necho sumi-3.3.0\n");

@@ -13,7 +13,7 @@ In this guide you will learn:
 Sumi runs the same TypeScript core on two deployment targets. Both store your posts, settings, followers and search index in SQLite and let you export your entire site as a Markdown ZIP at any time.
 
 - **Cloudflare Workers** runs inside a single SQLite Durable Object with R2 media storage. It fits inside Cloudflare's free tier for personal websites and needs no server to maintain.
-- **Self-hosted binary or Docker** runs as a single compiled executable on macOS or Linux, backed by local SQLite and either local disk or S3-compatible object storage.
+- **Self-hosted binary or Docker** runs as a single compiled executable on macOS, Linux or Windows, backed by local SQLite and either local disk or S3-compatible object storage.
 
 ## Option 1: Host on Cloudflare Workers
 
@@ -29,11 +29,19 @@ Sumi creates the R2 bucket, sets a one-time bootstrap token and deploys your Wor
 
 ## Option 2: Self-host on your own machine or server
 
-Install the standalone Sumi binary on macOS (Apple Silicon) or Linux (x86_64 or arm64):
+Install the standalone Sumi binary with Homebrew on macOS (Apple Silicon) or Linux (x86_64 or arm64):
+
+```bash
+brew install nekolabstudio/tap/sumi
+```
+
+Or install directly with the shell installer (macOS arm64 and Linux x86_64/arm64):
 
 ```bash
 curl -fsSL https://oss.nekolab.studio/sumi/install.sh | sh
 ```
+
+On Windows (x86_64), download `sumi-windows-x64.exe` from the [GitHub Releases page](https://github.com/NekoLabStudio/sumi/releases) and place it on your `PATH` as `sumi.exe`.
 
 Start your site locally or on a server with a data directory and your public URL:
 
