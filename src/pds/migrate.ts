@@ -15,6 +15,7 @@ import {
   requestRelayCrawlNow,
   resignRepoHead,
 } from "./repo.js";
+import { syncPdsProfileFromSite } from "./bridge.js";
 import { upsertFollowing } from "../following/db.js";
 
 const BLUESKY_MEDIA_CONFIRM_MESSAGE =
@@ -1333,7 +1334,17 @@ export async function completeBlueskyPlcCutover(
     await deleteChallenge(runtime.db, options.migrationSessionId).catch(() => {});
   }
 
-  await announcePdsAccountToRelay(runtime, site, account, { scheduleFollowUp: true });
+  // Apply the Sumi site's display name, bio and avatar to the migrated PDS profile
+  // so the website details take over immediately upon activation.
+  try {
+    const freshSite = await getSiteSettings(runtime.db, site.url || options.fallbackOrigin);
+    await syncPdsProfileFromSite(runtime, freshSite, { fallbackOrigin: options.fallbackOrigin });
+  } catch {
+    // Non-fatal: cutover already succeeded
+  }
+
+  const refreshedAccount = await ensurePdsAccount(runtime.db, site, options.fallbackOrigin);
+  await announcePdsAccountToRelay(runtime, site, refreshedAccount, { scheduleFollowUp: true });
 
   return { did, activated: true };
 }

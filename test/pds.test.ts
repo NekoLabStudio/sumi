@@ -136,16 +136,18 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
     const blocks = Array.from(reader);
     expect(blocks.length).toBeGreaterThanOrEqual(3); // commit + MST root + record
 
-    // Verify firehose commit frame was recorded as valid DAG-CBOR header + body
+    // Verify firehose commit frames were recorded as valid DAG-CBOR header + body
+    // (seq 1: initial profile/publication sync on PDS enable; seq 2: the created post)
     const events = await h.queryDb<{ seq: number; frame: Uint8Array }>(
       "SELECT seq, frame FROM pds_firehose_events ORDER BY seq ASC"
     );
-    expect(events.length).toBe(1);
-    const [header, rest] = decodeFirst(events[0]!.frame);
+    expect(events.length).toBe(2);
+    const latestEvent = events[events.length - 1]!;
+    const [header, rest] = decodeFirst(latestEvent.frame);
     const [body] = decodeFirst(rest);
     expect(header).toEqual({ op: 1, t: "#commit" });
     expect((body as { repo: string; seq: number }).repo).toBe("did:web:example.test");
-    expect((body as { seq: number }).seq).toBe(1);
+    expect((body as { seq: number }).seq).toBe(2);
 
     // Clear records and re-import CAR archive via com.atproto.repo.importRepo
     await h.executeDb("DELETE FROM pds_records");
@@ -159,7 +161,8 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
     });
     expect(importRes.status).toBe(200);
     const imported = (await importRes.json()) as { importedRecords: number };
-    expect(imported.importedRecords).toBe(1);
+    // CAR includes profile/self, site.standard.publication/self and the created feed post
+    expect(imported.importedRecords).toBe(3);
 
     const listAfterImport = await h.request(
       `/xrpc/com.atproto.repo.listRecords?repo=${encodeURIComponent(sess.did)}&collection=app.bsky.feed.post`
@@ -343,5 +346,110 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       }),
     });
     expect(writeRes.status).toBe(200);
+  });
+
+  it("syncs displayName, description, avatar and standard.publication from site settings while preserving Bluesky-only profile fields", async () => {
+    const did = "did:web:example.test";
+
+    // Seed an existing migrated profile with Bluesky-only fields (banner + pinnedPost) and blank displayName
+    await h.executeDb(
+      `UPDATE pds_records SET value_json = ? WHERE collection = 'app.bsky.actor.profile' AND rkey = 'self'`,
+      [
+        JSON.stringify({
+          $type: "app.bsky.actor.profile",
+          displayName: "",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          pinnedPost: { uri: `at://${did}/app.bsky.feed.post/abc`, cid: "bafyreiaaa" },
+        }),
+      ]
+    );
+
+    // Upload a tiny PNG avatar into MediaStore
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+      0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+      0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+      0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+    const form = new FormData();
+    form.append("file", new Blob([pngBytes], { type: "image/png" }), "avatar.png");
+    const upRes = await h.request("/media", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: form,
+    });
+    expect(upRes.status).toBe(201);
+    const { url: avatarUrl } = (await upRes.json()) as { url: string };
+
+    // Update site title, description and avatar -> triggers PDS profile + publication sync
+    const patchRes = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "Feral Feedback",
+        author: "",
+        description: "Alt rock from Manchester.",
+        avatar: avatarUrl,
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    const profileRes = await h.request(
+      `/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}&collection=app.bsky.actor.profile&rkey=self`
+    );
+    expect(profileRes.status).toBe(200);
+    const profileBody = (await profileRes.json()) as {
+      value: {
+        displayName?: string;
+        description?: string;
+        createdAt?: string;
+        pinnedPost?: { uri: string };
+        avatar?: { $type: string; ref: { $link: string }; mimeType: string; size: number };
+      };
+    };
+    expect(profileBody.value.displayName).toBe("Feral Feedback");
+    expect(profileBody.value.description).toBe("Alt rock from Manchester.");
+    expect(profileBody.value.createdAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(profileBody.value.pinnedPost?.uri).toBe(`at://${did}/app.bsky.feed.post/abc`);
+    expect(profileBody.value.avatar?.$type).toBe("blob");
+    expect(profileBody.value.avatar?.ref?.$link).toBeTruthy();
+
+    const pubRes = await h.request(
+      `/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}&collection=site.standard.publication&rkey=self`
+    );
+    expect(pubRes.status).toBe(200);
+    const pubBody = (await pubRes.json()) as { value: { name: string; description: string; url: string } };
+    expect(pubBody.value.name).toBe("Feral Feedback");
+    expect(pubBody.value.description).toBe("Alt rock from Manchester.");
+    expect(pubBody.value.url).toBe("https://example.test");
+
+    // Calling /api/v1/admin/migrate when already in sync is idempotent (no extra firehose event)
+    const beforeEvents = await h.queryDb<{ seq: number }>("SELECT seq FROM pds_firehose_events");
+    const migRes = await h.request("/api/v1/admin/migrate", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(migRes.status).toBe(200);
+    const afterEvents = await h.queryDb<{ seq: number }>("SELECT seq FROM pds_firehose_events");
+    expect(afterEvents.length).toBe(beforeEvents.length);
+
+    // If an older migrated profile is missing displayName/description, /api/v1/admin/migrate backfills it
+    await h.executeDb(
+      `UPDATE pds_records SET value_json = ? WHERE collection = 'app.bsky.actor.profile' AND rkey = 'self'`,
+      [JSON.stringify({ $type: "app.bsky.actor.profile", displayName: "", createdAt: "2026-01-01T00:00:00.000Z" })]
+    );
+    const migRes2 = await h.request("/api/v1/admin/migrate", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(migRes2.status).toBe(200);
+    const backfilled = (await (
+      await h.request(
+        `/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}&collection=app.bsky.actor.profile&rkey=self`
+      )
+    ).json()) as { value: { displayName: string; description: string } };
+    expect(backfilled.value.displayName).toBe("Feral Feedback");
+    expect(backfilled.value.description).toBe("Alt rock from Manchester.");
   });
 });

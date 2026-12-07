@@ -1,6 +1,6 @@
 import type { SumiRuntime } from "../ports/index.js";
 import type { PostRecord } from "../db/posts.js";
-import { getSiteSettings } from "../db/site.js";
+import { effectiveSiteAuthor, getSiteSettings, type SiteSettings } from "../db/site.js";
 import { registerPostDeletedHook, registerPostPublishedHook } from "../jobs/runner.js";
 import { inferMimeType } from "../media/dimensions.js";
 import {
@@ -62,6 +62,172 @@ async function loadLocalMediaForBlob(
   } catch {
     return null;
   }
+}
+
+const PDS_SYNCED_AVATAR_URL_KEY = "pds:synced_avatar_url";
+
+function stableJsonEqual(a: Record<string, unknown> | null, b: Record<string, unknown>): boolean {
+  if (!a) return false;
+  const sortKeys = (val: unknown): unknown => {
+    if (Array.isArray(val)) return val.map(sortKeys);
+    if (val && typeof val === "object") {
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(val as Record<string, unknown>).sort()) {
+        const v = (val as Record<string, unknown>)[k];
+        if (v !== undefined) out[k] = sortKeys(v);
+      }
+      return out;
+    }
+    return val;
+  };
+  return JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
+}
+
+/**
+ * Syncs the site's identity (display name, description/bio and avatar) into
+ * `app.bsky.actor.profile/self` and `site.standard.publication/self` on the
+ * embedded ATProto PDS. Preserves Bluesky-only fields (banner, pinnedPost,
+ * labels, createdAt) and only writes a repo commit when something changed.
+ */
+export async function syncPdsProfileFromSite(
+  runtime: SumiRuntime,
+  site: SiteSettings,
+  options: { fallbackOrigin?: string } = {}
+): Promise<boolean> {
+  if (!site.features.atprotoPds) return false;
+  const siteUrl = (site.url || options.fallbackOrigin || runtime.config.siteUrl || "").replace(/\/+$/, "");
+  if (!siteUrl) return false;
+
+  const account = await ensurePdsAccount(runtime.db, site, siteUrl);
+  if (!account.active) return false;
+
+  const [existingProfileRow, existingPubRow, syncedAvatarRow] = await Promise.all([
+    runtime.db.first<{ value_json: string }>(
+      "SELECT value_json FROM pds_records WHERE collection = 'app.bsky.actor.profile' AND rkey = 'self'"
+    ),
+    runtime.db.first<{ value_json: string }>(
+      "SELECT value_json FROM pds_records WHERE collection = 'site.standard.publication' AND rkey = 'self'"
+    ),
+    runtime.db.first<{ value: string }>(
+      "SELECT value FROM kv_store WHERE key = ?",
+      [PDS_SYNCED_AVATAR_URL_KEY]
+    ),
+  ]);
+
+  let existingProfile: Record<string, unknown> | null = null;
+  if (existingProfileRow?.value_json) {
+    try {
+      const parsed = JSON.parse(existingProfileRow.value_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existingProfile = parsed as Record<string, unknown>;
+      }
+    } catch {
+      existingProfile = null;
+    }
+  }
+
+  let existingPub: Record<string, unknown> | null = null;
+  if (existingPubRow?.value_json) {
+    try {
+      const parsed = JSON.parse(existingPubRow.value_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existingPub = parsed as Record<string, unknown>;
+      }
+    } catch {
+      existingPub = null;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const displayName = effectiveSiteAuthor(site).trim().slice(0, 64);
+  const description = (site.description ?? "").trim().slice(0, 256);
+  const siteAvatar = (site.avatar ?? "").trim();
+  const previousSyncedAvatar = (syncedAvatarRow?.value ?? "").trim();
+
+  const nextProfile: Record<string, unknown> = {
+    ...(existingProfile ?? {}),
+    $type: "app.bsky.actor.profile",
+    displayName,
+    createdAt:
+      typeof existingProfile?.createdAt === "string" && existingProfile.createdAt
+        ? existingProfile.createdAt
+        : nowIso,
+  };
+  if (description) {
+    nextProfile.description = description;
+  } else {
+    delete nextProfile.description;
+  }
+
+  let nextSyncedAvatarValue: string | null = null;
+  if (siteAvatar) {
+    const needsAvatarUpload = !existingProfile?.avatar || previousSyncedAvatar !== siteAvatar;
+    if (needsAvatarUpload) {
+      const loaded = await loadLocalMediaForBlob(runtime, siteUrl, siteAvatar);
+      if (loaded) {
+        const prepared = await prepareSyndicationImage(
+          runtime,
+          {
+            bytes: loaded.bytes,
+            contentType: loaded.mimeType,
+            filename: siteAvatar.split("/").pop() || "avatar.jpg",
+            absoluteUrl: canonicalPostUrl(siteUrl, siteAvatar),
+          },
+          "bluesky"
+        );
+        const blob = await uploadPdsBlob(runtime, prepared.bytes, prepared.contentType);
+        nextProfile.avatar = blob;
+        nextSyncedAvatarValue = siteAvatar;
+      }
+    }
+  } else if (previousSyncedAvatar) {
+    delete nextProfile.avatar;
+    nextSyncedAvatarValue = "";
+  }
+
+  const writes: RepoWriteOp[] = [];
+  if (!stableJsonEqual(existingProfile, nextProfile)) {
+    writes.push({
+      action: existingProfile ? "update" : "create",
+      collection: "app.bsky.actor.profile",
+      rkey: "self",
+      record: nextProfile,
+    });
+  }
+
+  const pubName = (site.title || effectiveSiteAuthor(site)).trim();
+  const nextPub: Record<string, unknown> = {
+    ...(existingPub ?? {}),
+    $type: "site.standard.publication",
+    url: siteUrl,
+    name: pubName,
+    ...(description ? { description } : {}),
+  };
+  if (!description) {
+    delete nextPub.description;
+  }
+
+  if (!stableJsonEqual(existingPub, nextPub)) {
+    writes.push({
+      action: existingPub ? "update" : "create",
+      collection: "site.standard.publication",
+      rkey: "self",
+      record: nextPub,
+    });
+  }
+
+  if (writes.length > 0) {
+    await applyRepoWrites(runtime, account, writes, site);
+  }
+
+  if (nextSyncedAvatarValue !== null) {
+    await runtime.db.execute(
+      "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES (?, ?, NULL)",
+      [PDS_SYNCED_AVATAR_URL_KEY, nextSyncedAvatarValue]
+    );
+  }
+
+  return writes.length > 0;
 }
 
 export async function publishPostToEmbeddedPds(

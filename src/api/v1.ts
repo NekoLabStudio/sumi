@@ -38,6 +38,7 @@ import { renderMarkdown } from "../content/markdown.js";
 import { extractMediaKeysFromPost, extractMediaKeysFromText, pruneUnusedMediaKeys } from "../media/cleanup.js";
 import { runScheduledTasks, scheduleNextAlarm, triggerPostDeletedHooks, triggerPostPublishedHooks } from "../jobs/runner.js";
 import { ensurePdsRelayAnnouncedOnce } from "../pds/repo.js";
+import { syncPdsProfileFromSite } from "../pds/bridge.js";
 
 export async function handleHealth(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
@@ -92,6 +93,7 @@ export async function handleMigrate(c: AppContext): Promise<Response> {
     const origin = new URL(c.req.url).origin;
     const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
     await ensurePdsRelayAnnouncedOnce(runtime, site, origin);
+    await syncPdsProfileFromSite(runtime, site, { fallbackOrigin: origin });
   } catch {
     // Non-fatal: never block schema migrations on external relay availability
   }
@@ -335,6 +337,13 @@ export async function handleUpdateSiteApi(c: AppContext): Promise<Response> {
   }
   if (previous.avatar && previous.avatar !== updated.avatar) {
     await pruneUnusedMediaKeys(runtime, extractMediaKeysFromText(previous.avatar));
+  }
+  if (updated.features.atprotoPds) {
+    try {
+      await syncPdsProfileFromSite(runtime, updated, { fallbackOrigin: origin });
+    } catch {
+      // Non-fatal: site settings are already persisted
+    }
   }
   return c.json({
     ...updated,
@@ -607,6 +616,13 @@ export async function handleCompleteOnboardingApi(c: AppContext): Promise<Respon
   const site = Object.keys(patch).length > 0
     ? await updateSiteSettings(runtime.db, patch, runtime.config.siteUrl ?? origin)
     : existingSite;
+  if (site.features.atprotoPds) {
+    try {
+      await syncPdsProfileFromSite(runtime, site, { fallbackOrigin: origin });
+    } catch {
+      // Non-fatal
+    }
+  }
   await setOnboardingCompleted(runtime.db, true);
   return c.json({ ok: true, site });
 }

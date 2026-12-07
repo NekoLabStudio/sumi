@@ -2,6 +2,7 @@ import type { AppContext } from "../core/context.js";
 import { SUMI_VERSION } from "../env.js";
 import { hasScope, resolveAuth, type AuthContext } from "../auth/middleware.js";
 import { getSiteSettings, updateSiteSettings, type SiteSettingsPatch } from "../db/site.js";
+import { syncPdsProfileFromSite } from "../pds/bridge.js";
 import {
   createPost,
   getPostById,
@@ -132,6 +133,13 @@ const WEB_MCP_TOOLS: McpToolDefinition<WebMcpContext>[] = [
       }
 
       const updated = await updateSiteSettings(runtime.db, patch, runtime.config.siteUrl ?? ctx.origin);
+      if (updated.features.atprotoPds) {
+        try {
+          await syncPdsProfileFromSite(runtime, updated, { fallbackOrigin: ctx.origin });
+        } catch {
+          // Non-fatal
+        }
+      }
       return mcpJson({
         title: updated.title,
         description: updated.description,
