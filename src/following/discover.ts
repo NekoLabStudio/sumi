@@ -1,6 +1,7 @@
 import type { SumiRuntime } from "../ports/index.js";
 import { safeHttpUrl } from "../content/safe-html.js";
 import { readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
+import { fetchSignedActivityPubDocument } from "../activitypub/federation.js";
 
 const AP_ACCEPT = 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"';
 const ACTOR_TYPES = new Set(["Person", "Service", "Organization", "Group", "Application"]);
@@ -150,6 +151,14 @@ export async function fetchActivityPubActor(
   actorUri: string,
   extra: { handle?: string | null; siteUrl?: string | null; feedUrl?: string | null } = {}
 ): Promise<DiscoveredActivityPubTarget | null> {
+  try {
+    const signed = await fetchSignedActivityPubDocument(runtime, actorUri);
+    if (signed) {
+      return actorJsonToTarget(signed as RawActorJson, extra);
+    }
+  } catch {
+    // Fall back to unsigned fetch when signing is unavailable or the site has no AP keys yet
+  }
   const res = await fetchJsonWithAccept(runtime, actorUri, AP_ACCEPT);
   if (!res.ok || !res.data || typeof res.data !== "object") return null;
   return actorJsonToTarget(res.data as RawActorJson, extra);

@@ -300,6 +300,7 @@ export function inferWebmentionNetwork(
   if (wm.sourceProvider === "mastodon") return "Mastodon";
   if (wm.sourceProvider === "pixelfed") return "Pixelfed";
   if (wm.sourceProvider === "flickr") return "Flickr";
+  if (wm.sourceProvider === "activitypub") return "Fediverse";
   const raw = (wm.sourceUrl || "").trim();
   if (raw.startsWith("at://")) {
     return hasPdsPost ? "Atmosphere" : "Bluesky";
@@ -333,7 +334,7 @@ export function inferWebmentionNetwork(
     }
     if (
       /^\/@[^/]+\/\d+/.test(parsed.pathname) ||
-      /^\/users\/[^/]+\/statuses\//.test(parsed.pathname) ||
+      /^\/(?:ap\/)?users\/[^/]+\/statuses\//.test(parsed.pathname) ||
       /^\/notes\//.test(parsed.pathname) ||
       /^\/objects\//.test(parsed.pathname) ||
       /^\/p\/[^/]+\/\d+/.test(parsed.pathname)

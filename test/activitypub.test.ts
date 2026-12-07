@@ -448,6 +448,171 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     expect(jobs.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("signs actor fetches on shared /inbox so replies from Authorized Fetch instances (like mastodon.social) are accepted", async () => {
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        features: { activitypub: true },
+        activitypubConfig: { handle: "feralfeedback" },
+      }),
+    });
+
+    const postRes = await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        markdown: "Test1\n\nTest 2\n\nTest3",
+        publishedAt: "2026-12-07T20:30:00.000Z",
+      }),
+    });
+    expect(postRes.status).toBe(201);
+    const post = (await postRes.json()) as { id: string; urlPath: string };
+
+    const mastodonKey = await generateRsaActorKey();
+    const actorUri = "https://mastodon.social/ap/users/115487472395213241";
+    const statusUri = `${actorUri}/statuses/117747213210898748`;
+    const statusHtmlUrl = "https://mastodon.social/@ivo_nunes/117747213210898748";
+    const fetchedSignatures: Array<{ url: string; signature: string | null }> = [];
+
+    await h.setMockFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      const signature = headers.get("signature");
+      fetchedSignatures.push({ url, signature });
+
+      // Simulate Mastodon Authorized Fetch: reject unsigned GETs with 401
+      if (url === actorUri || url === statusUri) {
+        if (!signature || !signature.includes('keyId="https://example.test/users/feralfeedback#main-key"')) {
+          return new Response(JSON.stringify({ error: "Request not signed" }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          });
+        }
+      }
+
+      if (url === actorUri) {
+        return new Response(
+          JSON.stringify({
+            "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+            id: actorUri,
+            type: "Person",
+            preferredUsername: "ivo_nunes",
+            name: "Ivo Nunes",
+            url: "https://mastodon.social/@ivo_nunes",
+            inbox: `${actorUri}/inbox`,
+            icon: {
+              type: "Image",
+              mediaType: "image/jpeg",
+              url: "https://files.mastodon.social/accounts/avatars/ivo.jpg",
+            },
+            publicKey: {
+              id: `${actorUri}#main-key`,
+              owner: actorUri,
+              publicKeyPem: mastodonKey.publicKeyPem,
+            },
+          }),
+          { headers: { "content-type": "application/activity+json" } }
+        );
+      }
+
+      if (url === statusUri) {
+        return new Response(
+          JSON.stringify({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            id: statusUri,
+            type: "Note",
+            attributedTo: actorUri,
+            inReplyTo: `https://example.test/users/feralfeedback/notes/${post.id}`,
+            url: statusHtmlUrl,
+            published: "2026-12-07T21:45:00Z",
+            content: "<p>@feralfeedback test</p>",
+          }),
+          { headers: { "content-type": "application/activity+json" } }
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Deliver the Create(Note) reply to the SHARED inbox (/inbox), just like Mastodon does
+    const replyReq = await signInboxPost("/inbox", `${actorUri}#main-key`, mastodonKey.privateKey, {
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: `${statusUri}/activity`,
+      type: "Create",
+      actor: actorUri,
+      published: "2026-12-07T21:45:00Z",
+      to: ["https://www.w3.org/ns/activitystreams#Public"],
+      cc: ["https://example.test/users/feralfeedback"],
+      object: {
+        id: statusUri,
+        type: "Note",
+        attributedTo: actorUri,
+        inReplyTo: `https://example.test/users/feralfeedback/notes/${post.id}`,
+        url: statusHtmlUrl,
+        published: "2026-12-07T21:45:00Z",
+        content: "<p>@feralfeedback test</p>",
+      },
+    });
+
+    const inboxRes = await h.request("/inbox", replyReq);
+    expect(inboxRes.status, await inboxRes.text()).toBe(202);
+    await h.runScheduled();
+
+    // Verify Sumi signed its GET request to mastodon.social with its actor key
+    expect(
+      fetchedSignatures.some(
+        (entry) =>
+          entry.url === actorUri &&
+          entry.signature !== null &&
+          entry.signature.includes('keyId="https://example.test/users/feralfeedback#main-key"')
+      )
+    ).toBe(true);
+
+    // Verify the reply was stored in webmentions with sourceProvider = "activitypub"
+    const wmRes = await h.request("/api/v1/webmentions", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(wmRes.status).toBe(200);
+    const wmJson = (await wmRes.json()) as {
+      items: Array<{
+        postId: string | null;
+        sourceUrl: string;
+        sourceProvider: string | null;
+        authorName: string | null;
+        authorUrl: string | null;
+        contentText: string | null;
+      }>;
+    };
+    expect(wmJson.items).toHaveLength(1);
+    expect(wmJson.items[0]?.postId).toBe(post.id);
+    expect(wmJson.items[0]?.sourceUrl).toBe(statusHtmlUrl);
+    expect(wmJson.items[0]?.sourceProvider).toBe("activitypub");
+    expect(wmJson.items[0]?.authorName).toBe("Ivo Nunes");
+    expect(wmJson.items[0]?.authorUrl).toBe("https://mastodon.social/@ivo_nunes");
+    expect(wmJson.items[0]?.contentText).toContain("@feralfeedback test");
+
+    // Verify replying back to an Authorized Fetch Mastodon status also signs the remote object lookup
+    const outReplyRes = await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        kind: "reply",
+        inReplyTo: statusUri,
+        markdown: "Got your reply!",
+      }),
+    });
+    expect(outReplyRes.status).toBe(201);
+    expect(
+      fetchedSignatures.some(
+        (entry) =>
+          entry.url === statusUri &&
+          entry.signature !== null &&
+          entry.signature.includes('keyId="https://example.test/users/feralfeedback#main-key"')
+      )
+    ).toBe(true);
+  });
+
   it("allows renaming the ActivityPub handle before federation and locks it once posts or followers exist", async () => {
     // Enable AP with initial handle — unlocked while 0 followers, 0 federated posts, 0 AP follows
     const initRes = await h.request("/api/v1/site", {

@@ -460,4 +460,60 @@ describe("Following discovery, reciprocity, site tags and migrations", () => {
     expect(status.capabilities.features.feedSync).toBe(true);
     expect(status.site.features.feedSync).toBe(true);
   });
+
+  it("signs actor fetches when following an Authorized Fetch ActivityPub handle", async () => {
+    await enableBothProtocols();
+
+    const actorUri = "https://mastodon.social/ap/users/115487472395213241";
+    let sawSignedActorFetch = false;
+
+    await h.setMockFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      if (url.startsWith("https://mastodon.social/.well-known/webfinger")) {
+        return new Response(
+          JSON.stringify({
+            subject: "acct:ivo_nunes@mastodon.social",
+            links: [{ rel: "self", type: "application/activity+json", href: actorUri }],
+          }),
+          { headers: { "content-type": "application/jrd+json" } }
+        );
+      }
+      if (url === actorUri) {
+        const sig = headers.get("signature");
+        if (!sig || !sig.includes('keyId="https://ivonunes.uk/users/ivo#main-key"')) {
+          return new Response(JSON.stringify({ error: "Request not signed" }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        sawSignedActorFetch = true;
+        return new Response(
+          JSON.stringify({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            id: actorUri,
+            type: "Person",
+            preferredUsername: "ivo_nunes",
+            name: "Ivo Nunes",
+            url: "https://mastodon.social/@ivo_nunes",
+            inbox: `${actorUri}/inbox`,
+          }),
+          { headers: { "content-type": "application/activity+json" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await h.request("/api/v1/following", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ handle: "@ivo_nunes@mastodon.social" }),
+    });
+    expect(res.status).toBe(201);
+    expect(sawSignedActorFetch).toBe(true);
+    const json = (await res.json()) as {
+      items: Array<{ kind: string; targetId: string; handle: string }>;
+    };
+    expect(json.items.some((f) => f.kind === "activitypub" && f.targetId === actorUri)).toBe(true);
+  });
 });

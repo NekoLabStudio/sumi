@@ -368,6 +368,13 @@ function createSharedBuilder() {
 
   builder
     .setInboxListeners("/users/{identifier}/inbox", "/inbox")
+    .setSharedKeyDispatcher(async (ctx) => {
+      const runtime = ctx.data;
+      const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
+      if (!site.features.activitypub) return null;
+      const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
+      return { identifier: handle };
+    })
     .on(Follow, async (ctx, follow) => {
       const runtime = ctx.data;
       const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
@@ -504,6 +511,7 @@ function createSharedBuilder() {
         targetUrl: replyTarget.targetUrl,
         sourceUrl,
         parentSourceUrl: replyTarget.parentSourceUrl,
+        sourceProvider: "activitypub",
         kind: "reply",
         authorName: actor?.name?.toString() ?? actor?.preferredUsername?.toString() ?? null,
         authorUrl,
@@ -596,34 +604,57 @@ export async function buildFederationForSite(
 
   const makeRuntimeDocumentLoader =
     (identity?: { keyId: URL; privateKey: CryptoKey }) => async (url: string) => {
-      const fetchUrl = url.split("#")[0] || url;
-      if (!isSafePublicUrl(fetchUrl)) {
-        throw new Error(`Blocked unsafe ActivityPub document URL: ${fetchUrl}`);
+      const maxRedirects = 4;
+      let currentUrl = url.split("#")[0] || url;
+
+      for (let hop = 0; hop <= maxRedirects; hop++) {
+        if (!isSafePublicUrl(currentUrl)) {
+          throw new Error(`Blocked unsafe ActivityPub document URL: ${currentUrl}`);
+        }
+        let req = new Request(currentUrl, {
+          headers: {
+            accept:
+              'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams", application/json',
+          },
+        });
+        if (identity) {
+          req = await signRequest(req, identity.privateKey, identity.keyId);
+        }
+        const res = await safePublicFetch(
+          runtime,
+          req.url,
+          { method: req.method, headers: req.headers, redirect: "manual" },
+          { timeoutMs: 10_000, maxRedirects: 0 }
+        );
+        const isRedirect =
+          res.status === 301 ||
+          res.status === 302 ||
+          res.status === 303 ||
+          res.status === 307 ||
+          res.status === 308;
+        if (isRedirect) {
+          if (hop >= maxRedirects) {
+            throw new Error(`Too many redirects fetching ActivityPub document ${url}`);
+          }
+          const location = res.headers.get("location");
+          if (!location) {
+            throw new Error(`Failed to fetch remote ActivityPub document ${url} (${res.status})`);
+          }
+          currentUrl = new URL(location, currentUrl).toString().split("#")[0]!;
+          continue;
+        }
+        if (!res.ok) {
+          throw new Error(`Failed to fetch remote ActivityPub document ${url} (${res.status})`);
+        }
+        const text = await readResponseTextWithLimit(res, 2 * 1024 * 1024);
+        return {
+          contextUrl: null,
+          documentUrl: res.url || currentUrl,
+          document: JSON.parse(text),
+        };
       }
-      let req = new Request(fetchUrl, {
-        headers: {
-          accept:
-            'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams", application/json',
-        },
-      });
-      if (identity) {
-        req = await signRequest(req, identity.privateKey, identity.keyId);
-      }
-      const res = await safePublicFetch(
-        runtime,
-        req.url,
-        { method: req.method, headers: req.headers },
-        { timeoutMs: 10_000, maxRedirects: 4 }
-      );
-      if (!res.ok) {
-        throw new Error(`Failed to fetch remote ActivityPub document ${url} (${res.status})`);
-      }
-      const text = await readResponseTextWithLimit(res, 2 * 1024 * 1024);
-      return {
-        contextUrl: null,
-        documentUrl: res.url || fetchUrl,
-        document: JSON.parse(text),
-      };
+
+      throw new Error(`Too many redirects fetching ActivityPub document ${url}`);
     };
 
   return SHARED_BUILDER.build({
@@ -638,6 +669,28 @@ export async function buildFederationForSite(
     authenticatedDocumentLoaderFactory: (identity) => makeRuntimeDocumentLoader(identity),
     contextLoaderFactory: () => getDocumentLoader({ allowPrivateAddress: false }),
   });
+}
+
+/**
+ * Fetches an ActivityPub JSON-LD document, HTTP-signing the GET request with
+ * this site's ActivityPub actor key when ActivityPub is enabled so Authorized
+ * Fetch servers (such as mastodon.social) accept the request.
+ */
+export async function fetchSignedActivityPubDocument(
+  runtime: SumiRuntime,
+  url: string,
+  fallbackOrigin?: string
+): Promise<Record<string, unknown> | null> {
+  const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? fallbackOrigin ?? "");
+  const origin = (site.url || fallbackOrigin || "").replace(/\/+$/, "");
+  if (!site.features.activitypub || !origin) return null;
+  const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
+  const federation = await buildFederationForSite(runtime, site, origin);
+  const ctx = federation.createContext(new URL(origin), runtime);
+  const documentLoader = await ctx.getDocumentLoader({ identifier: handle });
+  const loaded = await documentLoader(url);
+  if (!loaded.document || typeof loaded.document !== "object") return null;
+  return loaded.document as Record<string, unknown>;
 }
 
 let apHooksRegistered = false;
@@ -676,9 +729,10 @@ export function registerActivityPubHooks(): void {
         return;
       }
       try {
-        const remoteObj = await ctx.lookupObject(new URL(post.inReplyTo));
+        const documentLoader = await ctx.getDocumentLoader({ identifier: handle });
+        const remoteObj = await ctx.lookupObject(new URL(post.inReplyTo), { documentLoader });
         if (remoteObj && "getAttribution" in remoteObj && typeof remoteObj.getAttribution === "function") {
-          const author = await remoteObj.getAttribution();
+          const author = await remoteObj.getAttribution({ documentLoader });
           if (author && "inboxId" in author && author.inboxId) {
             await ctx.sendActivity({ identifier: handle }, author as Recipient, create);
           }
@@ -737,9 +791,10 @@ export function registerActivityPubHooks(): void {
         return;
       }
       try {
-        const remoteObj = await ctx.lookupObject(new URL(post.inReplyTo));
+        const documentLoader = await ctx.getDocumentLoader({ identifier: handle });
+        const remoteObj = await ctx.lookupObject(new URL(post.inReplyTo), { documentLoader });
         if (remoteObj && "getAttribution" in remoteObj && typeof remoteObj.getAttribution === "function") {
-          const author = await remoteObj.getAttribution();
+          const author = await remoteObj.getAttribution({ documentLoader });
           if (author && "inboxId" in author && author.inboxId) {
             await ctx.sendActivity({ identifier: handle }, author as Recipient, delActivity);
           }
@@ -952,22 +1007,15 @@ export async function handleIncomingActivityPubMove(
     return { moved: false, reason: "not_following" };
   }
 
-  // Fetch the new target actor and verify bidirectional `alsoKnownAs` proof
+  // Fetch the new target actor with a signed GET so Authorized Fetch instances
+  // (such as mastodon.social) accept the request, then verify bidirectional `alsoKnownAs`.
   let targetJson: Record<string, unknown>;
   try {
-    const res = await safePublicFetch(
-      runtime,
-      input.targetUri,
-      {
-        headers: {
-          accept: 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams", application/json',
-        },
-      },
-      { timeoutMs: 10_000, maxRedirects: 4 }
-    );
-    if (!res.ok) return { moved: false, reason: "target_fetch_failed" };
-    const text = await readResponseTextWithLimit(res, 256 * 1024);
-    targetJson = JSON.parse(text) as Record<string, unknown>;
+    const loaded = await fetchSignedActivityPubDocument(runtime, input.targetUri, input.fallbackOrigin);
+    if (!loaded) {
+      return { moved: false, reason: "target_fetch_failed" };
+    }
+    targetJson = loaded;
   } catch {
     return { moved: false, reason: "target_fetch_failed" };
   }
