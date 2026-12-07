@@ -1,0 +1,223 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createTestHarness, type TestHarness } from "./setup.js";
+import { computeBufferFreshness } from "../src/syndication/credentials.js";
+
+describe("Buffer OAuth 2.0 + PKCE and single-use rotating refresh tokens", () => {
+  let h!: TestHarness;
+  let adminToken = "";
+
+  beforeEach(async () => {
+    h = await createTestHarness();
+    adminToken = await h.createAdminToken();
+  });
+
+  afterEach(async () => {
+    await h.setMockFetch(null);
+    await h.cleanup();
+  });
+
+  async function readBufferCreds(): Promise<Record<string, string>> {
+    const row = await h.firstDb<{ credentials_json: string }>(
+      "SELECT credentials_json FROM syndication_credentials WHERE provider = 'buffer'"
+    );
+    return row ? (JSON.parse(row.credentials_json) as Record<string, string>) : {};
+  }
+
+  it("stores Buffer OAuth credentials, marks freshness as fresh beyond 1 year and rotates refresh tokens atomically on concurrent refreshes", async () => {
+    let refreshCalls = 0;
+    let lastUsedRefreshToken = "";
+    let lastBearerSeen = "";
+
+    await h.setMockFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url === "https://api.buffer.com") {
+        const headers = new Headers(init?.headers);
+        lastBearerSeen = headers.get("authorization") ?? "";
+        if (lastBearerSeen === "Bearer expired-access-token") {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              account: {
+                organizations: [
+                  {
+                    channels: [
+                      {
+                        id: "ch_1",
+                        service: "twitter",
+                        name: "@ivonunes",
+                        displayName: "Ivo",
+                        isDisconnected: false,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      if (url === "https://auth.buffer.com/token") {
+        refreshCalls += 1;
+        const body = new URLSearchParams(String(init?.body ?? ""));
+        lastUsedRefreshToken = body.get("refresh_token") ?? "";
+        // Small async delay to test concurrent lock deduplication
+        await new Promise((r) => setTimeout(r, 15));
+        return new Response(
+          JSON.stringify({
+            access_token: `fresh-access-${refreshCalls}`,
+            refresh_token: `rotated-refresh-${refreshCalls}`,
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      return new Response("Not found", { status: 404 });
+    });
+
+    // 1. Connect via OAuth token payload (e.g. handed off from Inkstead)
+    const putRes = await h.request("/api/v1/syndication/providers/buffer", {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        accessToken: "initial-access-token",
+        refreshToken: "initial-refresh-token",
+        clientId: "buffer-public-client",
+        expiresIn: 3600,
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const putData = (await putRes.json()) as {
+      ok: boolean;
+      authType: string;
+      freshness: { status: string };
+      channels: Array<{ target: string }>;
+    };
+    expect(putData.authType).toBe("oauth");
+    expect(putData.freshness.status).toBe("fresh");
+    expect(putData.channels[0]?.target).toBe("buffer:x");
+
+    // 2. Verify OAuth never triggers the 365-day personal API key expiry warning
+    const twoYearsAgo = new Date(Date.now() - 730 * 24 * 60 * 60 * 1000).toISOString();
+    expect(computeBufferFreshness(twoYearsAgo, Date.now(), { authType: "oauth", refreshToken: "r" }).status).toBe("fresh");
+    expect(computeBufferFreshness(twoYearsAgo, Date.now(), { apiKey: "legacy-key" }).status).toBe("expired");
+
+    // 3. Simulate an expired access token and fire TWO concurrent channel requests:
+    // Buffer single-use refresh lock must collapse both into ONE /token refresh!
+    const credsBefore = await readBufferCreds();
+    const expiredCreds = {
+      ...credsBefore,
+      accessToken: "expired-access-token",
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      lastRefreshedAt: new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    await h.executeDb(
+      "UPDATE syndication_credentials SET credentials_json = ?, connected_at = ? WHERE provider = 'buffer'",
+      [JSON.stringify(expiredCreds), twoYearsAgo]
+    );
+
+    const [c1, c2] = await Promise.all([
+      h.request("/api/v1/syndication/buffer/channels", {
+        headers: { authorization: `Bearer ${adminToken}` },
+      }),
+      h.request("/api/v1/syndication/buffer/channels", {
+        headers: { authorization: `Bearer ${adminToken}` },
+      }),
+    ]);
+    expect(c1.status).toBe(200);
+    expect(c2.status).toBe(200);
+    expect(refreshCalls).toBe(1);
+    expect(lastUsedRefreshToken).toBe("initial-refresh-token");
+    expect(lastBearerSeen).toBe("Bearer fresh-access-1");
+
+    const credsAfter = await readBufferCreds();
+    expect(credsAfter.accessToken).toBe("fresh-access-1");
+    expect(credsAfter.refreshToken).toBe("rotated-refresh-1");
+
+    // 4. Proactive scheduled refresh triggers after >= 14 days idle and rotates again
+    const fifteenDaysLater = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString();
+    const cronSummary = await h.runScheduled(fifteenDaysLater);
+    expect(cronSummary.bufferTokenRefreshed).toBe(true);
+    expect(refreshCalls).toBe(2);
+    expect(lastUsedRefreshToken).toBe("rotated-refresh-1");
+
+    const credsAfterProactive = await readBufferCreds();
+    expect(credsAfterProactive.refreshToken).toBe("rotated-refresh-2");
+  });
+
+  it("completes server-side Buffer OAuth 2.0 + PKCE web flow when BUFFER_CLIENT_ID is supplied", async () => {
+    let tokenRequestParams: URLSearchParams | null = null;
+
+    await h.setMockFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://auth.buffer.com/token") {
+        tokenRequestParams = new URLSearchParams(String(init?.body ?? ""));
+        return new Response(
+          JSON.stringify({
+            access_token: "web-oauth-access",
+            refresh_token: "web-oauth-refresh",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (url === "https://api.buffer.com") {
+        return new Response(
+          JSON.stringify({
+            data: { account: { organizations: [{ channels: [] }] } },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    // Establish admin session cookie for OAuth callback
+    const sessionRes = await h.request("/auth/session", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: adminToken }),
+    });
+    const cookiePair = sessionRes.headers.get("set-cookie")!.split(";")[0]!;
+
+    const startRes = await h.request("/api/v1/syndication/oauth/buffer/start", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ clientId: "web-buffer-client" }),
+    });
+    expect(startRes.status).toBe(200);
+    const startData = (await startRes.json()) as { authorizeUrl: string };
+    const authUrl = new URL(startData.authorizeUrl);
+    expect(authUrl.origin + authUrl.pathname).toBe("https://auth.buffer.com/auth");
+    expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authUrl.searchParams.get("scope")).toContain("offline_access");
+    const state = authUrl.searchParams.get("state")!;
+    expect(state).toBeTruthy();
+
+    const cbRes = await h.request(
+      `/admin/social/oauth/buffer/callback?code=buffer-auth-code&state=${encodeURIComponent(state)}`,
+      { headers: { cookie: cookiePair } }
+    );
+    expect(cbRes.status).toBe(302);
+    expect(cbRes.headers.get("location")).toBe("/admin/social?connected=buffer");
+    expect(tokenRequestParams).not.toBeNull();
+    expect(tokenRequestParams!.get("code")).toBe("buffer-auth-code");
+    expect(tokenRequestParams!.get("code_verifier")).toBeTruthy();
+
+    const stored = await readBufferCreds();
+    expect(stored.authType).toBe("oauth");
+    expect(stored.accessToken).toBe("web-oauth-access");
+    expect(stored.refreshToken).toBe("web-oauth-refresh");
+  });
+});

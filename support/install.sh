@@ -16,7 +16,7 @@ Usage:
 
 Options:
   --dir DIR          Install directory. Defaults to /usr/local/bin.
-  --version VERSION  Install launcher from a specific Sumi release.
+  --version VERSION  Install a specific Sumi release (for example 3.0.0).
   --repository REPO  GitHub repository. Defaults to NekoLabStudio/sumi.
   --help             Show this help.
 EOF
@@ -86,7 +86,46 @@ fetch_stdout() {
   fi
 }
 
+detect_asset() {
+  OS="$(uname -s)"
+  ARCH="$(uname -m)"
+  case "$OS" in
+    Darwin)
+      case "$ARCH" in
+        arm64|aarch64) printf '%s\n' "sumi-darwin-arm64" ;;
+        *)
+          echo "Unsupported macOS architecture: $ARCH (Apple Silicon arm64 is supported)." >&2
+          exit 1
+          ;;
+      esac
+      ;;
+    Linux)
+      case "$ARCH" in
+        x86_64|amd64) printf '%s\n' "sumi-linux-x64" ;;
+        arm64|aarch64) printf '%s\n' "sumi-linux-arm64" ;;
+        *)
+          echo "Unsupported Linux architecture: $ARCH (x86_64 and arm64 are supported)." >&2
+          exit 1
+          ;;
+      esac
+      ;;
+    *)
+      echo "Unsupported operating system: $OS (macOS and Linux are supported)." >&2
+      exit 1
+      ;;
+  esac
+}
+
 latest_version() {
+  if [ "$REPOSITORY" = "NekoLabStudio/sumi" ]; then
+    MANIFEST="$(fetch_stdout "https://oss.nekolab.studio/sumi/latest.json" 2>/dev/null || true)"
+    TAG="$(printf '%s\n' "$MANIFEST" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    TAG="${TAG#v}"
+    if [ -n "$TAG" ]; then
+      printf '%s\n' "$TAG"
+      return 0
+    fi
+  fi
   JSON="$(fetch_stdout "https://api.github.com/repos/$REPOSITORY/releases/latest")"
   TAG="$(printf '%s\n' "$JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   TAG="${TAG#v}"
@@ -98,12 +137,12 @@ latest_version() {
 }
 
 checksum_for_asset() {
-  VERSION="$1"
-  ASSET="$2"
-  SUMS_URL="https://github.com/$REPOSITORY/releases/download/v$VERSION/sumi-v$VERSION-SHA256SUMS"
-  CHECKSUM="$(fetch_stdout "$SUMS_URL" | awk -v asset="$ASSET" '$2 == asset { print $1; exit }')"
+  REL_VER="$1"
+  ASSET_NAME="$2"
+  SUMS_URL="https://github.com/$REPOSITORY/releases/download/v$REL_VER/SHA256SUMS.txt"
+  CHECKSUM="$(fetch_stdout "$SUMS_URL" | awk -v asset="$ASSET_NAME" '{ f=$2; sub(/^\*/, "", f); if (f == asset) { print $1; exit } }')"
   if [ -z "$CHECKSUM" ]; then
-    echo "Could not find checksum for $ASSET in Sumi $VERSION." >&2
+    echo "Could not find checksum for $ASSET_NAME in Sumi $REL_VER." >&2
     exit 1
   fi
   printf '%s\n' "$CHECKSUM"
@@ -159,8 +198,21 @@ install_file() {
   exit 1
 }
 
+ASSET="$(detect_asset)"
 if [ "$VERSION" = "latest" ]; then
   VERSION="$(latest_version)"
+fi
+
+# Validate repository and version strictly before constructing release URLs
+case "$REPOSITORY" in
+  *[!A-Za-z0-9_./-]*|*..*|""|/*|*/)
+    echo "Invalid repository: $REPOSITORY" >&2
+    exit 1
+    ;;
+esac
+if ! printf '%s\n' "$VERSION" | grep -Eq '^3\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+  echo "Invalid Sumi version: $VERSION" >&2
+  exit 1
 fi
 
 TMPDIR_ROOT="${TMPDIR:-/tmp}"
@@ -170,20 +222,51 @@ cleanup() {
 }
 trap cleanup 0 1 2 15
 
-ASSET="$BIN_NAME-v$VERSION"
-LAUNCHER="$TMPDIR_PATH/$BIN_NAME"
-ASSET_URL="https://github.com/$REPOSITORY/releases/download/v$VERSION/$ASSET"
+DOWNLOAD_PATH="$TMPDIR_PATH/$BIN_NAME"
+SUMS_PATH="$TMPDIR_PATH/SHA256SUMS.txt"
+SIG_B64_PATH="$TMPDIR_PATH/SHA256SUMS.txt.sig"
+SIG_BIN_PATH="$TMPDIR_PATH/SHA256SUMS.txt.sig.bin"
+PUBKEY_PATH="$TMPDIR_PATH/sumi-release.pub.pem"
 
-echo "Downloading Sumi launcher $VERSION..." >&2
-fetch_to_file "$ASSET_URL" "$LAUNCHER"
-verify_checksum "$LAUNCHER" "$(checksum_for_asset "$VERSION" "$ASSET")"
-chmod +x "$LAUNCHER"
+BASE_URL="https://github.com/$REPOSITORY/releases/download/v$VERSION"
+ASSET_URL="$BASE_URL/$ASSET"
 
-install_file "$LAUNCHER" "$INSTALL_DIR/$BIN_NAME"
+echo "Downloading Sumi $VERSION ($ASSET)..." >&2
+fetch_to_file "$ASSET_URL" "$DOWNLOAD_PATH"
+fetch_to_file "$BASE_URL/SHA256SUMS.txt" "$SUMS_PATH"
+
+if [ "$REPOSITORY" = "NekoLabStudio/sumi" ] && command -v openssl >/dev/null 2>&1; then
+  if openssl pkeyutl -help 2>&1 | grep -q -- "-rawin"; then
+    fetch_to_file "$BASE_URL/SHA256SUMS.txt.sig" "$SIG_B64_PATH"
+    openssl base64 -d -A -in "$SIG_B64_PATH" -out "$SIG_BIN_PATH" 2>/dev/null || openssl base64 -d -in "$SIG_B64_PATH" -out "$SIG_BIN_PATH"
+    cat >"$PUBKEY_PATH" <<'EOF'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEARnCzkjWc3l6tf8OIR088mUPv+U4QnAkZPWotAcOhKds=
+-----END PUBLIC KEY-----
+EOF
+    if ! openssl pkeyutl -verify -pubin -inkey "$PUBKEY_PATH" -rawin -in "$SUMS_PATH" -sigfile "$SIG_BIN_PATH" >/dev/null 2>&1; then
+      echo "Release signature verification failed for Sumi $VERSION." >&2
+      exit 1
+    fi
+  fi
+fi
+
+CHECKSUM="$(awk -v asset="$ASSET" '{ f=$2; sub(/^\*/, "", f); if (f == asset) { print $1; exit } }' "$SUMS_PATH")"
+if [ -z "$CHECKSUM" ]; then
+  echo "Could not find checksum for $ASSET in Sumi $VERSION." >&2
+  exit 1
+fi
+verify_checksum "$DOWNLOAD_PATH" "$CHECKSUM"
+chmod +x "$DOWNLOAD_PATH"
+
+install_file "$DOWNLOAD_PATH" "$INSTALL_DIR/$BIN_NAME"
 
 cat <<EOF
-Installed Sumi launcher $VERSION to $INSTALL_DIR/$BIN_NAME.
+Installed Sumi $VERSION to $INSTALL_DIR/$BIN_NAME.
 
-Create a site:
-  sumi init my-site
+Start a self-hosted site:
+  sumi serve --data-dir ./data --site-url https://example.com
+
+Or deploy to Cloudflare Workers:
+  sumi deploy
 EOF

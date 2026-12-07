@@ -1,0 +1,556 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { signRequest } from "@fedify/fedify";
+import { createTestHarness, type TestHarness } from "./setup.js";
+
+async function generateRsaActorKey(): Promise<{ privateKey: CryptoKey; publicKeyPem: string }> {
+  const kp = (await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"]
+  )) as CryptoKeyPair;
+  const spki = new Uint8Array((await crypto.subtle.exportKey("spki", kp.publicKey)) as ArrayBuffer);
+  let bin = "";
+  for (let i = 0; i < spki.length; i++) bin += String.fromCharCode(spki[i]!);
+  const b64 = btoa(bin).replace(/(.{64})/g, "$1\n").trim();
+  return {
+    privateKey: kp.privateKey,
+    publicKeyPem: `-----BEGIN PUBLIC KEY-----\n${b64}\n-----END PUBLIC KEY-----`,
+  };
+}
+
+async function signInboxPost(
+  path: string,
+  keyId: string,
+  privateKey: CryptoKey,
+  activity: Record<string, unknown>
+): Promise<RequestInit> {
+  const body = JSON.stringify(activity);
+  const unsigned = new Request(`https://example.test${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/activity+json" },
+    body,
+  });
+  const signed = await signRequest(unsigned, privateKey, new URL(keyId));
+  const headers: Record<string, string> = {};
+  signed.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  return {
+    method: "POST",
+    headers,
+    body,
+  };
+}
+
+describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
+  let h!: TestHarness;
+  let token = "";
+
+  beforeEach(async () => {
+    h = await createTestHarness();
+    token = await h.createAdminToken();
+  });
+
+  afterEach(async () => {
+    await h.setMockFetch(null);
+    await h.cleanup();
+  });
+
+  it("serves WebFinger, NodeInfo, Actor profile with persisted RSA/Ed25519 keys and Note objects", async () => {
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        features: { activitypub: true },
+        activitypubConfig: { handle: "ivo", summary: "Indie writer." },
+      }),
+    });
+
+    const wfRes = await h.request(
+      "/.well-known/webfinger?resource=acct:ivo@example.test"
+    );
+    expect(wfRes.status).toBe(200);
+    const wf = (await wfRes.json()) as {
+      subject: string;
+      links: { rel: string; type?: string; href?: string }[];
+    };
+    expect(wf.subject).toBe("acct:ivo@example.test");
+    const selfLink = wf.links.find((l) => l.rel === "self");
+    expect(selfLink?.href).toBe("https://example.test/users/ivo");
+
+    const nodeInfoRes = await h.request("/.well-known/nodeinfo");
+    expect(nodeInfoRes.status).toBe(200);
+    const ni21Res = await h.request("/nodeinfo/2.1");
+    expect(ni21Res.status).toBe(200);
+    const ni21 = (await ni21Res.json()) as { software: { name: string } };
+    expect(ni21.software.name).toBe("sumi");
+
+    const actorRes = await h.request("/users/ivo", {
+      headers: { accept: "application/activity+json" },
+    });
+    expect(actorRes.status).toBe(200);
+    const actor = (await actorRes.json()) as {
+      id: string;
+      type: string;
+      preferredUsername: string;
+      inbox: string;
+      outbox: string;
+      followers: string;
+      publicKey?: { publicKeyPem?: string };
+      attachment?:
+        | { type?: string; name?: string; value?: string }
+        | Array<{ type?: string; name?: string; value?: string }>;
+    };
+    expect(actor.id).toBe("https://example.test/users/ivo");
+    expect(actor.type).toBe("Person");
+    expect(actor.preferredUsername).toBe("ivo");
+    expect(actor.inbox).toBe("https://example.test/users/ivo/inbox");
+    expect(actor.publicKey?.publicKeyPem).toContain("BEGIN PUBLIC KEY");
+
+    const attachments = Array.isArray(actor.attachment)
+      ? actor.attachment
+      : actor.attachment
+        ? [actor.attachment]
+        : [];
+    const websiteField = attachments.find((a) => a.type === "PropertyValue" && a.name === "Website");
+    expect(websiteField?.value).toContain('href="https://example.test/"');
+    expect(websiteField?.value).toContain("example.test");
+    expect(websiteField?.value).toContain("me");
+
+    // Homepage emits matching rel="me" back to the Actor URI for Mastodon verification.
+    const homeHtml = await (await h.request("/", { headers: { accept: "text/html" } })).text();
+    expect(homeHtml).toContain('<link rel="me" href="https://example.test/users/ivo">');
+
+    // Verify keys were persisted in SQLite activitypub_keys (RSA + Ed25519)
+    const keys = await h.queryDb<{ key_type: string }>("SELECT key_type FROM activitypub_keys");
+    expect(keys.map((k) => k.key_type).sort()).toEqual(["Ed25519", "RSASSA-PKCS1-v1_5"]);
+  });
+
+  it("supports split-domain handles via both dual-domain hosting and WebFinger redirect", async () => {
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        url: "https://ivonunes.uk",
+        features: { activitypub: true },
+        activitypubConfig: { handle: "ivo", domain: "nunes.uk" },
+      }),
+    });
+
+    // Mode A: Dual-domain hosting (nunes.uk served directly by the same Sumi worker/server)
+    const dualWf = await h.request(
+      "https://nunes.uk/.well-known/webfinger?resource=acct:ivo@nunes.uk"
+    );
+    expect(dualWf.status).toBe(200);
+    const dualWfJson = (await dualWf.json()) as { subject: string; links: { rel: string; href?: string }[] };
+    expect(dualWfJson.subject).toBe("acct:ivo@nunes.uk");
+    expect(dualWfJson.links.find((l) => l.rel === "self")?.href).toBe("https://ivonunes.uk/users/ivo");
+
+    // Normal browser visit to nunes.uk redirects to ivonunes.uk
+    const visitSecondary = await h.request("https://nunes.uk/about?ref=fediverse");
+    expect(visitSecondary.status).toBe(302);
+    expect(visitSecondary.headers.get("location")).toBe("https://ivonunes.uk/about?ref=fediverse");
+
+    // Mode B: WebFinger redirect from nunes.uk to ivonunes.uk
+    const redirectWf = await h.request(
+      "https://ivonunes.uk/.well-known/webfinger?resource=acct:ivo@nunes.uk"
+    );
+    expect(redirectWf.status).toBe(200);
+    const redirectWfJson = (await redirectWf.json()) as { subject: string; links: { rel: string; href?: string }[] };
+    expect(redirectWfJson.subject).toBe("acct:ivo@nunes.uk");
+    expect(redirectWfJson.links.find((l) => l.rel === "self")?.href).toBe("https://ivonunes.uk/users/ivo");
+  });
+
+  it("federates titled articles as title + canonical link and untitled notes with full content and media", async () => {
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        features: { activitypub: true },
+        activitypubConfig: { handle: "ivo" },
+      }),
+    });
+
+    // Seed a follower so publishing enqueues an outbound ActivityPub delivery task
+    await h.executeDb(
+      `INSERT INTO activitypub_followers (actor_uri, inbox_uri, shared_inbox_uri, handle, name, accepted_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        "https://remote.example/users/alice",
+        "https://remote.example/users/alice/inbox",
+        "https://remote.example/inbox",
+        "alice",
+        "Alice",
+        new Date().toISOString(),
+      ]
+    );
+
+    const articleRes = await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "Deep Architecture",
+        markdown: "Paragraph one.\n\nParagraph two that should stay on the website.",
+        publishedAt: "2026-11-27T10:00:00.000Z",
+      }),
+    });
+    const article = (await articleRes.json()) as { id: string; urlPath: string };
+
+    const articleNoteRes = await h.request(`/users/ivo/notes/${article.id}`, {
+      headers: { accept: "application/activity+json" },
+    });
+    expect(articleNoteRes.status).toBe(200);
+    const articleNote = (await articleNoteRes.json()) as { content: string; url: string };
+    expect(articleNote.content).toContain("Deep Architecture");
+    expect(articleNote.content).toContain(`https://example.test${article.urlPath}`);
+    expect(articleNote.content).not.toContain("Paragraph two");
+
+    // Verify outbound delivery job was enqueued in SQLite
+    const queuedJobs = await h.queryDb<{ type: string }>(
+      "SELECT type FROM jobs WHERE type = 'activitypub:task'"
+    );
+    expect(queuedJobs.length).toBeGreaterThanOrEqual(1);
+
+    // Untitled note with photo federates full content and image attachment
+    const noteRes = await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        markdown: "Golden hour over the harbour.",
+        photos: [{ url: "/media/2026/11/harbour.jpg", alt: "Harbour at sunset" }],
+      }),
+    });
+    const notePost = (await noteRes.json()) as { id: string };
+
+    const noteObjRes = await h.request(`/users/ivo/notes/${notePost.id}`, {
+      headers: { accept: "application/activity+json" },
+    });
+    expect(noteObjRes.status).toBe(200);
+    const noteObj = (await noteObjRes.json()) as {
+      content: string;
+      attachment?: { type: string; url: string; name?: string } | Array<{ type: string; url: string; name?: string }>;
+    };
+    expect(noteObj.content).toContain("Golden hour over the harbour.");
+    const att = Array.isArray(noteObj.attachment) ? noteObj.attachment[0] : noteObj.attachment;
+    expect(att?.type).toBe("Image");
+    expect(att?.url).toBe("https://example.test/media/2026/11/harbour.jpg");
+
+    // Followers admin API
+    const followersRes = await h.request("/api/v1/activitypub/followers", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(followersRes.status).toBe(200);
+    const followersJson = (await followersRes.json()) as { total: number; items: { handle: string }[] };
+    expect(followersJson.total).toBe(1);
+    expect(followersJson.items[0]?.handle).toBe("alice");
+  });
+
+  it("handles incoming ActivityPub Move activities on /inbox for followed accounts and rejects spoofed moves without alsoKnownAs", async () => {
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        features: { activitypub: true },
+        activitypubConfig: { handle: "owner" },
+      }),
+    });
+
+    const aliceKey = await generateRsaActorKey();
+
+    // Seed an existing followed account on old.social
+    const now = "2026-11-01T10:00:00.000Z";
+    await h.executeDb(
+      `INSERT INTO following (
+        id, kind, role, target_id, handle, display_name, profile_url, feed_url, inbox_uri, activity_id, status, source, created_at, updated_at
+      ) VALUES (?, 'activitypub', 'standalone', ?, ?, ?, ?, ?, ?, ?, 'accepted', 'api', ?, ?)`,
+      [
+        "fol-move-1",
+        "https://old.social/users/alice",
+        "alice@old.social",
+        "Alice",
+        "https://old.social/@alice",
+        "https://old.social/@alice.rss",
+        "https://old.social/users/alice/inbox",
+        "https://example.test/users/owner#follow-orig",
+        now,
+        now,
+      ]
+    );
+
+    await h.setMockFetch(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://old.social/users/alice") {
+        return new Response(
+          JSON.stringify({
+            "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+            id: "https://old.social/users/alice",
+            type: "Person",
+            preferredUsername: "alice",
+            inbox: "https://old.social/users/alice/inbox",
+            publicKey: {
+              id: "https://old.social/users/alice#main-key",
+              owner: "https://old.social/users/alice",
+              publicKeyPem: aliceKey.publicKeyPem,
+            },
+          }),
+          { headers: { "content-type": "application/activity+json" } }
+        );
+      }
+      if (url === "https://spoof.social/users/evil") {
+        // Missing alsoKnownAs pointing back to old.social/users/alice!
+        return new Response(
+          JSON.stringify({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            id: "https://spoof.social/users/evil",
+            type: "Person",
+            preferredUsername: "evil",
+            inbox: "https://spoof.social/users/evil/inbox",
+            alsoKnownAs: [],
+          }),
+          { headers: { "content-type": "application/activity+json" } }
+        );
+      }
+      if (url === "https://new.social/users/alice") {
+        return new Response(
+          JSON.stringify({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            id: "https://new.social/users/alice",
+            type: "Person",
+            preferredUsername: "alice",
+            name: "Alice New",
+            url: "https://new.social/@alice",
+            inbox: "https://new.social/users/alice/inbox",
+            alsoKnownAs: ["https://old.social/users/alice"],
+          }),
+          { headers: { "content-type": "application/activity+json" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // 1. Spoofed move (target lacks alsoKnownAs) delivered to real /users/owner/inbox MUST be ignored
+    const spoofReq = await signInboxPost(
+      "/users/owner/inbox",
+      "https://old.social/users/alice#main-key",
+      aliceKey.privateKey,
+      {
+        "@context": "https://www.w3.org/ns/activitystreams",
+        id: "https://old.social/activities/move-spoof",
+        type: "Move",
+        actor: "https://old.social/users/alice",
+        object: "https://old.social/users/alice",
+        target: "https://spoof.social/users/evil",
+      }
+    );
+    const spoofRes = await h.request("/users/owner/inbox", spoofReq);
+    expect(spoofRes.status, await spoofRes.text()).toBe(202);
+    await h.runScheduled();
+
+    const afterSpoof = (await (await h.request("/api/v1/following", {
+      headers: { authorization: `Bearer ${token}` },
+    })).json()) as { items: Array<{ targetId: string; handle: string }> };
+    expect(afterSpoof.items[0]?.targetId).toBe("https://old.social/users/alice");
+
+    // 2. Verified move delivered to real /users/owner/inbox updates the following row in-place
+    const moveReq = await signInboxPost(
+      "/users/owner/inbox",
+      "https://old.social/users/alice#main-key",
+      aliceKey.privateKey,
+      {
+        "@context": "https://www.w3.org/ns/activitystreams",
+        id: "https://old.social/activities/move-valid",
+        type: "Move",
+        actor: "https://old.social/users/alice",
+        object: "https://old.social/users/alice",
+        target: "https://new.social/users/alice",
+      }
+    );
+    const moveRes = await h.request("/users/owner/inbox", moveReq);
+    expect(moveRes.status).toBe(202);
+    await h.runScheduled();
+
+    // Verify GET /api/v1/following?since=... returns the moved follow with updated handle, profile and feed URL
+    const listRes = await h.request(`/api/v1/following?since=${encodeURIComponent(now)}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      items: Array<{
+        id: string;
+        targetId: string;
+        handle: string;
+        displayName: string;
+        profileUrl: string;
+        feedUrl: string;
+        inboxUri: string;
+        status: string;
+      }>;
+    };
+    expect(listJson.items).toHaveLength(1);
+    expect(listJson.items[0]?.id).toBe("fol-move-1");
+    expect(listJson.items[0]?.targetId).toBe("https://new.social/users/alice");
+    expect(listJson.items[0]?.handle).toBe("alice@new.social");
+    expect(listJson.items[0]?.displayName).toBe("Alice New");
+    expect(listJson.items[0]?.profileUrl).toBe("https://new.social/@alice");
+    expect(listJson.items[0]?.feedUrl).toBe("https://new.social/@alice.rss");
+    expect(listJson.items[0]?.inboxUri).toBe("https://new.social/users/alice/inbox");
+    expect(listJson.items[0]?.status).toBe("pending");
+
+    // Verify outbound ActivityPub delivery jobs were queued (Follow to new.social + Undo to old.social)
+    const jobs = await h.queryDb<{ type: string }>("SELECT type FROM jobs WHERE type = 'activitypub:task'");
+    expect(jobs.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("allows renaming the ActivityPub handle before federation and locks it once posts or followers exist", async () => {
+    // Enable AP with initial handle — unlocked while 0 followers, 0 federated posts, 0 AP follows
+    const initRes = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        features: { activitypub: true },
+        activitypubConfig: { handle: "initial" },
+      }),
+    });
+    expect(initRes.status).toBe(200);
+    const initSite = (await initRes.json()) as {
+      activitypubConfig: { handle: string };
+      activitypubHandleLocked: boolean;
+    };
+    expect(initSite.activitypubConfig.handle).toBe("initial");
+    expect(initSite.activitypubHandleLocked).toBe(false);
+
+    // Invalid handle rejected with 400
+    const badHandleRes = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        activitypubConfig: { handle: "bad handle!" },
+      }),
+    });
+    expect(badHandleRes.status).toBe(400);
+
+    // Valid rename while unlocked succeeds
+    const renameRes = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        activitypubConfig: { handle: "ivo" },
+      }),
+    });
+    expect(renameRes.status).toBe(200);
+    const renamedSite = (await renameRes.json()) as {
+      activitypubConfig: { handle: string };
+      activitypubHandleLocked: boolean;
+    };
+    expect(renamedSite.activitypubConfig.handle).toBe("ivo");
+    expect(renamedSite.activitypubHandleLocked).toBe(false);
+
+    // Publish a post so it federates -> handle is now locked
+    const postRes = await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ title: "Hello Fediverse", markdown: "First federated post." }),
+    });
+    expect(postRes.status).toBe(201);
+
+    const statusRes = await h.request("/api/v1/status", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const statusJson = (await statusRes.json()) as { site: { activitypubHandleLocked: boolean } };
+    expect(statusJson.site.activitypubHandleLocked).toBe(true);
+
+    // Attempting to change the handle now fails with 409 handle_locked
+    const lockedRes = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        activitypubConfig: { handle: "different" },
+      }),
+    });
+    expect(lockedRes.status).toBe(409);
+    const lockedBody = (await lockedRes.json()) as { error: string };
+    expect(lockedBody.error).toBe("handle_locked");
+
+    // Attempting to change the custom handle domain now also fails with 409 handle_locked
+    const lockedDomainRes = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        activitypubConfig: { domain: "nunes.uk" },
+      }),
+    });
+    expect(lockedDomainRes.status).toBe(409);
+    const lockedDomainBody = (await lockedDomainRes.json()) as { error: string };
+    expect(lockedDomainBody.error).toBe("handle_locked");
+
+    // Updating unrelated settings (or re-sending the unchanged handle) still succeeds
+    const otherRes = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        activitypubConfig: { handle: "ivo" },
+      }),
+    });
+    expect(otherRes.status).toBe(200);
+  });
+
+  it("blocks enabling Fediverse and Atmosphere hosting on free Cloudflare workers.dev subdomains until a custom domain is connected", async () => {
+    // Move site URL onto a free workers.dev subdomain
+    const setWorkersRes = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://my-blog.acct.workers.dev" }),
+    });
+    expect(setWorkersRes.status).toBe(200);
+
+    // Enabling Fediverse on workers.dev is rejected
+    const apBlocked = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ features: { activitypub: true } }),
+    });
+    expect(apBlocked.status).toBe(400);
+    expect(((await apBlocked.json()) as { error: string }).error).toBe("custom_domain_required");
+
+    // Enabling Atmosphere on workers.dev is rejected
+    const pdsBlocked = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ features: { atprotoPds: true } }),
+    });
+    expect(pdsBlocked.status).toBe(400);
+    expect(((await pdsBlocked.json()) as { error: string }).error).toBe("custom_domain_required");
+
+    // Onboarding completion also keeps both disabled on workers.dev
+    const onbRes = await h.request("/api/v1/onboarding/complete", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ features: { activitypub: true, atprotoPds: true } }),
+    });
+    expect(onbRes.status).toBe(200);
+    const onbJson = (await onbRes.json()) as { site: { features: { activitypub: boolean; atprotoPds: boolean } } };
+    expect(onbJson.site.features.activitypub).toBe(false);
+    expect(onbJson.site.features.atprotoPds).toBe(false);
+
+    // Once a custom domain is attached, enabling both succeeds
+    const customDomainRes = await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        url: "https://ivonunes.uk",
+        features: { activitypub: true, atprotoPds: true },
+      }),
+    });
+    expect(customDomainRes.status).toBe(200);
+    const enabledSite = (await customDomainRes.json()) as {
+      features: { activitypub: boolean; atprotoPds: boolean };
+    };
+    expect(enabledSite.features.activitypub).toBe(true);
+    expect(enabledSite.features.atprotoPds).toBe(true);
+  });
+});

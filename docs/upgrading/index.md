@@ -1,64 +1,39 @@
 # Upgrading
 
-Every Sumi release gets a page here. It lists whatever the release
-needs from your site, with the fix for each: a changed command, a changed
-configuration key, an edit only you can make. A release that needs nothing
-says so.
+Sumi applies SQLite schema migrations automatically on startup, so upgrading a v3 site takes one step with no manual config changes.
 
-## Updating a site
+## Updating on Cloudflare Workers
 
-Sumi sites commit a small root `./sumi` command. It reads the version in `sumi.json` and downloads the matching release when needed. That keeps each site on the Sumi version it records.
+If you created your site through Inkstead, open **Website Settings** -> **Cloudflare Hosting** and tap **Update Sumi Engine**. Inkstead uploads the latest signed `sumi-worker.js` bundle to your existing Worker while leaving your SQLite Durable Object and R2 media untouched.
 
-The globally installed `sumi` command is mainly for creating sites and managing cached binaries. Inside a site, use `./sumi`.
-
-To update a site to the latest Sumi release:
+If you deploy from a local checkout, pull the latest release and run:
 
 ```bash
-./sumi update
+sumi deploy
 ```
 
-For CI or release-check scripts, `./sumi update --check` reports whether a newer release is available without changing files and exits with a non-zero status when the site is out of date. To preview the exact migration without writing changes, run:
+## Updating a self-hosted site
+
+For the standalone binary, re-run the installer and restart your service:
 
 ```bash
-./sumi update --dry-run
+curl -fsSL https://oss.nekolab.studio/sumi/install.sh | sh
 ```
 
-## Migrations
-
-The `migrate` command compares the version recorded in `sumi.json` with the binary you are running. It applies needed migrations, refreshes generated workflow files and the site command, then updates the recorded version. Some releases do not need a site migration.
-
-To apply migrations for the version already recorded in the site:
+For Docker Compose, pull the latest image and recreate the container:
 
 ```bash
-./sumi migrate
+docker compose pull
+docker compose up -d
 ```
 
-Then run:
+## Moving from Sumi v2
 
-```bash
-./sumi doctor
-./sumi build
-```
-
-If you use custom templates, check your theme against the current [Themes](/start/themes/) context values after major upgrades.
-
-If Sumi reports a manual migration, finish that change and run `./sumi migrate` again. The recorded version is not advanced while a required manual step is still outstanding.
-
-## The binary cache
-
-To inspect or prune downloaded binaries:
-
-```bash
-./sumi cache list
-./sumi cache clean --dry-run
-./sumi cache clean
-```
-
-The cache defaults to `~/Library/Caches/sumi` on macOS and `${XDG_CACHE_HOME:-$HOME/.cache}/sumi` on Linux. Set `SUMI_CACHE_DIR` to use a different location.
+Sumi v2 sites use a static Git workflow instead of a live SQLite backend. Start a fresh v3 site and import your v2 folder following the [Migrating from Sumi v2](../extras/migrating-from-v2.md) guide.
 
 ## Versions
 
-<!-- newest-first: prepare-release.sh inserts each release's line below -->
+<!-- newest-first -->
 - [Sumi 2.6.0](/upgrading/2.6.0/)
 - [Sumi 2.5.0](/upgrading/2.5.0/)
 - [Sumi 2.4.1](/upgrading/2.4.1/)

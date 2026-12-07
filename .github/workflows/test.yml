@@ -1,94 +1,81 @@
 name: Test
 
 on:
+  push:
+    branches: [v3, main]
   pull_request:
-    branches:
-      - main
+    branches: [v3, main]
 
 permissions:
   contents: read
 
 jobs:
-  linux:
-    name: Linux
+  test-adapters:
+    name: Typecheck, Cloudflare Workers & Standalone Node tests
     runs-on: ubuntu-latest
-    container:
-      image: swift:6.3
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Cache SwiftPM build
-        uses: actions/cache@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          path: .build
-          key: linux-test-swiftpm-${{ hashFiles('Package.resolved', 'Package.swift') }}
-          restore-keys: |
-            linux-test-swiftpm-
+          node-version: "24"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run generate:docs
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:node
+      - run: npm run build:bundle
 
-      - name: Test
-        run: swift test
-
-      - name: Release build
-        run: swift build -c release --static-swift-stdlib
-
-  docs:
-    name: Docs
+  test-single-binary:
+    name: Bun single-binary build & smoke test
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - run: bun install --ignore-scripts
+      - run: bun run build:binary
+      - run: ./dist/sumi version
+      - name: Smoke test compiled server and recovery CLI
+        run: |
+          DATA_DIR=/tmp/sumi-smoke
+          rm -rf "$DATA_DIR"
+          ./dist/sumi serve --host 127.0.0.1 --port 3876 --data-dir "$DATA_DIR" --bootstrap-token smoke-token &
+          PID=$!
+          trap "kill $PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3876/api/v1/health | grep -q '"ok":true'; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:3876/api/v1/health | grep -q '"ok":true'
+          curl -fsSI http://127.0.0.1:3876/feed.xml | grep -iq 'application/xml'
+          curl -fsS http://127.0.0.1:3876/_sumi/runtime.js | grep -q 'bootSumiRuntime'
+          kill $PID
+          wait $PID 2>/dev/null || true
+          ./dist/sumi auth recover --data-dir "$DATA_DIR" | grep -q '/admin/recover?token='
+          ./dist/sumi migrate --data-dir "$DATA_DIR"
+          ./dist/sumi mcp --print-config | grep -q '"command": "sumi"'
+
+  test-docker:
+    name: Docker image build & smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: docker build -t sumi:test .
+      - run: docker run --rm sumi:test version
+
+  test-docs:
+    name: Documentation site & installer checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-
-      - name: Check editor extension scripts
-        run: |
-          node -c editors/vscode/extension.js
-          node -c editors/nova/Sumi.novaextension/Scripts/main.js
-
-      # Fails when a page is missing from the nav or a version set can't build.
-      - name: Build docs site
-        run: |
-          python3 docs-site/build.py --output dist/docs-site
-          # The install command and every site's $schema point at these.
+      - run: sh -n support/install.sh
+      - run: python3 docs-site/build.py --output dist/docs-site
+      - run: |
+          test -s dist/docs-site/index.html
           test -s dist/docs-site/install.sh
-          test -s dist/docs-site/schema/sumi.json
-
-  macos:
-    name: macOS
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      # Match the Linux container's toolchain rather than the runner's default
-      # Xcode Swift, so both platforms build with the same compiler. It's
-      # put on PATH only in the Swift steps below (not globally) so it doesn't shadow
-      # Xcode's clang when SwiftPM builds the bundled C image libraries.
-      - name: Install Swift 6.3.2
-        run: |
-          curl -fsSL https://download.swift.org/swift-6.3.2-release/xcode/swift-6.3.2-RELEASE/swift-6.3.2-RELEASE-osx.pkg -o /tmp/swift.pkg
-          sudo installer -pkg /tmp/swift.pkg -target /
-
-      - name: Cache SwiftPM build
-        uses: actions/cache@v6
-        with:
-          path: .build
-          key: macos-test-swiftpm-${{ hashFiles('Package.resolved', 'Package.swift') }}
-          restore-keys: |
-            macos-test-swiftpm-
-
-      # jsdom lets the browser runtime tests run in a real DOM. Without it they
-      # skip themselves, so this only needs to happen on one platform.
-      - name: Install browser runtime test tools
-        run: npm install --prefix Tests/ClientRuntime --no-audit --no-fund
-
-      - name: Test
-        run: |
-          export PATH="/Library/Developer/Toolchains/swift-6.3.2-RELEASE.xctoolchain/usr/bin:$PATH"
-          swift test
-
-      - name: Release build
-        run: |
-          export PATH="/Library/Developer/Toolchains/swift-6.3.2-RELEASE.xctoolchain/usr/bin:$PATH"
-          swift build -c release
+          test -s dist/docs-site/latest.json
+          test -s dist/docs-site/self-hosting/index.html

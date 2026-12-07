@@ -1,105 +1,87 @@
 # Commands
 
-This page lists every `sumi` command in one place. Inside a site, run commands through the `./sumi` wrapper. The globally installed `sumi` is mainly for creating sites and managing cached binaries.
+The `sumi` CLI runs a self-hosted site, deploys to Cloudflare Workers, imports or exports site archives and recovers admin access if you ever get locked out.
 
 In this guide you will learn:
 
-- how the `./sumi` wrapper keeps a site on the right version
-- which commands you use while writing and previewing
-- which commands build, publish and check a site
-- which commands manage themes, updates and the binary cache
+- every subcommand the `sumi` CLI provides
+- the flags and environment variables for `sumi serve`
+- how to create API tokens and recover admin access from the terminal
 
-## The `./sumi` wrapper
+## Command overview
 
-Every site has a small script called `sumi` at its root, created by `init`. Running `./sumi` uses it instead of the global binary.
+Run `sumi help` at any time to print this command summary:
 
-The wrapper reads the version recorded in `sumi.json` and runs exactly that Sumi release. If that release is not on your machine yet, the wrapper downloads it, verifies its checksum and caches it, so the first run needs a network connection and later runs do not. The same site therefore behaves the same everywhere: on your machine, on another computer and in CI.
-
-The wrapper works from anywhere inside the site and runs commands from the site root. The bare `sumi` command is only needed before a site exists, for installing and for `sumi init`.
-
-## Writing
-
-| Command | What it does |
+| Command | Description |
 | --- | --- |
-| `new post` | Creates an article or note with the right filename and frontmatter. Options: `--kind` (`article` or `note`), `--title`, `--text`. |
-| `dev` | Builds the site, serves it locally and reloads the browser on changes. Use `--port` to change the port. |
+| `sumi serve` | Start the self-hosted HTTP server (SQLite + local disk or S3) |
+| `sumi deploy` | Deploy to Cloudflare Workers with Wrangler |
+| `sumi update [binary\|worker]` | Update the self-hosted `sumi` binary or a Cloudflare Worker and run pending migrations |
+| `sumi migrate` | Run any pending SQLite database migrations on a local data directory |
+| `sumi import <dir>` | Import a Sumi v2 site directory into your local SQLite data directory |
+| `sumi export <file.zip>` | Export your site as a portable Markdown and media ZIP archive |
+| `sumi token create` | Mint an admin bearer token from the terminal |
+| `sumi auth recover` | Print a 15-minute single-use browser sign-in link to regain admin access |
+| `sumi auth reset-password` | Reset or set the owner username and password interactively |
+| `sumi theme init / dev / check / push` | Scaffold, preview with dummy data, validate and push custom themes |
+| `sumi mcp [--print-config]` | Run the local stdio MCP server for offline Sumi docs and theme checks |
+| `sumi login / logout / sites` | Connect the CLI to one or more hosted Sumi sites via IndieAuth |
+| `sumi site / posts / pages / lists / media / replies / backup` | Manage a connected Sumi site from the terminal (`--json` supported) |
+| `sumi version` | Print the installed Sumi version |
 
-See [Getting Started](getting-started.md) for the writing workflow.
+## AI assistants and MCP
 
-## Building and publishing
+Sumi provides two focused Model Context Protocol (MCP) servers:
 
-| Command | What it does |
-| --- | --- |
-| `build` | Builds the static site into the output folder, `dist` by default. |
-| `deploy` | Deploys an already-built site to the configured target. |
-| `publish` | Builds, deploys, syndicates, then rebuilds and redeploys if syndication added links. |
-| `syndicate` | Publishes pending posts to configured syndication providers without deploying. Pass `--commit` in CI to commit recorded syndication data back to git. |
+- **Local CLI MCP (`sumi mcp`):** Runs over stdio with no login required. It gives local coding agents offline search and reading access to Sumi's documentation plus `theme_init`, `theme_check` and `theme_push`. Run `sumi mcp --print-config` to print the configuration snippet.
+- **Built-in site MCP (`https://your-domain/mcp`):** Enabled automatically on every Sumi site (Cloudflare Workers and self-hosted). Paste the URL into Claude, ChatGPT, Cursor or another remote MCP client and approve access with your passkey or password via OAuth 2.1. New posts created through MCP default to `draft` unless you ask to publish immediately, and connected assistants can be revoked at any time under **Settings** -> **Connected apps**.
 
-See [Deployment](../deployment/index.md) and [Syndication](../syndication/index.md) for provider setup.
+## Running the server (`sumi serve`)
 
-## Checks
+Start Sumi with flags or environment variables:
 
-| Command | What it does |
-| --- | --- |
-| `doctor` | Checks the whole site setup and reports anything missing. |
-| `requirements` | Prints the environment variable names your publishing and syndication setup needs. |
-
-### What doctor checks
-
-`doctor` looks at everything a publish depends on:
-
-- `sumi.json` is present and the site configuration loads
-- the posts, pages and media folders exist
-- `.env` is present, and every environment variable your publishing target and syndication providers need is set
-- publishing target settings, such as the Cloudflare Worker name or the Netlify variables
-- the `./sumi` wrapper is present, executable and current
-- generated CI workflows match Sumi's current template and run the wrapper
-- all posts load without content errors
-
-It ends with a summary of passes, warnings and blocking issues. When it suggests `./sumi migrate`, running that brings generated files up to date.
-
-## Themes
-
-| Command | What it does |
-| --- | --- |
-| `theme eject` | Copies the default templates into your theme folder. `--force` overwrites existing files. |
-| `theme check` | Checks templates without building the site. |
-| `theme format` | Formats templates. `--check` reports differences without writing. |
-| `theme language-server` | Runs the Sumi language server for editor integrations. |
-
-See [Themes](themes.md) for details.
-
-## AI coding agents
-
-If you use an AI coding agent, such as Claude Code, to work on your site, you can give it Sumi's own documentation. `sumi mcp` runs a Model Context Protocol server that answers from the guides for the Sumi version your site uses and can read your `sumi.json`.
-
-| Command | What it does |
-| --- | --- |
-| `mcp` | Runs the MCP server over standard input and output. |
-
-Point your agent's MCP settings at the site's command:
-
-```json
-{
-  "command": "./sumi",
-  "args": ["mcp"]
-}
+```bash
+sumi serve --host 0.0.0.0 --port 3000 --data-dir ./data --site-url https://example.com
 ```
 
-## Maintenance
+The supported flags and matching environment variables are:
 
-| Command | What it does |
-| --- | --- |
-| `update` | Updates the site to the latest Sumi release, or a specific one with `--to <version>`. `--check` only reports, `--dry-run` previews the migration. |
-| `migrate` | Applies migrations for the version already recorded in the site. |
-| `cache list` | Lists downloaded binaries. |
-| `cache clean` | Prunes downloaded binaries. `--dry-run` previews. |
-| `version` | Prints the Sumi version. |
+| Flag | Environment variable | Default | Purpose |
+| --- | --- | --- | --- |
+| `--host` | `SUMI_HOST` | `127.0.0.1` | Bind address |
+| `--port` | `SUMI_PORT` | `3000` | Listen port |
+| `--data-dir` | `SUMI_DATA_DIR` | `./data` | Directory holding `sumi.db` and local media |
+| `--site-url` | `SITE_URL` | Request origin | Public canonical site URL |
+| `--bootstrap-token` | `BOOTSTRAP_TOKEN` | Auto-generated on first boot | One-time initial setup key |
 
-See [Upgrading](../upgrading/index.md) for how versions and migrations fit together.
+For S3-compatible media storage instead of local disk, set `SUMI_S3_ENDPOINT`, `SUMI_S3_BUCKET`, `SUMI_S3_ACCESS_KEY_ID`, `SUMI_S3_SECRET_ACCESS_KEY` and optionally `SUMI_S3_REGION` (defaults to `auto`).
 
-## Creating sites
+## Emergency admin recovery
 
-| Command | What it does |
-| --- | --- |
-| `init` | Creates a new site interactively. Run `sumi init --help` to see the non-interactive options for publishing, CI, syndication and app connection setup. |
+If you lose your passkey, password or authenticator device on a self-hosted server, generate a 15-minute single-use sign-in link from the server shell:
+
+```bash
+sumi auth recover --data-dir ./data --site-url https://example.com
+```
+
+Open the printed `/admin/recover?token=...` URL in your browser to sign straight into **Settings** -> **Sign-in & security**, where you can register a new passkey or update your password.
+
+You can also reset your username and password directly in the terminal (add `--disable-2fa` if you also lost your authenticator app):
+
+```bash
+sumi auth reset-password --data-dir ./data --disable-2fa
+```
+
+## Backups and migration
+
+Export your entire site (Markdown posts, pages, lists, themes, settings and media files) into a ZIP archive:
+
+```bash
+sumi export ./backup.zip --data-dir ./data
+```
+
+Import an existing Sumi v2 site directory (`sumi.json`, `content/posts/`, `content/pages/`, `content/collections/` and media):
+
+```bash
+sumi import ./my-v2-site --data-dir ./data
+```

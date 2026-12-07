@@ -2,88 +2,92 @@
 #
 # prepare-release.sh <version>
 #
-# Performs every FILE edit a release needs, in one deterministic pass:
-#   • Sources/Sumi/Config/SumiConfig.swift
-#       → currentVersion = "<version>"
-#   • editors/vscode/package.json and the Nova extension.json
-#       → "version": "<version>"
-#   • docs/upgrading/next.md → docs/upgrading/<version>.md
-#     (retitled, unreleased-intro block dropped, fresh next.md started,
-#      index.md version list updated). A next.md still at its "Nothing yet."
-#     placeholder rolls into a short all-clear page — no flag needed for a
-#     purely additive release.
+# Performs every file edit a release needs in one deterministic pass:
+#   - src/env.ts -> SUMI_VERSION = "<version>"
+#   - package.json & package-lock.json -> "version": "<version>"
+#   - For stable releases (MAJOR.MINOR.PATCH): rolls docs/upgrading/next.md ->
+#     docs/upgrading/<version>.md, resets next.md and updates docs/upgrading/index.md.
+#   - Regenerates src/cli/embedded-docs.ts so offline CLI docs stay in sync.
 #
-# Deliberately NO git operations: the prepare-release workflow (the normal way
-# to cut a release) commits, tags and pushes around this script, and a human
-# running it locally stays in control of their own git.
+# Deliberately performs no git operations: .github/workflows/prepare-release.yml
+# commits, tags and pushes around this script, and running it locally leaves
+# you in control of git.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION="${1:-}"
 
-if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-  echo "usage: support/prepare-release.sh <MAJOR.MINOR.PATCH>" >&2
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+  echo "usage: support/prepare-release.sh <MAJOR.MINOR.PATCH[-prerelease]>" >&2
   exit 1
 fi
 
-CONFIG="Sources/Sumi/Config/SumiConfig.swift"
-CURRENT="$(sed -n 's/.*currentVersion = "\(.*\)".*/\1/p' "$CONFIG")"
+ENV_FILE="src/env.ts"
+CURRENT="$(sed -n 's/.*SUMI_VERSION = "\([^"]*\)".*/\1/p' "$ENV_FILE")"
 if [ "$CURRENT" = "$VERSION" ]; then
-  echo "currentVersion is already $VERSION — nothing to do?" >&2
+  echo "SUMI_VERSION is already $VERSION; nothing to do." >&2
   exit 1
 fi
 
-# 1. The version (drives `sumi version`, self-update, and the
-#    per-site launcher pin; release.yml refuses a tag that doesn't match it).
-sed -i.bak "s/currentVersion = \"$CURRENT\"/currentVersion = \"$VERSION\"/" "$CONFIG"
-rm "$CONFIG.bak"
-grep -q "currentVersion = \"$VERSION\"" "$CONFIG"
+# 1. Update src/env.ts, package.json and package-lock.json deterministically.
+node -e '
+const fs = require("node:fs");
+const version = process.argv[1];
 
-# Editor extensions track the Sumi version (release.yml enforces it).
-# A plain substitution, guarded to exactly one "version" key per manifest,
-# because GNU sed's first-match-only address form doesn't exist on BSD sed.
-for manifest in editors/vscode/package.json editors/nova/Sumi.novaextension/extension.json; do
-  occurrences="$(grep -c '"version":' "$manifest")"
-  if [ "$occurrences" != "1" ]; then
-    echo "$manifest has $occurrences \"version\" keys, expected exactly 1" >&2
+const envPath = "src/env.ts";
+const envSrc = fs.readFileSync(envPath, "utf8");
+const nextEnv = envSrc.replace(/export const SUMI_VERSION = "[^"]*";/, `export const SUMI_VERSION = "${version}";`);
+if (nextEnv === envSrc || !nextEnv.includes(`SUMI_VERSION = "${version}"`)) {
+  console.error("Failed to update SUMI_VERSION in src/env.ts");
+  process.exit(1);
+}
+fs.writeFileSync(envPath, nextEnv);
+
+const pkgPath = "package.json";
+const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+pkg.version = version;
+fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+
+const lockPath = "package-lock.json";
+if (fs.existsSync(lockPath)) {
+  const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+  lock.version = version;
+  if (lock.packages && lock.packages[""]) {
+    lock.packages[""].version = version;
+  }
+  fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n");
+}
+' "$VERSION"
+
+# 2. For stable releases, roll docs/upgrading/next.md -> docs/upgrading/<version>.md.
+if ! printf '%s' "$VERSION" | grep -q '-'; then
+  NEXT="docs/upgrading/next.md"
+  PAGE="docs/upgrading/$VERSION.md"
+  if [ ! -f "$NEXT" ]; then
+    echo "$NEXT is missing" >&2
     exit 1
   fi
-  sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"$VERSION\"/" "$manifest"
-  rm "$manifest.bak"
-  grep -q "\"version\": \"$VERSION\"" "$manifest"
-done
+  if [ -f "$PAGE" ]; then
+    echo "$PAGE already exists" >&2
+    exit 1
+  fi
 
-# 2. Roll the upgrade notes.
-NEXT="docs/upgrading/next.md"
-PAGE="docs/upgrading/$VERSION.md"
-if [ ! -f "$NEXT" ]; then
-  echo "$NEXT is missing" >&2
-  exit 1
-fi
-if [ -f "$PAGE" ]; then
-  echo "$PAGE already exists" >&2
-  exit 1
-fi
-
-# The rolled page: retitled, intro block dropped. When next.md is still at its
-# placeholder (an additive release), the page becomes an explicit all-clear
-# instead — better than an absent page users can't distinguish from a mistake.
-BODY="$(sed -e '1d' -e '/<!-- unreleased-intro-start/,/<!-- unreleased-intro-end -->/d' "$NEXT" \
-        | grep -v '^$' || true)"
-if [ "$BODY" = "Nothing yet." ]; then
-  cat > "$PAGE" <<ALLCLEAR
+  BODY="$(sed -e '1d' -e '/<!-- unreleased-intro-start/,/<!-- unreleased-intro-end -->/d' "$NEXT" \
+          | grep -v '^$' || true)"
+  if [ "$BODY" = "Nothing yet." ] || [ -z "$BODY" ]; then
+    cat > "$PAGE" <<ALLCLEAR
 # Sumi $VERSION
 
-Nothing needs changing in your site: update Sumi and rebuild.
+Nothing needs changing on your site: update Sumi and any database migrations run automatically.
 ALLCLEAR
-else
-  sed -e "1s/^# Unreleased$/# Sumi $VERSION/" \
-      -e '/<!-- unreleased-intro-start/,/<!-- unreleased-intro-end -->/d' \
-      "$NEXT" > "$PAGE"
-fi
-grep -q "^# Sumi $VERSION$" "$PAGE"
+  else
+    sed -e "1s/^# .*/# Sumi $VERSION/" \
+        -e '/<!-- unreleased-intro-start/,/<!-- unreleased-intro-end -->/d' \
+        "$NEXT" > "$PAGE"
+  fi
+  grep -q "^# Sumi $VERSION$" "$PAGE"
 
-cat > "$NEXT" <<'TEMPLATE'
+  cat > "$NEXT" <<'TEMPLATE'
 # Unreleased
 
 <!-- unreleased-intro-start (support/prepare-release.sh drops this block at release) -->
@@ -94,16 +98,35 @@ together when the version is tagged.
 Nothing yet.
 TEMPLATE
 
-# The version list in the section index, newest first (under the marker).
-# Site-absolute link, the convention throughout docs/.
-sed -i.bak "/<!-- newest-first/a\\
-- [Sumi $VERSION](/upgrading/$VERSION/)
-" docs/upgrading/index.md
-rm docs/upgrading/index.md.bak
-grep -q "(/upgrading/$VERSION/)" docs/upgrading/index.md
+  node -e '
+  const fs = require("node:fs");
+  const version = process.argv[1];
+  const indexPath = "docs/upgrading/index.md";
+  const src = fs.readFileSync(indexPath, "utf8");
+  const entry = `- [Sumi ${version}](/upgrading/${version}/)`;
+  if (src.includes(entry)) process.exit(0);
+  const marker = "<!-- newest-first -->";
+  const next = src.includes(marker)
+    ? src.replace(marker, `${marker}\n${entry}`)
+    : src.replace("## Versions\n\n", `## Versions\n\n${marker}\n${entry}\n`);
+  if (next === src) {
+    console.error("Failed to update docs/upgrading/index.md");
+    process.exit(1);
+  }
+  fs.writeFileSync(indexPath, next);
+  ' "$VERSION"
+fi
+
+# 3. Regenerate offline embedded CLI docs if the script exists.
+if [ -f "scripts/generate-embedded-docs.mjs" ]; then
+  node scripts/generate-embedded-docs.mjs
+fi
 
 echo "Prepared release $VERSION (was $CURRENT):"
-echo "  $CONFIG"
-echo "  editors/vscode/package.json"
-echo "  editors/nova/Sumi.novaextension/extension.json"
-echo "  docs/upgrading/$VERSION.md (from next.md, fresh next.md started)"
+echo "  src/env.ts"
+echo "  package.json"
+echo "  package-lock.json"
+if ! printf '%s' "$VERSION" | grep -q '-'; then
+  echo "  docs/upgrading/$VERSION.md (from next.md, fresh next.md started)"
+  echo "  docs/upgrading/index.md"
+fi
