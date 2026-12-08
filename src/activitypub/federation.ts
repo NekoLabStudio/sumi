@@ -196,8 +196,10 @@ export async function resolveTargetPostFromUri(
     target_url: string;
     source_url: string;
   }>(
-    `SELECT post_id, target_url, source_url FROM webmentions WHERE source_url IN (${placeholders}) LIMIT 1`,
-    candidates
+    `SELECT post_id, target_url, source_url FROM webmentions
+     WHERE source_url IN (${placeholders}) OR remote_object_uri IN (${placeholders})
+     LIMIT 1`,
+    [...candidates, ...candidates]
   );
   if (parentRow?.post_id) {
     return {
@@ -510,6 +512,7 @@ function createSharedBuilder() {
         postId: replyTarget.postId,
         targetUrl: replyTarget.targetUrl,
         sourceUrl,
+        remoteObjectUri: obj.id.href,
         parentSourceUrl: replyTarget.parentSourceUrl,
         sourceProvider: "activitypub",
         kind: "reply",
@@ -546,27 +549,40 @@ function createSharedBuilder() {
       if (usersMatch) {
         authorCandidates.add(`${actorUrlObj.origin}/@${usersMatch[1]}`);
       }
+      let actorUsername: string | null = null;
       try {
         const actor = await del.getActor(ctx);
         if (actor?.url instanceof URL && actor.url.origin === actorUrlObj.origin) {
           authorCandidates.add(actor.url.href);
           authorCandidates.add(normalizeActorUriForCompare(actor.url.href));
         }
-        const username = actor?.preferredUsername?.toString();
+        const username = actor?.preferredUsername?.toString()?.trim();
         if (username) {
+          actorUsername = username;
           authorCandidates.add(`${actorUrlObj.origin}/@${username}`);
         }
       } catch {
         // Proceed with actorId-derived candidates
       }
 
-      const sourceCandidates = activityPubUrlCandidates(objectId);
+      const sourceCandidateSet = new Set<string>(activityPubUrlCandidates(objectId));
+      // Mastodon 4.4+ sends Delete for `/ap/users/<numericId>/statuses/<statusId>`,
+      // while pre-migration rows stored only the HTML `source_url` (`/@<username>/<statusId>`).
+      const apStatusMatch = /^\/(?:ap\/)?users\/[^/]+\/statuses\/([^/]+)\/?$/.exec(objectUrlObj.pathname);
+      if (apStatusMatch && actorUsername) {
+        const statusId = apStatusMatch[1]!;
+        sourceCandidateSet.add(`${objectUrlObj.origin}/@${actorUsername}/${statusId}`);
+        sourceCandidateSet.add(`${objectUrlObj.origin}/users/${actorUsername}/statuses/${statusId}`);
+      }
+      const sourceCandidates = Array.from(sourceCandidateSet);
       const authorList = Array.from(authorCandidates);
       const sourcePlaceholders = sourceCandidates.map(() => "?").join(", ");
       const authorPlaceholders = authorList.map(() => "?").join(", ");
       await runtime.db.execute(
-        `DELETE FROM webmentions WHERE source_url IN (${sourcePlaceholders}) AND author_url IN (${authorPlaceholders})`,
-        [...sourceCandidates, ...authorList]
+        `DELETE FROM webmentions
+         WHERE (source_url IN (${sourcePlaceholders}) OR remote_object_uri IN (${sourcePlaceholders}))
+           AND author_url IN (${authorPlaceholders})`,
+        [...sourceCandidates, ...sourceCandidates, ...authorList]
       );
     });
 

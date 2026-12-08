@@ -10,6 +10,7 @@ export interface WebmentionRecord {
   postId: string | null;
   targetUrl: string;
   sourceUrl: string;
+  remoteObjectUri: string | null;
   parentSourceUrl: string | null;
   sourceProvider: string | null;
   kind: WebmentionKind;
@@ -29,6 +30,7 @@ interface WebmentionRow {
   post_id: string | null;
   target_url: string;
   source_url: string;
+  remote_object_uri?: string | null;
   parent_source_url?: string | null;
   source_provider?: string | null;
   kind: string;
@@ -49,6 +51,7 @@ function rowToRecord(row: WebmentionRow): WebmentionRecord {
     postId: row.post_id,
     targetUrl: row.target_url,
     sourceUrl: row.source_url,
+    remoteObjectUri: row.remote_object_uri ?? null,
     parentSourceUrl: row.parent_source_url ?? null,
     sourceProvider: row.source_provider ?? null,
     kind: row.kind as WebmentionKind,
@@ -70,6 +73,7 @@ export async function upsertWebmention(
     postId?: string | null;
     targetUrl: string;
     sourceUrl: string;
+    remoteObjectUri?: string | null;
     parentSourceUrl?: string | null;
     sourceProvider?: string | null;
     kind: WebmentionKind;
@@ -91,16 +95,19 @@ export async function upsertWebmention(
   const safeAuthorPhoto = safeHttpUrl(input.authorPhoto);
   const safeParentSourceUrl =
     input.parentSourceUrl !== undefined ? safeHttpUrl(input.parentSourceUrl) : undefined;
+  const safeRemoteObjectUri =
+    input.remoteObjectUri !== undefined ? safeHttpUrl(input.remoteObjectUri) : undefined;
   const safePublishedAt = normalizeIsoDate(input.publishedAt);
 
   if (existing) {
     await db.execute(
       `UPDATE webmentions
-       SET post_id = ?, parent_source_url = ?, source_provider = ?, kind = ?, author_name = ?, author_url = ?, author_photo = ?,
+       SET post_id = ?, remote_object_uri = ?, parent_source_url = ?, source_provider = ?, kind = ?, author_name = ?, author_url = ?, author_photo = ?,
            content_text = ?, content_html = ?, published_at = ?, status = ?, updated_at = ?
        WHERE id = ?`,
       [
         input.postId ?? existing.post_id,
+        safeRemoteObjectUri !== undefined ? safeRemoteObjectUri : (existing.remote_object_uri ?? null),
         safeParentSourceUrl !== undefined ? safeParentSourceUrl : (existing.parent_source_url ?? null),
         input.sourceProvider !== undefined ? input.sourceProvider : (existing.source_provider ?? null),
         input.kind,
@@ -122,14 +129,15 @@ export async function upsertWebmention(
   const id = randomId();
   await db.execute(
     `INSERT INTO webmentions (
-      id, post_id, target_url, source_url, parent_source_url, source_provider, kind, author_name, author_url, author_photo,
+      id, post_id, target_url, source_url, remote_object_uri, parent_source_url, source_provider, kind, author_name, author_url, author_photo,
       content_text, content_html, published_at, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       input.postId ?? null,
       input.targetUrl,
       input.sourceUrl,
+      safeRemoteObjectUri ?? null,
       safeParentSourceUrl ?? null,
       input.sourceProvider ?? null,
       input.kind,

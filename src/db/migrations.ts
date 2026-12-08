@@ -483,6 +483,13 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_webmentions_target_provider ON webmentions (target_url, source_provider)`,
     ],
   },
+  {
+    id: "0010_webmentions_remote_object_uri",
+    statements: [
+      `ALTER TABLE webmentions ADD COLUMN remote_object_uri TEXT`,
+      `CREATE INDEX IF NOT EXISTS idx_webmentions_remote_object_uri ON webmentions (remote_object_uri)`,
+    ],
+  },
 ];
 
 export interface MigrationResult {

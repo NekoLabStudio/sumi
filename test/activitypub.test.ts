@@ -611,6 +611,78 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
           entry.signature.includes('keyId="https://example.test/users/feralfeedback#main-key"')
       )
     ).toBe(true);
+
+    // Verify a nested reply targeting Mastodon's `/ap/users/.../statuses/...` URI threads via remote_object_uri
+    const nestedStatusUri = `${actorUri}/statuses/117747219999999999`;
+    const nestedHtmlUrl = "https://mastodon.social/@ivo_nunes/117747219999999999";
+    const nestedReq = await signInboxPost("/inbox", `${actorUri}#main-key`, mastodonKey.privateKey, {
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: `${nestedStatusUri}/activity`,
+      type: "Create",
+      actor: actorUri,
+      published: "2026-12-07T21:46:00Z",
+      to: ["https://www.w3.org/ns/activitystreams#Public"],
+      object: {
+        id: nestedStatusUri,
+        type: "Note",
+        attributedTo: actorUri,
+        inReplyTo: statusUri,
+        url: nestedHtmlUrl,
+        published: "2026-12-07T21:46:00Z",
+        content: "<p>Nested follow-up</p>",
+      },
+    });
+    const nestedRes = await h.request("/inbox", nestedReq);
+    expect(nestedRes.status, await nestedRes.text()).toBe(202);
+    await h.runScheduled();
+
+    const afterNested = (await (
+      await h.request("/api/v1/webmentions", { headers: { authorization: `Bearer ${token}` } })
+    ).json()) as {
+      items: Array<{ sourceUrl: string; parentSourceUrl: string | null }>;
+    };
+    const nestedRow = afterNested.items.find((i) => i.sourceUrl === nestedHtmlUrl);
+    expect(nestedRow?.parentSourceUrl).toBe(statusHtmlUrl);
+
+    // Verify Mastodon 4.4+ Delete(Tombstone) on shared /inbox removes the reply (via remote_object_uri)
+    const deleteReq = await signInboxPost("/inbox", `${actorUri}#main-key`, mastodonKey.privateKey, {
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: `${statusUri}#delete`,
+      type: "Delete",
+      actor: actorUri,
+      to: ["https://www.w3.org/ns/activitystreams#Public"],
+      object: {
+        id: statusUri,
+        type: "Tombstone",
+        atomUri: statusUri,
+      },
+    });
+    const deleteRes = await h.request("/inbox", deleteReq);
+    expect(deleteRes.status, await deleteRes.text()).toBe(202);
+    await h.runScheduled();
+
+    // Also verify a pre-migration row (remote_object_uri IS NULL) is deleted via `/ap/users/.../statuses/<id>` + preferredUsername
+    await h.executeDb("UPDATE webmentions SET remote_object_uri = NULL WHERE source_url = ?", [nestedHtmlUrl]);
+    const deleteNestedReq = await signInboxPost("/inbox", `${actorUri}#main-key`, mastodonKey.privateKey, {
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: `${nestedStatusUri}#delete`,
+      type: "Delete",
+      actor: actorUri,
+      to: ["https://www.w3.org/ns/activitystreams#Public"],
+      object: {
+        id: nestedStatusUri,
+        type: "Tombstone",
+        atomUri: nestedStatusUri,
+      },
+    });
+    const deleteNestedRes = await h.request("/inbox", deleteNestedReq);
+    expect(deleteNestedRes.status, await deleteNestedRes.text()).toBe(202);
+    await h.runScheduled();
+
+    const afterDeletes = (await (
+      await h.request("/api/v1/webmentions", { headers: { authorization: `Bearer ${token}` } })
+    ).json()) as { items: Array<{ sourceUrl: string }> };
+    expect(afterDeletes.items).toHaveLength(0);
   });
 
   it("allows renaming the ActivityPub handle before federation and locks it once posts or followers exist", async () => {
