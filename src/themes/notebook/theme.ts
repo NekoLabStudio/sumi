@@ -27,9 +27,9 @@ const layoutLiquid = `<!doctype html>
   {% for feed in meta.feedAlternates %}
   <link rel="alternate" type="{{ feed.type | escape }}" title="{{ feed.title | escape }}" href="{{ feed.href | escape }}">
   {% endfor %}
-  {% if site.avatar %}<link rel="icon" href="{{ site.avatar | escape }}">{% endif %}
+  {% if site.avatar %}<link rel="icon" href="{{ site.avatar | escape }}"><link rel="apple-touch-icon" href="{{ site.avatar | escape }}">{% endif %}
   {% for social in site.social %}{% if social.relMe or social.url contains 'http' %}<link rel="me" href="{{ social.url | escape }}">{% endif %}{% endfor %}
-  <link rel="stylesheet" href="/_sumi/theme/{{ theme.id }}/v/{{ theme.cacheKey }}/styles.css">
+  <link rel="stylesheet" href="/_sumi/theme/{{ theme.id | escape }}/v/{{ theme.cacheKey | escape }}/styles.css">
   {{ themeOverridesCss }}
 </head>
 <body id="top">
@@ -82,7 +82,7 @@ const postCardPartial = `<li class="notebook-entry h-entry{% unless post.title %
       {% if themeDisplay.homePostStyle == "full" %}
         {% if post.attachedPhotos.size > 0 %}
         <div class="photo-grid" data-count="{{ post.attachedPhotos.size }}">
-          {% for photo in post.attachedPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
+          {% for photo in post.attachedPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width | escape }}" height="{{ photo.height | escape }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
         </div>
         {% endif %}
         {% if post.attachedVideos.size > 0 %}
@@ -94,7 +94,7 @@ const postCardPartial = `<li class="notebook-entry h-entry{% unless post.title %
       {% else %}
         {% if post.excerptPhotos.size > 0 %}
         <div class="photo-grid" data-count="{{ post.excerptPhotos.size }}">
-          {% for photo in post.excerptPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
+          {% for photo in post.excerptPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width | escape }}" height="{{ photo.height | escape }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
         </div>
         {% endif %}
         {% if post.excerptVideos.size > 0 %}
@@ -108,7 +108,7 @@ const postCardPartial = `<li class="notebook-entry h-entry{% unless post.title %
     {% else %}
       {% if post.attachedPhotos.size > 0 %}
       <div class="photo-grid" data-count="{{ post.attachedPhotos.size }}">
-        {% for photo in post.attachedPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
+        {% for photo in post.attachedPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width | escape }}" height="{{ photo.height | escape }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
       </div>
       {% endif %}
       {% if post.attachedVideos.size > 0 %}

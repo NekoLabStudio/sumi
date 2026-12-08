@@ -27,8 +27,8 @@ import {
   updatePasskeyCounter,
   verifyBearerToken,
 } from "../db/auth.js";
-import { bytesToBase64Url, randomId, sha256Base64Url, timingSafeEqual, timingSafeEqualHash } from "./crypto.js";
-import { hasScope, isSameOriginRequest, resolveAuth, SESSION_COOKIE } from "./middleware.js";
+import { bytesToBase64Url, randomId, sha256Base64Url, timingSafeEqual } from "./crypto.js";
+import { clientIp, hasScope, isSameOriginRequest, matchesActiveBootstrapToken, resolveAuth, SESSION_COOKIE } from "./middleware.js";
 import { sanitizeReturnTo } from "../content/safe-html.js";
 import { listPosts } from "../db/posts.js";
 import { isOnboardingCompleted } from "../api/v1.js";
@@ -128,17 +128,6 @@ function filterAllowedScopes(rawScope: string, fallback: string[]): string[] {
   return valid.length > 0 ? Array.from(new Set(valid)) : fallback;
 }
 
-function authClientIp(c: AppContext): string {
-  const runtime = c.get("runtime");
-  if (runtime.runtime === "cloudflare") {
-    return c.req.header("cf-connecting-ip")?.trim() || "unknown";
-  }
-  if (runtime.config.trustProxy) {
-    return c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  }
-  return c.req.header("x-sumi-remote-addr")?.trim() || "local";
-}
-
 interface RegisteredOAuthClient {
   client_id: string;
   client_name: string;
@@ -223,7 +212,7 @@ export async function handleOAuthRegisterPost(c: AppContext): Promise<Response> 
   const runtime = c.get("runtime");
   c.header("access-control-allow-origin", "*");
 
-  const ipKey = `oauth_reg:${authClientIp(c)}`;
+  const ipKey = `oauth_reg:${clientIp(c)}`;
   const regLimit = await checkAuthRateLimit(runtime.db, ipKey);
   if (!regLimit.allowed) {
     return c.json(
@@ -281,6 +270,19 @@ export async function handleOAuthRegisterPost(c: AppContext): Promise<Response> 
   );
 }
 
+const SCOPE_DESCRIPTIONS: Record<string, string> = {
+  admin: "Do anything you can do on your site, including settings, sign-in and security",
+  create: "Publish new posts",
+  update: "Edit your posts",
+  delete: "Delete your posts",
+  media: "Upload photos and videos",
+};
+
+function describeScopes(scopes: string[]): string[] {
+  if (scopes.includes("admin")) return [SCOPE_DESCRIPTIONS.admin!];
+  return scopes.map((s) => SCOPE_DESCRIPTIONS[s]).filter((d): d is string => Boolean(d));
+}
+
 export async function handleAuthorizeGet(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
   const auth = await resolveAuth(c);
@@ -293,11 +295,10 @@ export async function handleAuthorizeGet(c: AppContext): Promise<Response> {
   const redirectUri = c.req.query("redirect_uri") ?? "";
   const state = c.req.query("state") ?? "";
   const codeChallenge = c.req.query("code_challenge") ?? "";
-  const resource = c.req.query("resource") ?? "";
   const rawScope = (c.req.query("scope") ?? "").trim();
-  const isMcpClient = clientId.startsWith("mcp_") || resource.endsWith("/mcp");
-  const defaultScopes = isMcpClient ? ["admin", "create", "update", "media"] : ["create", "update", "media"];
-  const scope = filterAllowedScopes(rawScope, defaultScopes).join(" ");
+  // Full admin is only granted when a client asks for it by name, never by default
+  const scopes = filterAllowedScopes(rawScope, ["create", "update", "media"]);
+  const scope = scopes.join(" ");
 
   if (!clientId || !redirectUri || !codeChallenge) {
     return c.text("Missing required IndieAuth parameters (client_id, redirect_uri, code_challenge).", 400);
@@ -308,8 +309,12 @@ export async function handleAuthorizeGet(c: AppContext): Promise<Response> {
   if (!validation.ok) {
     return c.text(validation.message, 400);
   }
+  // Self-registered names are chosen by the app itself, so the callback host is what identifies it
   const clientDisplayName = registeredClient?.client_name ?? clientId;
   const redirectHost = new URL(redirectUri).host;
+  const permissionItems = describeScopes(scopes)
+    .map((text) => `<li>${escapeHtml(text)}</li>`)
+    .join("");
   const csrfToken = await saveChallenge(runtime.db, "oauth_csrf", `${clientId}\n${redirectUri}`, 10);
 
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? url.origin);
@@ -329,6 +334,7 @@ export async function handleAuthorizeGet(c: AppContext): Promise<Response> {
     h1 { margin: 0 0 8px; font-size: 1.2rem; font-weight: 600; }
     p { margin: 0 0 18px; color: #6e665c; font-size: 0.94rem; line-height: 1.5; }
     code { font-size: 0.85em; word-break: break-all; }
+    ul { margin: 0 0 18px; padding-left: 1.2em; font-size: 0.94rem; line-height: 1.6; }
     .actions { display: flex; gap: 10px; margin-top: 20px; }
     button { flex: 1; padding: 10px 14px; border-radius: 8px; border: 1px solid transparent; font: inherit; font-weight: 500; cursor: pointer; }
     .primary { background: #9a3b26; color: #fff; }
@@ -338,7 +344,8 @@ export async function handleAuthorizeGet(c: AppContext): Promise<Response> {
 <body>
   <form class="card" method="post" action="/auth/authorize">
     <h1>Allow access to ${escapeHtml(host)}?</h1>
-    <p><strong>${escapeHtml(clientDisplayName)}</strong> is requesting permission (${escapeHtml(scope)}) to access your site. Callback: <code>${escapeHtml(redirectHost)}</code>.</p>
+    <p><strong>${escapeHtml(clientDisplayName)}</strong>${registeredClient ? " (name provided by the app)" : ""} at <code>${escapeHtml(redirectHost)}</code> wants to:</p>
+    <ul>${permissionItems}</ul>
     <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
     <input type="hidden" name="client_id" value="${escapeHtml(clientId)}">
     <input type="hidden" name="redirect_uri" value="${escapeHtml(redirectUri)}">
@@ -518,7 +525,7 @@ export async function handleBootstrapSession(c: AppContext): Promise<Response> {
   if (!isSameOriginRequest(c, true)) {
     return c.json({ error: "forbidden", error_description: "Cross-origin session login rejected." }, 403);
   }
-  const ipKey = `session:${authClientIp(c)}`;
+  const ipKey = `session:${clientIp(c)}`;
   const rate = await checkAuthRateLimit(runtime.db, ipKey);
   if (!rate.allowed) {
     return c.json({ error: "rate_limited", error_description: "Too many failed attempts." }, 429);
@@ -542,9 +549,7 @@ export async function handleBootstrapSession(c: AppContext): Promise<Response> {
     return c.json({ error: "invalid_request", error_description: "Token is required." }, 400);
   }
 
-  const matchesBootstrap = Boolean(
-    runtime.config.bootstrapToken && (await timingSafeEqualHash(rawToken, runtime.config.bootstrapToken))
-  );
+  const matchesBootstrap = await matchesActiveBootstrapToken(runtime, rawToken);
   const verifiedToken = matchesBootstrap ? null : await verifyBearerToken(runtime.db, rawToken);
   if (!matchesBootstrap && (!verifiedToken || !verifiedToken.scopes.includes("admin"))) {
     await recordAuthFailure(runtime.db, ipKey);
@@ -586,11 +591,21 @@ export async function handleLogout(c: AppContext): Promise<Response> {
   return c.redirect("/");
 }
 
-export async function createPasskeyRegistrationChallenge(c: AppContext) {
+/**
+ * Passkeys are bound to the site's configured URL, never the request's Host
+ * header, so registration and sign-in always agree on the relying party.
+ */
+async function passkeyRelyingParty(c: AppContext) {
   const runtime = c.get("runtime");
   const url = new URL(c.req.url);
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? url.origin);
   const rpUrl = site.url ? new URL(site.url) : url;
+  return { site, rpUrl };
+}
+
+export async function createPasskeyRegistrationChallenge(c: AppContext) {
+  const runtime = c.get("runtime");
+  const { site, rpUrl } = await passkeyRelyingParty(c);
   const existing = await listPasskeys(runtime.db);
 
   const options = await generateRegistrationOptions({
@@ -634,9 +649,7 @@ export async function handlePasskeyRegisterVerify(c: AppContext): Promise<Respon
     return c.json({ error: "invalid_challenge" }, 400);
   }
 
-  const url = new URL(c.req.url);
-  const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? url.origin);
-  const rpUrl = site.url ? new URL(site.url) : url;
+  const { rpUrl } = await passkeyRelyingParty(c);
   const verification = await verifyRegistrationResponse({
     response: body.response,
     expectedChallenge,
@@ -662,14 +675,14 @@ export async function handlePasskeyRegisterVerify(c: AppContext): Promise<Respon
 
 export async function handlePasskeyLoginOptions(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
-  const url = new URL(c.req.url);
   const passkeys = await listPasskeys(runtime.db);
   if (passkeys.length === 0) {
     return c.json({ error: "no_passkeys", message: "No passkeys registered yet." }, 404);
   }
 
+  const { rpUrl } = await passkeyRelyingParty(c);
   const options = await generateAuthenticationOptions({
-    rpID: url.hostname,
+    rpID: rpUrl.hostname,
     userVerification: "preferred",
     allowCredentials: passkeys.map((pk) => ({ id: pk.id })),
   });
@@ -695,12 +708,12 @@ export async function handlePasskeyLoginVerify(c: AppContext): Promise<Response>
     return c.json({ error: "unknown_credential" }, 400);
   }
 
-  const url = new URL(c.req.url);
+  const { rpUrl } = await passkeyRelyingParty(c);
   const verification = await verifyAuthenticationResponse({
     response: body.response,
     expectedChallenge,
-    expectedOrigin: url.origin,
-    expectedRPID: url.hostname,
+    expectedOrigin: rpUrl.origin,
+    expectedRPID: rpUrl.hostname,
     credential: {
       id: matched.id,
       publicKey: base64UrlToBytes(matched.publicKey),

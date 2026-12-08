@@ -10,7 +10,7 @@ const postCardPartial = `<li class="folio-item h-entry{% if post.photos.size > 0
   {% if post.inReplyTo %}<a class="u-in-reply-to" hidden href="{{ post.inReplyTo | escape }}"></a>{% endif %}
   {% if post.photos.size > 0 %}
     <div class="folio-media photo-grid" data-count="{{ post.photos.size }}">
-      {% for photo in post.photos %}<a class="photo-tile folio-plate" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
+      {% for photo in post.photos %}<a class="photo-tile folio-plate" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width | escape }}" height="{{ photo.height | escape }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
     </div>
     <div class="folio-placard">
       <div class="folio-placard-top">

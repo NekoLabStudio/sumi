@@ -14,6 +14,8 @@ import { resolveProviderCredentials, resolveValidBufferAccessToken } from "./cre
 import { extractBlueskyAtUri, extractFlickrPhotoId } from "./replies-sync.js";
 import { isSafePublicUrl, readResponseBytesWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 
+const UPLOAD_TIMEOUT_MS = 120_000;
+
 export interface SyndicationPublishResult {
   status: "published" | "skipped";
   id?: string;
@@ -110,11 +112,12 @@ async function publishMastodonLike(
     form.append("file", blob, asset.filename);
     if (item.alt) form.append("description", item.alt);
 
-    const upRes = await runtime.fetch(`${base}/api/v2/media`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${accessToken}` },
-      body: form,
-    });
+    const upRes = await safePublicFetch(
+      runtime,
+      `${base}/api/v2/media`,
+      { method: "POST", headers: { authorization: `Bearer ${accessToken}` }, body: form },
+      { timeoutMs: UPLOAD_TIMEOUT_MS }
+    );
     if (!upRes.ok) {
       throw new Error(`${kind} media upload failed (${upRes.status}): ${await upRes.text()}`);
     }
@@ -124,7 +127,7 @@ async function publishMastodonLike(
 
   let inReplyToId = post.replyTarget?.id ?? undefined;
   if (!inReplyToId && post.inReplyTo) {
-    const searchRes = await runtime.fetch(
+    const searchRes = await safePublicFetch(runtime,
       `${base}/api/v2/search?q=${encodeURIComponent(post.inReplyTo)}&resolve=true&type=statuses&limit=1`,
       { headers: { authorization: `Bearer ${accessToken}` } }
     );
@@ -134,7 +137,7 @@ async function publishMastodonLike(
     }
   }
 
-  const res = await runtime.fetch(`${base}/api/v1/statuses`, {
+  const res = await safePublicFetch(runtime, `${base}/api/v1/statuses`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${accessToken}`,
@@ -170,7 +173,7 @@ async function publishBluesky(
     throw new Error("Bluesky is not connected. Add your handle and app password in Social & Federation.");
   }
 
-  const sessRes = await runtime.fetch(`${service}/xrpc/com.atproto.server.createSession`, {
+  const sessRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.server.createSession`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ identifier, password }),
@@ -195,7 +198,7 @@ async function publishBluesky(
     const video = post.videos[0]!;
     const asset = await loadMediaAsset(runtime, site.url, video.url);
     const pdsHost = new URL(service).hostname;
-    const authRes = await runtime.fetch(
+    const authRes = await safePublicFetch(runtime,
       `${service}/xrpc/com.atproto.server.getServiceAuth?aud=did:web:${encodeURIComponent(pdsHost)}&lxm=com.atproto.repo.uploadBlob`,
       { headers: { authorization: `Bearer ${session.accessJwt}` } }
     );
@@ -245,14 +248,14 @@ async function publishBluesky(
     for (const photo of post.photos.slice(0, 4)) {
       const loaded = await loadMediaAsset(runtime, site.url, photo.url);
       const asset = await prepareSyndicationImage(runtime, loaded, "bluesky");
-      const upRes = await runtime.fetch(`${service}/xrpc/com.atproto.repo.uploadBlob`, {
+      const upRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.repo.uploadBlob`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${session.accessJwt}`,
           "content-type": asset.contentType,
         },
         body: asset.bytes.slice().buffer,
-      });
+      }, { timeoutMs: UPLOAD_TIMEOUT_MS });
       if (!upRes.ok) {
         throw new Error(`Bluesky image upload failed (${upRes.status})`);
       }
@@ -284,7 +287,7 @@ async function publishBluesky(
     ...(replyRef ? { reply: replyRef } : {}),
   };
 
-  const createRes = await runtime.fetch(`${service}/xrpc/com.atproto.repo.createRecord`, {
+  const createRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.repo.createRecord`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${session.accessJwt}`,
@@ -683,7 +686,7 @@ async function deleteMastodonLike(
   if (!statusId) return false;
 
   const base = instance.replace(/\/+$/, "");
-  const res = await runtime.fetch(`${base}/api/v1/statuses/${encodeURIComponent(statusId)}`, {
+  const res = await safePublicFetch(runtime, `${base}/api/v1/statuses/${encodeURIComponent(statusId)}`, {
     method: "DELETE",
     headers: { authorization: `Bearer ${token}` },
   });
@@ -712,7 +715,7 @@ async function deleteBluesky(
   const rkey = parts[2] || "";
   if (!rkey) return false;
 
-  const sessRes = await runtime.fetch(`${service}/xrpc/com.atproto.server.createSession`, {
+  const sessRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.server.createSession`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ identifier, password }),
@@ -722,7 +725,7 @@ async function deleteBluesky(
   }
   const session = (await sessRes.json()) as { did: string; accessJwt: string };
 
-  const delRes = await runtime.fetch(`${service}/xrpc/com.atproto.repo.deleteRecord`, {
+  const delRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.repo.deleteRecord`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${session.accessJwt}`,

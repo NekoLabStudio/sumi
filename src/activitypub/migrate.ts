@@ -4,8 +4,9 @@ import { getSiteSettings, updateSiteSettings } from "../db/site.js";
 import { createPost, mergePostSyndication, type PostPhoto, type PostVideo } from "../db/posts.js";
 import { consumeChallenge, saveChallenge } from "../db/auth.js";
 import { sha256Hex } from "../auth/crypto.js";
-import { resolveAuth } from "../auth/middleware.js";
+import { resolveAdminAuth } from "../auth/middleware.js";
 import { sanitizeReturnTo } from "../content/safe-html.js";
+import { escapeRawHtmlInMarkdown } from "../content/markdown.js";
 import { isSafePublicUrl, readResponseBytesWithLimit, readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import { inferMimeType, isAudioMime, isImageMime, isVideoMime, normalizeMimeType } from "../media/dimensions.js";
 import { MediaStorageConfirmationRequiredError, storeSiteMedia } from "../media/store.js";
@@ -608,7 +609,7 @@ export async function migrateMastodonAccount(
 
   for (const item of items) {
     const plain = htmlToPlainText(item.contentHtml);
-    let markdown = htmlToSimpleMarkdown(item.contentHtml);
+    let markdown = escapeRawHtmlInMarkdown(htmlToSimpleMarkdown(item.contentHtml));
     const publishedAt = !Number.isNaN(Date.parse(item.publishedAt))
       ? new Date(item.publishedAt).toISOString()
       : new Date().toISOString();
@@ -1034,7 +1035,7 @@ export async function handleStartMastodonMigrateOAuthApi(c: AppContext): Promise
 
 export async function handleMastodonMigrateOAuthCallback(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
-  const auth = await resolveAuth(c);
+  const auth = await resolveAdminAuth(c);
   if (!auth) {
     const url = new URL(c.req.url);
     return c.redirect(`/admin/login?returnTo=${encodeURIComponent(url.pathname + url.search)}`);
@@ -1067,7 +1068,7 @@ export async function handleMastodonMigrateOAuthCallback(c: AppContext): Promise
     return redirectErr("/admin/social", "Invalid migration sign-in state.");
   }
 
-  const tokenRes = await runtime.fetch(`${pending.instanceUrl}/oauth/token`, {
+  const tokenRes = await safePublicFetch(runtime, `${pending.instanceUrl}/oauth/token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
     body: new URLSearchParams({

@@ -1,6 +1,7 @@
 import type { AppContext } from "../core/context.js";
 import { SUMI_VERSION } from "../env.js";
 import { hasScope, resolveAuth, type AuthContext } from "../auth/middleware.js";
+import { escapeRawHtmlInMarkdown } from "../content/markdown.js";
 import { getSiteSettings, updateSiteSettings, type SiteSettingsPatch } from "../db/site.js";
 import { syncPdsProfileFromSite } from "../pds/bridge.js";
 import {
@@ -273,8 +274,9 @@ const WEB_MCP_TOOLS: McpToolDefinition<WebMcpContext>[] = [
     handler: async (args, ctx) => {
       requireToolScope(ctx.auth, "create");
       const runtime = ctx.c.get("runtime");
-      const markdown = typeof args.markdown === "string" ? args.markdown : "";
-      if (!markdown.trim()) return mcpText("markdown body is required.", true);
+      const rawMarkdown = typeof args.markdown === "string" ? args.markdown : "";
+      if (!rawMarkdown.trim()) return mcpText("markdown body is required.", true);
+      const markdown = hasScope(ctx.auth, "admin") ? rawMarkdown : escapeRawHtmlInMarkdown(rawMarkdown);
 
       const kind: PostKind = args.kind === "page" ? "page" : "post";
       const status: PostStatus =
@@ -347,7 +349,9 @@ const WEB_MCP_TOOLS: McpToolDefinition<WebMcpContext>[] = [
         existing.id,
         {
           ...(typeof args.title === "string" ? { title: args.title.trim() || null } : {}),
-          ...(typeof args.markdown === "string" ? { markdown: args.markdown } : {}),
+          ...(typeof args.markdown === "string"
+            ? { markdown: hasScope(ctx.auth, "admin") ? args.markdown : escapeRawHtmlInMarkdown(args.markdown, existing.markdown) }
+            : {}),
           ...(args.status === "draft" || args.status === "published" || args.status === "scheduled"
             ? { status: args.status }
             : {}),

@@ -2,7 +2,7 @@ import type { AppContext } from "../core/context.js";
 import { getSiteSettings, isFreeSubdomainUrl, resolveActivityPubHandleDomain, resolvePdsHandle } from "../db/site.js";
 import { getOwnerAuth, listPasskeys } from "../db/auth.js";
 import { listAllThemes } from "../themes/registry.js";
-import { resolveAuth } from "../auth/middleware.js";
+import { resolveAdminAuth } from "../auth/middleware.js";
 import { ADMIN_CSS } from "./styles.js";
 import { escapeHtml, PASSKEY_CLIENT_HELPERS, renderThemePreviewMarkup } from "./shell.js";
 import { jsonForHtmlScript } from "../content/safe-html.js";
@@ -18,7 +18,7 @@ const ACCENT_PRESETS = [
 
 export async function handleAdminOnboarding(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
-  const auth = await resolveAuth(c);
+  const auth = await resolveAdminAuth(c);
   if (!auth) {
     return c.redirect("/admin/login?returnTo=/admin/setup");
   }

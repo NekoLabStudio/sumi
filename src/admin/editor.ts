@@ -7,7 +7,7 @@ import {
   type PostRecord,
 } from "../db/posts.js";
 import { listAllWebmentions } from "../webmentions/db.js";
-import { resolveAuth } from "../auth/middleware.js";
+import { resolveAdminAuth } from "../auth/middleware.js";
 import { escapeHtml, renderAdminShell } from "./shell.js";
 import { jsonForHtmlScript } from "../content/safe-html.js";
 
@@ -21,7 +21,7 @@ function toLocalDatetimeValue(iso: string | null): string {
 
 export async function handleAdminEditor(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
-  const auth = await resolveAuth(c);
+  const auth = await resolveAdminAuth(c);
   if (!auth) {
     return c.redirect(`/admin/login?returnTo=${encodeURIComponent(new URL(c.req.url).pathname)}`);
   }

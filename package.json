@@ -50,5 +50,8 @@
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.169.1"
+  },
+  "overrides": {
+    "@opentelemetry/core": "^2.8.0"
   }
 }

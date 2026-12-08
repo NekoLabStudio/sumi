@@ -14,7 +14,7 @@ import {
   type PostVideo,
 } from "../db/posts.js";
 import { hasScope } from "../auth/middleware.js";
-import { sanitizeUntrustedHtml } from "../content/safe-html.js";
+import { escapeRawHtmlInMarkdown } from "../content/markdown.js";
 import { scheduleNextAlarm, triggerPostDeletedHooks, triggerPostPublishedHooks } from "../jobs/runner.js";
 import { extractMediaKeysFromPost, pruneUnusedMediaKeys } from "../media/cleanup.js";
 
@@ -188,7 +188,7 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
       const rawContent = "content" in replace ? firstString(replace.content) : undefined;
       const safeContent =
         rawContent !== undefined && !hasScope(auth, "admin")
-          ? sanitizeUntrustedHtml(rawContent)
+          ? escapeRawHtmlInMarkdown(rawContent, existing.markdown)
           : rawContent;
       const updated = await updatePost(
         runtime.db,
@@ -223,7 +223,7 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
       (Array.isArray(contentRaw) && contentRaw[0] && typeof contentRaw[0] === "object" && "html" in contentRaw[0]
         ? String((contentRaw[0] as { html: unknown }).html)
         : "");
-    const markdown = hasScope(auth, "admin") ? rawMarkdown : sanitizeUntrustedHtml(rawMarkdown);
+    const markdown = hasScope(auth, "admin") ? rawMarkdown : escapeRawHtmlInMarkdown(rawMarkdown);
     const title = firstString(props.name) ?? null;
     const slug = firstString(props["mp-slug"]);
     const publishedAt = firstString(props.published);
@@ -285,7 +285,8 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
 
   if (!hasScope(auth, "create")) return c.json({ error: "insufficient_scope" }, 403);
   const title = firstString(form.name) ?? null;
-  const markdown = firstString(form.content) ?? "";
+  const rawFormMarkdown = firstString(form.content) ?? "";
+  const markdown = hasScope(auth, "admin") ? rawFormMarkdown : escapeRawHtmlInMarkdown(rawFormMarkdown);
   const slug = firstString(form["mp-slug"]);
   const publishedAt = firstString(form.published);
   const statusRaw = firstString(form["post-status"]);

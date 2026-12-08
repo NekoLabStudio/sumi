@@ -134,7 +134,12 @@ export async function consumeAuthCode(db: Database, rawCode: string): Promise<Au
   );
   if (!row) return null;
 
-  await db.execute("UPDATE auth_codes SET used_at = ? WHERE code_hash = ?", [now, hash]);
+  // Only the request that flips used_at wins, so a code can never be redeemed twice concurrently
+  const claimed = await db.execute("UPDATE auth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL", [
+    now,
+    hash,
+  ]);
+  if (claimed.changes !== 1) return null;
   return {
     clientId: row.client_id,
     redirectUri: row.redirect_uri,
@@ -402,6 +407,18 @@ export async function hasAnyOwnerLoginMethod(db: Database): Promise<boolean> {
   return passkeys.length > 0 || Boolean(owner.passwordHash);
 }
 
+/**
+ * The bootstrap key is a one-time setup credential: it works only until the
+ * site has its first permanent credential (an API token, password or passkey).
+ */
+export async function isBootstrapPeriod(db: Database): Promise<boolean> {
+  const [token, hasLoginMethod] = await Promise.all([
+    db.first<{ id: string }>("SELECT id FROM tokens WHERE revoked_at IS NULL LIMIT 1"),
+    hasAnyOwnerLoginMethod(db),
+  ]);
+  return !token && !hasLoginMethod;
+}
+
 export async function createRecoveryToken(
   db: Database,
   options: { source: "cli" | "admin" | "env"; ttlMinutes?: number; rawToken?: string }
@@ -533,5 +550,10 @@ export async function pruneExpiredAuthState(db: Database, nowIso = new Date().to
     db.execute("DELETE FROM auth_codes WHERE expires_at <= ?", [nowIso]),
     db.execute("DELETE FROM pds_oauth_par WHERE expires_at <= ?", [nowIso]),
     db.execute("DELETE FROM kv_store WHERE expires_at IS NOT NULL AND expires_at <= ?", [nowMs]),
+    // Rate-limit rows only matter while their window or lockout is running
+    db.execute(
+      "DELETE FROM auth_rate_limits WHERE window_started_at <= ? AND (locked_until IS NULL OR locked_until <= ?)",
+      [new Date(nowMs - RATE_LIMIT_WINDOW_MS).toISOString(), nowIso]
+    ),
   ]);
 }

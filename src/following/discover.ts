@@ -418,9 +418,9 @@ export async function resolveAtprotoTarget(
   if (!did && handle) {
     // 1. Try HTTPS /.well-known/atproto-did on the handle domain
     try {
-      const res = await runtime.fetch(`https://${handle}/.well-known/atproto-did`);
+      const res = await safePublicFetch(runtime, `https://${handle}/.well-known/atproto-did`);
       if (res.ok) {
-        const body = (await res.text()).trim();
+        const body = (await readResponseTextWithLimit(res, 4 * 1024)).trim();
         if (body.startsWith("did:")) did = body;
       }
     } catch {
@@ -429,11 +429,11 @@ export async function resolveAtprotoTarget(
     // 2. Fallback to Bluesky public handle resolver
     if (!did) {
       try {
-        const res = await runtime.fetch(
+        const res = await safePublicFetch(runtime,
           `https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(handle)}`
         );
         if (res.ok) {
-          const data = (await res.json()) as { did?: string };
+          const data = JSON.parse(await readResponseTextWithLimit(res, 64 * 1024)) as { did?: string };
           if (data.did?.startsWith("did:")) did = data.did;
         }
       } catch {
@@ -447,11 +447,11 @@ export async function resolveAtprotoTarget(
   // Best-effort profile metadata lookup (displayName & canonical handle)
   let displayName: string | null = null;
   try {
-    const res = await runtime.fetch(
+    const res = await safePublicFetch(runtime,
       `https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(did)}`
     );
     if (res.ok) {
-      const profile = (await res.json()) as { handle?: string; displayName?: string };
+      const profile = JSON.parse(await readResponseTextWithLimit(res, 256 * 1024)) as { handle?: string; displayName?: string };
       if (!handle && profile.handle) handle = profile.handle.toLowerCase();
       if (profile.displayName?.trim()) displayName = profile.displayName.trim();
     }
@@ -625,10 +625,10 @@ export async function discoverFollowTargets(
   const ensurePageHead = async (): Promise<ParsedHead | null> => {
     if (parsedHead) return parsedHead;
     try {
-      const res = await runtime.fetch(pageUrl, { headers: { accept: "text/html, application/xhtml+xml" } });
+      const res = await safePublicFetch(runtime, pageUrl, { headers: { accept: "text/html, application/xhtml+xml" } });
       if (!res.ok) return null;
       finalPageUrl = res.url || pageUrl;
-      pageHtml = await res.text();
+      pageHtml = await readResponseTextWithLimit(res, 2 * 1024 * 1024);
       parsedHead = parseHtmlHead(pageHtml, finalPageUrl);
       if (!discoveredFeedUrl && parsedHead.feedLinks.length > 0) {
         discoveredFeedUrl = parsedHead.feedLinks[0]!;
@@ -770,9 +770,9 @@ export async function discoverFollowTargets(
 
     for (const host of hostsToCheck) {
       try {
-        const res = await runtime.fetch(`https://${host}/.well-known/atproto-did`);
+        const res = await safePublicFetch(runtime, `https://${host}/.well-known/atproto-did`);
         if (res.ok) {
-          const body = (await res.text()).trim();
+          const body = (await readResponseTextWithLimit(res, 4 * 1024)).trim();
           if (body.startsWith("did:")) {
             discoveredDid = body;
             discoveredHandle = host;

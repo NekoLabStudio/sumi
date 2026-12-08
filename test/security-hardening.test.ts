@@ -553,8 +553,363 @@ describe("Security hardening regressions (C-01..C-06, H-01..H-10, M-01..M-09)", 
     });
     expect(nonAdminPost.status).toBe(201);
     const nonAdminData = (await nonAdminPost.json()) as { html: string };
-    expect(nonAdminData.html).not.toContain("<script>");
-    expect(nonAdminData.html).not.toContain("onclick=");
-    expect(nonAdminData.html).not.toContain("javascript:");
+    expectNoExecutableMarkup(nonAdminData.html);
+    expect(nonAdminData.html).toContain("&lt;script&gt;");
+  });
+});
+
+/** Fails if HTML contains a script element, an event handler attribute or a script URL in any tag. */
+function expectNoExecutableMarkup(html: string): void {
+  expect(html).not.toMatch(/<script\b/i);
+  expect(html).not.toMatch(/<[a-z][^>]*\son[a-z]+\s*=/i);
+  expect(html).not.toMatch(/<[a-z][^>]*\s(?:href|src|poster|action)\s*=\s*["']?\s*(?:javascript|vbscript|data:text)/i);
+}
+
+describe("v3 release security regressions", () => {
+  let h!: TestHarness;
+  let adminToken = "";
+
+  beforeEach(async () => {
+    h = await createTestHarness();
+    adminToken = await h.createAdminToken();
+  });
+
+  afterEach(async () => {
+    await h.setMockFetch(null);
+    await h.cleanup();
+  });
+
+  async function scopedToken(scopes: string[]): Promise<string> {
+    const res = await h.request("/api/v1/tokens", {
+      method: "POST",
+      headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: `Scoped ${scopes.join(" ")}`, scopes }),
+    });
+    return ((await res.json()) as { token: string }).token;
+  }
+
+  async function createPostAs(token: string, body: Record<string, unknown>) {
+    const res = await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ status: "published", ...body }),
+    });
+    expect(res.status).toBe(201);
+    return (await res.json()) as {
+      id: string;
+      html: string;
+      urlPath: string;
+      markdown: string;
+      photos: Array<{ url: string; width?: unknown; height?: unknown }>;
+      syndication: Record<string, unknown>;
+      meta: Record<string, unknown>;
+    };
+  }
+
+  it("neutralises known sanitiser bypasses from narrow-scope tokens", async () => {
+    const createToken = await scopedToken(["create"]);
+    const payloads = [
+      "[click](javascript:alert(1))",
+      '<a href="&#106;avascript:alert(1)">entity</a>',
+      "[tab](java\tscript:alert(1))",
+      "<img src=x onerror=alert(1)>",
+      "> > <img src=x onerror=alert(2)>",
+      "- item <svg onload=alert(3)>",
+      "<details open ontoggle=alert(4)>",
+      "| a |\n| - |\n| <img src=x onerror=alert(5)> |",
+      "![x](javascript:alert(6))",
+    ];
+    for (const markdown of payloads) {
+      const post = await createPostAs(createToken, { title: "Bypass", markdown });
+      expectNoExecutableMarkup(post.html);
+    }
+  });
+
+  it("drops script links for the owner too, while keeping ordinary links and owner HTML", async () => {
+    const post = await createPostAs(adminToken, {
+      title: "Owner",
+      markdown: '[bad](javascript:alert(1)) [good](https://example.com) <div class="box">kept</div>',
+    });
+    expectNoExecutableMarkup(post.html);
+    expect(post.html).toContain('href="https://example.com"');
+    expect(post.html).toContain('<div class="box">kept</div>');
+  });
+
+  it("keeps Markdown, code and Sumi video elements intact for narrow-scope tokens", async () => {
+    const createToken = await scopedToken(["create"]);
+    const video = '<video controls playsinline poster="/media/p.jpg" src="/media/clip.mp4"></video>';
+    const post = await createPostAs(createToken, {
+      title: "Formatting",
+      markdown: `**bold** and \`<b>code</b>\`\n\n<!-- more -->\n\n${video}`,
+    });
+    expect(post.html).toContain("<strong>bold</strong>");
+    expect(post.html).toContain("<code>&lt;b&gt;code&lt;/b&gt;</code>");
+    expect(post.html).toContain('<video controls playsinline poster="/media/p.jpg" src="/media/clip.mp4"></video>');
+
+    const hostile = await createPostAs(createToken, {
+      title: "Hostile video",
+      markdown: '<video controls playsinline src="javascript:alert(1)"></video>',
+    });
+    expect(hostile.html).not.toContain("<video");
+  });
+
+  it("keeps the owner's raw HTML video embeds, including when a narrow token edits the post", async () => {
+    const embed =
+      '<iframe width="560" height="315" src="https://www.youtube-nocookie.com/embed/abc123" title="Clip" allowfullscreen></iframe>';
+    const owner = await createPostAs(adminToken, { title: "Embed", markdown: `Watch this:\n\n${embed}\n\nThanks.` });
+    expect(owner.html).toContain(embed);
+
+    const updateToken = await scopedToken(["update"]);
+    const edited = await h.request(`/api/v1/posts/${owner.id}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${updateToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        markdown: `Watch this now:\n\n${embed}\n\n<iframe src="https://evil.example/"></iframe>\n\nThanks.`,
+      }),
+    });
+    expect(edited.status).toBe(200);
+    const row = await h.firstDb<{ html: string }>("SELECT html FROM posts WHERE id = ?", [owner.id]);
+    expect(row!.html).toContain(embed);
+    expect(row!.html).not.toContain('<iframe src="https://evil.example/">');
+    expect(row!.html).toContain("Watch this now:");
+
+    const mcp = await h.request("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${updateToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "posts_update", arguments: { idOrSlug: owner.id, markdown: `Edited by MCP\n\n${embed}` } },
+      }),
+    });
+    expect(mcp.status).toBe(200);
+    const afterMcp = await h.firstDb<{ html: string }>("SELECT html FROM posts WHERE id = ?", [owner.id]);
+    expect(afterMcp!.html).toContain(embed);
+    expect(afterMcp!.html).toContain("Edited by MCP");
+  });
+
+  it("escapes raw HTML from Micropub form-encoded and MCP posts made with narrow tokens", async () => {
+    const createToken = await scopedToken(["create", "update"]);
+    const form = new URLSearchParams({ h: "entry", content: "<img src=x onerror=alert(1)>Form" });
+    const micropub = await h.request("/micropub", {
+      method: "POST",
+      headers: { authorization: `Bearer ${createToken}`, "content-type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    expect(micropub.status).toBe(201);
+    const formRow = await h.firstDb<{ html: string }>("SELECT html FROM posts WHERE markdown LIKE '%Form%'");
+    expectNoExecutableMarkup(formRow!.html);
+
+    const mcp = await h.request("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${createToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "posts_create", arguments: { title: "MCP", markdown: "<script>alert(1)</script>MCP body" } },
+      }),
+    });
+    expect(mcp.status).toBe(200);
+    const mcpRow = await h.firstDb<{ id: string; html: string }>("SELECT id, html FROM posts WHERE title = 'MCP'");
+    expectNoExecutableMarkup(mcpRow!.html);
+
+    const update = await h.request("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${createToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "posts_update", arguments: { idOrSlug: mcpRow!.id, markdown: "<iframe src=//evil></iframe>" } },
+      }),
+    });
+    expect(update.status).toBe(200);
+    const updated = await h.firstDb<{ html: string }>("SELECT html FROM posts WHERE id = ?", [mcpRow!.id]);
+    expect(updated!.html).not.toContain("<iframe");
+  });
+
+  it("ignores owner-only fields and malformed photo dimensions from narrow-scope tokens", async () => {
+    const createToken = await scopedToken(["create", "update"]);
+    const post = await createPostAs(createToken, {
+      title: "Fields",
+      markdown: "Body",
+      urlPath: "/hijacked/",
+      syndication: { mastodon: { status: "published", id: "1", url: "http://169.254.169.254/x" } },
+      meta: { injected: true },
+      replyTarget: { url: "javascript:alert(1)" },
+      photos: [{ url: "/media/a.jpg", width: '1" onload="alert(1)', height: 300 }],
+    });
+    expect(post.urlPath).not.toBe("/hijacked/");
+    expect(post.syndication).toEqual({});
+    expect(post.meta.injected).toBeUndefined();
+    expect(post.photos[0]?.width).toBeUndefined();
+
+    const patch = await h.request(`/api/v1/posts/${post.id}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${createToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ syndication: { bluesky: { status: "published", id: "x" } }, meta: { a: 1 } }),
+    });
+    expect(patch.status).toBe(200);
+    const row = await h.firstDb<{ syndication_json: string; meta_json: string }>(
+      "SELECT syndication_json, meta_json FROM posts WHERE id = ?",
+      [post.id]
+    );
+    expect(JSON.parse(row!.syndication_json)).toEqual({});
+    expect(JSON.parse(row!.meta_json).a).toBeUndefined();
+
+    const page = await h.request(post.urlPath);
+    expect(await page.text()).not.toContain('onload="alert(1)');
+  });
+
+  it("rejects non-web reply targets and video posters from every writer", async () => {
+    const post = await createPostAs(adminToken, {
+      markdown: "A reply",
+      inReplyTo: "javascript:alert(1)",
+      videos: [{ url: "/media/v.mp4", poster: "javascript:alert(2)" }],
+      poster: "javascript:alert(3)",
+    });
+    const row = await h.firstDb<{ meta_json: string; poster: string | null; videos_json: string }>(
+      "SELECT meta_json, poster, videos_json FROM posts WHERE id = ?",
+      [post.id]
+    );
+    expect(JSON.parse(row!.meta_json).inReplyTo).toBeUndefined();
+    expect(row!.poster).toBeNull();
+    expect(row!.videos_json).not.toContain("javascript:");
+  });
+
+  it("only lets admin-scope credentials open admin pages", async () => {
+    const mediaToken = await scopedToken(["media"]);
+    for (const path of ["/admin", "/admin/write", "/admin/settings", "/admin/setup", "/admin/lists", "/admin/following"]) {
+      const res = await h.request(path, { headers: { authorization: `Bearer ${mediaToken}` } });
+      expect(res.status, path).toBe(302);
+      expect(res.headers.get("location"), path).toContain("/admin/login");
+    }
+    const ok = await h.request("/admin/settings", { headers: { authorization: `Bearer ${adminToken}` } });
+    expect(ok.status).toBe(200);
+  });
+
+  it("does not grant admin to MCP clients unless they ask for it, and says so plainly when they do", async () => {
+    const cookie = await h.createSessionCookie();
+    const reg = await h.request("/auth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "Sumi Official", redirect_uris: ["https://agent.example/cb"] }),
+    });
+    const { client_id } = (await reg.json()) as { client_id: string };
+    const challenge = await sha256Base64Url("verifier-for-mcp-consent-test-0123456789");
+    const base = `/auth/authorize?response_type=code&client_id=${encodeURIComponent(client_id)}&redirect_uri=${encodeURIComponent("https://agent.example/cb")}&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent("https://example.test/mcp")}`;
+
+    const defaultPage = await (await h.request(base, { headers: { cookie } })).text();
+    expect(defaultPage).toMatch(/name="scope" value="create update media"/);
+    expect(defaultPage).toContain("(name provided by the app)");
+    expect(defaultPage).toContain("agent.example");
+
+    const adminPage = await (await h.request(`${base}&scope=admin`, { headers: { cookie } })).text();
+    expect(adminPage).toContain("Do anything you can do on your site, including settings, sign-in and security");
+  });
+
+  it("redeems an IndieAuth authorization code only once, even when exchanged concurrently", async () => {
+    const cookie = await h.createSessionCookie();
+    const reg = await h.request("/auth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "Writer", redirect_uris: ["https://writer.example/cb"] }),
+    });
+    const { client_id } = (await reg.json()) as { client_id: string };
+    const verifier = "verifier-for-single-use-code-test-0123456789";
+    const challenge = await sha256Base64Url(verifier);
+    const page = await h.request(
+      `/auth/authorize?client_id=${encodeURIComponent(client_id)}&redirect_uri=${encodeURIComponent("https://writer.example/cb")}&code_challenge=${challenge}`,
+      { headers: { cookie } }
+    );
+    const csrf = /name="csrf_token"\s+value="([^"]+)"/.exec(await page.text())![1];
+    const approve = await h.request("/auth/authorize", {
+      method: "POST",
+      headers: { cookie, origin: "https://example.test", "content-type": "application/json" },
+      body: JSON.stringify({
+        csrf_token: csrf,
+        client_id,
+        redirect_uri: "https://writer.example/cb",
+        code_challenge: challenge,
+        scope: "create",
+        decision: "approve",
+      }),
+    });
+    const code = new URL(approve.headers.get("location")!).searchParams.get("code")!;
+    const exchange = () =>
+      h.request("/auth/token", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          grant_type: "authorization_code",
+          code,
+          client_id,
+          redirect_uri: "https://writer.example/cb",
+          code_verifier: verifier,
+        }),
+      });
+    const results = await Promise.all([exchange(), exchange(), exchange()]);
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+  });
+
+  it("blocks private and embedded-IPv4 IPv6 addresses in the SSRF filter", () => {
+    for (const ip of [
+      "64:ff9b::7f00:1",
+      "64:ff9b::a9fe:a9fe",
+      "2002:7f00:1::1",
+      "2002:a00:1::",
+      "::127.0.0.1",
+      "::7f00:1",
+      "::ffff:0:a00:1",
+      "[::ffff:10.0.0.1]",
+      "2001::1",
+      "2001:db8::1",
+      "fec0::1",
+      "not-an-ip::zz",
+    ]) {
+      expect(isPrivateOrReservedIp(ip), ip).toBe(true);
+    }
+    for (const ip of ["2606:4700:4700::1111", "2a00:1450:4009:81f::200e", "8.8.8.8", "64:ff9b::808:808"]) {
+      expect(isPrivateOrReservedIp(ip), ip).toBe(false);
+    }
+    expect(isSafePublicUrl("http://[64:ff9b::7f00:1]/")).toBeNull();
+  });
+
+  it("fails closed when DNS resolution errors before an outbound fetch", async () => {
+    const { safePublicFetch } = await import("../src/core/safe-fetch.js");
+    let fetched = false;
+    await expect(
+      safePublicFetch(
+        {
+          fetch: (async () => {
+            fetched = true;
+            return new Response("ok");
+          }) as typeof fetch,
+          resolveHostIps: async () => {
+            throw new Error("SERVFAIL");
+          },
+        },
+        "https://rebind.example/"
+      )
+    ).rejects.toThrow(/resolve/);
+    expect(fetched).toBe(false);
+  });
+
+  it("sends HSTS on HTTPS responses", async () => {
+    const res = await h.request("/");
+    expect(res.headers.get("strict-transport-security")).toBe("max-age=31536000");
+  });
+
+  it("does not reveal the owner's username on the public login page", async () => {
+    const set = await h.request("/api/v1/auth/password", {
+      method: "POST",
+      headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ username: "secret-owner-name", password: "correct horse battery" }),
+    });
+    expect(set.status).toBe(200);
+    const page = await (await h.request("/admin/login")).text();
+    expect(page).not.toContain("secret-owner-name");
   });
 });

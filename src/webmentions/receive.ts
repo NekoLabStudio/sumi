@@ -3,7 +3,7 @@ import { getPostByUrlPath } from "../db/posts.js";
 import { getSiteSettings } from "../db/site.js";
 import { enqueueJob } from "../db/jobs.js";
 import { checkAuthRateLimit, recordAuthFailure } from "../db/auth.js";
-import { clientIp } from "../auth/security.js";
+import { clientIp } from "../auth/middleware.js";
 import { registerJobHandler } from "../jobs/runner.js";
 import { safeHttpUrl, stripHtmlTagsStrict } from "../content/safe-html.js";
 import { isSafePublicUrl, readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";

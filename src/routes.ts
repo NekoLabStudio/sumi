@@ -255,7 +255,12 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
       if (!res.headers.has("x-content-type-options")) {
         res.headers.set("x-content-type-options", "nosniff");
       }
-      const pathname = new URL(c.req.url).pathname;
+      const requestUrl = new URL(c.req.url);
+      // Only sent over HTTPS (browsers ignore it otherwise); subdomains are left alone
+      if (requestUrl.protocol === "https:" && !res.headers.has("strict-transport-security")) {
+        res.headers.set("strict-transport-security", "max-age=31536000");
+      }
+      const pathname = requestUrl.pathname;
       const isSensitive =
         pathname === "/admin" ||
         pathname.startsWith("/admin/") ||

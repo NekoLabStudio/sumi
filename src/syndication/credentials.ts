@@ -2,10 +2,10 @@ import type { AppContext } from "../core/context.js";
 import type { Database, SumiRuntime } from "../ports/index.js";
 import { bytesToBase64Url, sha256Base64Url } from "../auth/crypto.js";
 import { consumeChallenge, saveChallenge } from "../db/auth.js";
-import { resolveAuth } from "../auth/middleware.js";
+import { resolveAdminAuth } from "../auth/middleware.js";
 import { getSiteSettings, updateSiteSettings, type SiteSettings } from "../db/site.js";
 import { sanitizeReturnTo } from "../content/safe-html.js";
-import { isSafePublicUrl } from "../core/safe-fetch.js";
+import { isSafePublicUrl, safePublicFetch } from "../core/safe-fetch.js";
 import { resolveBufferService } from "./buffer-channels.js";
 
 export const SYNDICATION_PROVIDERS = ["mastodon", "bluesky", "pixelfed", "flickr", "buffer"] as const;
@@ -647,7 +647,7 @@ export async function verifyProviderCredentials(
     if (!base || !token) {
       throw new Error(`Enter both the ${provider === "mastodon" ? "Mastodon" : "Pixelfed"} instance URL and access token.`);
     }
-    const res = await runtime.fetch(`${base}/api/v1/accounts/verify_credentials`, {
+    const res = await safePublicFetch(runtime, `${base}/api/v1/accounts/verify_credentials`, {
       headers: { authorization: `Bearer ${token}`, accept: "application/json" },
     });
     if (!res.ok) {
@@ -666,7 +666,7 @@ export async function verifyProviderCredentials(
     if (!identifier || !appPassword) {
       throw new Error("Enter both your Bluesky handle and app password.");
     }
-    const res = await runtime.fetch(`${service}/xrpc/com.atproto.server.createSession`, {
+    const res = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.server.createSession`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ identifier, password: appPassword }),
@@ -983,7 +983,7 @@ export async function handleStartSyndicationOAuthApi(c: AppContext): Promise<Res
     const redirectUri = `${siteBase}/admin/social/oauth/${rawProvider}/callback`;
     const scopes = "read:accounts write:statuses write:media";
 
-    const regRes = await runtime.fetch(`${instanceUrl}/api/v1/apps`, {
+    const regRes = await safePublicFetch(runtime, `${instanceUrl}/api/v1/apps`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({
@@ -1149,7 +1149,7 @@ export async function handleStartSyndicationOAuthApi(c: AppContext): Promise<Res
 
 export async function handleSyndicationOAuthCallback(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
-  const auth = await resolveAuth(c);
+  const auth = await resolveAdminAuth(c);
   if (!auth) {
     const url = new URL(c.req.url);
     return c.redirect(`/admin/login?returnTo=${encodeURIComponent(url.pathname + url.search)}`);
@@ -1176,7 +1176,7 @@ export async function handleSyndicationOAuthCallback(c: AppContext): Promise<Res
       return c.redirect(`/admin/social?oauthError=${encodeURIComponent("OAuth state mismatch.")}`);
     }
 
-    const tokenRes = await runtime.fetch(`${pending.instanceUrl}/oauth/token`, {
+    const tokenRes = await safePublicFetch(runtime, `${pending.instanceUrl}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({

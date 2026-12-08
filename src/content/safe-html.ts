@@ -87,15 +87,35 @@ export function normalizeIsoDate(raw: string | null | undefined): string | null 
   return new Date(ms).toISOString();
 }
 
+const NAMED_URL_ENTITIES: Record<string, string> = {
+  colon: ":",
+  tab: "\t",
+  newline: "\n",
+  sol: "/",
+  lpar: "(",
+  rpar: ")",
+  period: ".",
+  amp: "&",
+};
+
 /**
- * Strips executable markup (scripts, frames, active embeds, inline event
- * handlers and dangerous URI schemes) from HTML submitted by non-admin
- * (`create`/`update`) clients while leaving ordinary blog formatting intact.
+ * Returns true when a link or image URL would execute script or load an
+ * active document once placed in an HTML attribute. Decodes character
+ * references and drops whitespace and control characters the same way
+ * browsers do before reading the scheme, so `&#106;avascript:` and
+ * `java\tscript:` are caught.
  */
-export function sanitizeUntrustedHtml(html: string): string {
-  return html
-    .replace(/<\s*(script|style|iframe|object|embed|svg|math|form|template)\b[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
-    .replace(/<\s*(script|style|iframe|object|embed|svg|math|form|meta|base|link|input|button|textarea|select)\b[^>]*\/?>/gi, "")
-    .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi, "")
-    .replace(/\s+(href|src|action|formaction|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*'|(?:\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^\s"'=<>`]*))/gi, "");
+export function isExecutableUrl(raw: string, options: { allowDataImages?: boolean } = {}): boolean {
+  const decoded = raw
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16) % 0x110000))
+    .replace(/&#(\d+);?/g, (_m, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10) % 0x110000))
+    .replace(/&([a-z]+);/gi, (m, name: string) => NAMED_URL_ENTITIES[name.toLowerCase()] ?? m);
+  const compact = decoded.replace(/[\u0000-\u0020\u007f-\u009f]+/g, "").toLowerCase();
+  const scheme = /^([a-z][a-z0-9+.-]*):/.exec(compact)?.[1];
+  if (!scheme) return false;
+  if (scheme === "javascript" || scheme === "vbscript" || scheme === "file") return true;
+  if (scheme === "data") {
+    return !(options.allowDataImages && /^data:image\/(?:png|jpe?g|gif|webp|avif);/.test(compact));
+  }
+  return false;
 }

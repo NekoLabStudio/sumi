@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception";
 import type { AppContext } from "../core/context.js";
 import type { Database, SumiRuntime } from "../ports/index.js";
 import { getSiteSettings } from "../db/site.js";
@@ -172,7 +173,7 @@ export async function handlePdsOAuthMetadata(c: AppContext): Promise<Response> {
     dpop_signing_alg_values_supported: ["ES256"],
     scopes_supported: ["atproto", "transition:generic"],
     authorization_response_iss_parameter_supported: true,
-    require_pushed_authorization_requests: false,
+    require_pushed_authorization_requests: true,
     client_id_metadata_document_supported: true,
   });
 }
@@ -214,19 +215,10 @@ export async function handlePdsOAuthPar(c: AppContext): Promise<Response> {
     return c.json({ error: "invalid_client", error_description: clientCheck.error }, 400);
   }
 
-  let dpopJkt: string | null = null;
-  const dpopHeader = c.req.header("dpop");
-  if (dpopHeader) {
-    const verified = await verifyDpopProof(dpopHeader, "POST", c.req.url);
-    if (!verified) {
-      return c.json({ error: "invalid_dpop_proof" }, 400);
-    }
-    const fresh = await consumeDpopJti(runtime.db, verified.jkt, verified.jti);
-    if (!fresh) {
-      return c.json({ error: "invalid_dpop_proof", error_description: "Replayed DPoP proof." }, 400);
-    }
-    dpopJkt = verified.jkt;
-  }
+  // ATProto OAuth requires DPoP from the first request, binding every token to the client's key
+  const dpop = await verifyFreshDpopProof(c);
+  if ("error" in dpop) return dpop.error;
+  const dpopJkt = dpop.jkt;
 
   const sanitizedParams = {
     ...params,
@@ -286,7 +278,13 @@ export async function handlePdsOAuthAuthorize(c: AppContext): Promise<Response> 
     let dpopJkt: string | null = null;
     let requestUri: string | null = null;
 
-    if (params.request_uri) {
+    if (!params.request_uri) {
+      return c.json(
+        { error: "invalid_request", error_description: "Pushed authorization request (request_uri) is required." },
+        400
+      );
+    }
+    {
       const row = await runtime.db.first<{
         client_id: string;
         params_json: string;
@@ -408,6 +406,22 @@ export async function handlePdsOAuthAuthorize(c: AppContext): Promise<Response> 
   return c.redirect(target.toString(), 302);
 }
 
+async function verifyFreshDpopProof(c: AppContext): Promise<{ jkt: string } | { error: Response }> {
+  const dpopHeader = c.req.header("dpop");
+  if (!dpopHeader) {
+    return { error: c.json({ error: "invalid_dpop_proof", error_description: "DPoP proof is required." }, 400) };
+  }
+  const verified = await verifyDpopProof(dpopHeader, "POST", c.req.url);
+  if (!verified) {
+    return { error: c.json({ error: "invalid_dpop_proof" }, 400) };
+  }
+  const fresh = await consumeDpopJti(c.get("runtime").db, verified.jkt, verified.jti);
+  if (!fresh) {
+    return { error: c.json({ error: "invalid_dpop_proof", error_description: "Replayed DPoP proof." }, 400) };
+  }
+  return { jkt: verified.jkt };
+}
+
 export async function handlePdsOAuthToken(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
   const origin = new URL(c.req.url).origin;
@@ -416,19 +430,9 @@ export async function handlePdsOAuthToken(c: AppContext): Promise<Response> {
 
   const params = await parseFormOrJson(c);
   const grantType = params.grant_type;
-  const dpopHeader = c.req.header("dpop");
-  let dpopJkt: string | null = null;
-  if (dpopHeader) {
-    const verified = await verifyDpopProof(dpopHeader, "POST", c.req.url);
-    if (!verified) {
-      return c.json({ error: "invalid_dpop_proof" }, 400);
-    }
-    const fresh = await consumeDpopJti(runtime.db, verified.jkt, verified.jti);
-    if (!fresh) {
-      return c.json({ error: "invalid_dpop_proof", error_description: "Replayed DPoP proof." }, 400);
-    }
-    dpopJkt = verified.jkt;
-  }
+  const dpop = await verifyFreshDpopProof(c);
+  if ("error" in dpop) return dpop.error;
+  const dpopJkt = dpop.jkt;
 
   if (grantType === "authorization_code") {
     const code = params.code ?? "";
@@ -460,7 +464,7 @@ export async function handlePdsOAuthToken(c: AppContext): Promise<Response> {
     if (params.client_id && params.client_id !== row.client_id) {
       return c.json({ error: "invalid_grant" }, 400);
     }
-    if (row.dpop_jkt && (!dpopJkt || row.dpop_jkt !== dpopJkt)) {
+    if (row.dpop_jkt !== dpopJkt) {
       return c.json({ error: "invalid_dpop_proof" }, 400);
     }
 
@@ -482,7 +486,7 @@ export async function handlePdsOAuthToken(c: AppContext): Promise<Response> {
     const nowIso = new Date().toISOString();
     const accessExp = new Date(Date.now() + 3600 * 1000).toISOString();
     const refreshExp = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
-    const boundJkt = dpopJkt ?? row.dpop_jkt;
+    const boundJkt = dpopJkt;
 
     await runtime.db.batch([
       {
@@ -501,7 +505,7 @@ export async function handlePdsOAuthToken(c: AppContext): Promise<Response> {
       {
         access_token: accessToken,
         refresh_token: refreshToken,
-        token_type: boundJkt ? "DPoP" : "Bearer",
+        token_type: "DPoP",
         expires_in: 3600,
         scope: row.scope,
         sub: row.did,
@@ -533,7 +537,7 @@ export async function handlePdsOAuthToken(c: AppContext): Promise<Response> {
     if (params.client_id && params.client_id !== row.client_id) {
       return c.json({ error: "invalid_grant" }, 400);
     }
-    if (row.dpop_jkt && (!dpopJkt || row.dpop_jkt !== dpopJkt)) {
+    if (row.dpop_jkt !== dpopJkt) {
       return c.json({ error: "invalid_dpop_proof" }, 400);
     }
 
@@ -550,7 +554,7 @@ export async function handlePdsOAuthToken(c: AppContext): Promise<Response> {
     const refreshToken = randomToken(32);
     const accessExp = new Date(Date.now() + 3600 * 1000).toISOString();
     const refreshExp = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
-    const boundJkt = row.dpop_jkt ?? dpopJkt;
+    const boundJkt = dpopJkt;
 
     await runtime.db.batch([
       {
@@ -569,7 +573,7 @@ export async function handlePdsOAuthToken(c: AppContext): Promise<Response> {
       {
         access_token: accessToken,
         refresh_token: refreshToken,
-        token_type: boundJkt ? "DPoP" : "Bearer",
+        token_type: "DPoP",
         expires_in: 3600,
         scope: row.scope,
         sub: row.did,
@@ -583,6 +587,38 @@ export async function handlePdsOAuthToken(c: AppContext): Promise<Response> {
 }
 
 export type PdsAuthKind = "pds_session" | "oauth" | "sumi_admin" | "sumi_session";
+
+// Service-auth tokens an OAuth app may never mint: account, identity and moderation
+// methods and private messages (the same set app passwords are refused).
+const PRIVILEGED_LXM_RE = /^(?:com\.atproto\.(?:server|identity|admin)\.|chat\.bsky\.)/;
+
+function denyOAuth(c: AppContext, message: string): never {
+  throw new HTTPException(403, { res: c.json({ error: "InsufficientScope", message }, 403) });
+}
+
+/**
+ * Enforces what an ATProto OAuth grant covers. `atproto` alone only identifies
+ * the account; `transition:generic` adds what an app password can do, which
+ * excludes private messages and account or identity management.
+ */
+function assertOAuthScopeAllows(c: AppContext, scope: string): void {
+  const nsid = c.req.path.startsWith("/xrpc/") ? c.req.path.slice("/xrpc/".length) : "";
+  if (nsid === "com.atproto.server.getSession") return;
+  const scopes = new Set(scope.split(/\s+/));
+  if (!scopes.has("transition:generic")) {
+    denyOAuth(c, "This app was not granted access to your account data.");
+  }
+  const proxyTarget = (c.req.header("atproto-proxy") ?? "").trim();
+  if (nsid.startsWith("chat.bsky.") || proxyTarget.startsWith("did:web:api.bsky.chat")) {
+    denyOAuth(c, "This app was not granted access to your direct messages.");
+  }
+  if (nsid === "com.atproto.server.getServiceAuth") {
+    const lxm = (c.req.query("lxm") ?? "").trim();
+    if (!lxm || PRIVILEGED_LXM_RE.test(lxm)) {
+      denyOAuth(c, "This app cannot request credentials for that method.");
+    }
+  }
+}
 
 /**
  * Verifies authentication for ATProto PDS write endpoints.
@@ -615,9 +651,10 @@ export async function verifyPdsAuth(
     }>("SELECT * FROM pds_oauth_tokens WHERE token_hash = ? AND token_kind = 'access'", [hash]);
 
     if (!row || row.revoked_at || new Date(row.expires_at).getTime() < Date.now()) return null;
-    if (row.dpop_jkt && row.dpop_jkt !== proof.jkt) return null;
+    if (!row.dpop_jkt || row.dpop_jkt !== proof.jkt) return null;
     const fresh = await consumeDpopJti(runtime.db, proof.jkt, proof.jti);
     if (!fresh) return null;
+    assertOAuthScopeAllows(c, row.scope);
     return { did: row.did, scope: row.scope, authKind: "oauth" };
   }
 
@@ -637,19 +674,6 @@ export async function verifyPdsAuth(
         }
       }
       return { did: account.did, scope: "atproto", authKind: "pds_session" };
-    }
-
-    // Try OAuth Bearer access token (non-DPoP)
-    const hash = await sha256Hex(rawToken);
-    const oauthRow = await runtime.db.first<{
-      did: string;
-      scope: string;
-      dpop_jkt: string | null;
-      expires_at: string;
-      revoked_at: string | null;
-    }>("SELECT * FROM pds_oauth_tokens WHERE token_hash = ? AND token_kind = 'access'", [hash]);
-    if (oauthRow && !oauthRow.revoked_at && !oauthRow.dpop_jkt && new Date(oauthRow.expires_at).getTime() > Date.now()) {
-      return { did: oauthRow.did, scope: oauthRow.scope, authKind: "oauth" };
     }
   }
 

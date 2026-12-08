@@ -235,6 +235,7 @@ echo "Downloading Sumi $VERSION ($ASSET)..." >&2
 fetch_to_file "$ASSET_URL" "$DOWNLOAD_PATH"
 fetch_to_file "$BASE_URL/SHA256SUMS.txt" "$SUMS_PATH"
 
+SIGNATURE_VERIFIED=0
 if [ "$REPOSITORY" = "NekoLabStudio/sumi" ] && command -v openssl >/dev/null 2>&1; then
   if openssl pkeyutl -help 2>&1 | grep -q -- "-rawin"; then
     fetch_to_file "$BASE_URL/SHA256SUMS.txt.sig" "$SIG_B64_PATH"
@@ -248,7 +249,11 @@ EOF
       echo "Release signature verification failed for Sumi $VERSION." >&2
       exit 1
     fi
+    SIGNATURE_VERIFIED=1
   fi
+fi
+if [ "$REPOSITORY" = "NekoLabStudio/sumi" ] && [ "$SIGNATURE_VERIFIED" -ne 1 ]; then
+  echo "Note: this system's openssl cannot check Ed25519 signatures, so only the download checksum was verified." >&2
 fi
 
 CHECKSUM="$(awk -v asset="$ASSET" '{ f=$2; sub(/^\*/, "", f); if (f == asset) { print $1; exit } }' "$SUMS_PATH")"

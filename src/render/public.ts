@@ -574,6 +574,19 @@ export async function handleEntryOrNotFound(c: AppContext): Promise<Response> {
       return htmlResponse(html, 200, false);
     }
 
+    if (
+      (url.pathname === "/favicon.ico" || url.pathname === "/apple-touch-icon.png") &&
+      site.avatar?.trim()
+    ) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: site.avatar.trim(),
+          "cache-control": "public, max-age=3600",
+        },
+      });
+    }
+
     return handleNotFound(c);
   }
 

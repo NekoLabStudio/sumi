@@ -30,9 +30,9 @@ const layoutLiquid = `<!doctype html>
   {% for feed in meta.feedAlternates %}
   <link rel="alternate" type="{{ feed.type | escape }}" title="{{ feed.title | escape }}" href="{{ feed.href | escape }}">
   {% endfor %}
-  {% if site.avatar %}<link rel="icon" href="{{ site.avatar | escape }}">{% endif %}
+  {% if site.avatar %}<link rel="icon" href="{{ site.avatar | escape }}"><link rel="apple-touch-icon" href="{{ site.avatar | escape }}">{% endif %}
   {% for social in site.social %}{% if social.relMe or social.url contains 'http' %}<link rel="me" href="{{ social.url | escape }}">{% endif %}{% endfor %}
-  <link rel="stylesheet" href="/_sumi/theme/{{ theme.id }}/v/{{ theme.cacheKey }}/styles.css">
+  <link rel="stylesheet" href="/_sumi/theme/{{ theme.id | escape }}/v/{{ theme.cacheKey | escape }}/styles.css">
   {{ themeOverridesCss }}
 </head>
 <body id="top">
@@ -97,7 +97,7 @@ const postCardPartial = `<li class="post-list-item h-entry{% unless post.title %
     {% if themeDisplay.homePostStyle == "full" %}
     {% if post.attachedPhotos.size > 0 %}
     <div class="photo-grid" data-count="{{ post.attachedPhotos.size }}">
-      {% for photo in post.attachedPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
+      {% for photo in post.attachedPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width | escape }}" height="{{ photo.height | escape }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
     </div>
     {% endif %}
     {% if post.attachedVideos.size > 0 %}
@@ -109,7 +109,7 @@ const postCardPartial = `<li class="post-list-item h-entry{% unless post.title %
     {% else %}
     {% if post.excerptPhotos.size > 0 %}
     <div class="photo-grid" data-count="{{ post.excerptPhotos.size }}">
-      {% for photo in post.excerptPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
+      {% for photo in post.excerptPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width | escape }}" height="{{ photo.height | escape }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
     </div>
     {% endif %}
     {% if post.excerptVideos.size > 0 %}
@@ -127,7 +127,7 @@ const postCardPartial = `<li class="post-list-item h-entry{% unless post.title %
     {% else %}
     {% if post.attachedPhotos.size > 0 %}
     <div class="photo-grid" data-count="{{ post.attachedPhotos.size }}">
-      {% for photo in post.attachedPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
+      {% for photo in post.attachedPhotos %}<a class="photo-tile" href="{{ post.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width | escape }}" height="{{ photo.height | escape }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
     </div>
     {% endif %}
     {% if post.attachedVideos.size > 0 %}
@@ -142,9 +142,9 @@ const postCardPartial = `<li class="post-list-item h-entry{% unless post.title %
 
 const paginationPartial = `{% if pagination.total > 1 %}
 <nav class="pagination" aria-label="Pagination">
-  {% if pagination.previousUrl %}<a class="pagination-link" href="{{ pagination.previousUrl }}" aria-label="Newer posts">&larr; Newer</a>{% else %}<span class="pagination-link is-disabled" aria-hidden="true">&larr; Newer</span>{% endif %}
+  {% if pagination.previousUrl %}<a class="pagination-link" href="{{ pagination.previousUrl | escape }}" aria-label="Newer posts">&larr; Newer</a>{% else %}<span class="pagination-link is-disabled" aria-hidden="true">&larr; Newer</span>{% endif %}
   <span class="pagination-status"><span aria-current="page">{{ pagination.current }}</span><span>/</span><span>{{ pagination.total }}</span></span>
-  {% if pagination.nextUrl %}<a class="pagination-link" href="{{ pagination.nextUrl }}" aria-label="Older posts">Older &rarr;</a>{% else %}<span class="pagination-link is-disabled" aria-hidden="true">Older &rarr;</span>{% endif %}
+  {% if pagination.nextUrl %}<a class="pagination-link" href="{{ pagination.nextUrl | escape }}" aria-label="Older posts">Older &rarr;</a>{% else %}<span class="pagination-link is-disabled" aria-hidden="true">Older &rarr;</span>{% endif %}
 </nav>
 {% endif %}`;
 
@@ -199,7 +199,7 @@ const postLiquid = `<article class="single-entry h-entry">
   {% endif %}
   {% if post.attachedPhotos.size > 0 %}
   <div class="photo-grid entry-photos" data-count="{{ post.attachedPhotos.size }}">
-    {% for photo in post.attachedPhotos %}<figure class="photo-tile"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" decoding="async"></figure>{% endfor %}
+    {% for photo in post.attachedPhotos %}<figure class="photo-tile"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width | escape }}" height="{{ photo.height | escape }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" decoding="async"></figure>{% endfor %}
   </div>
   {% endif %}
   {% if post.attachedVideos.size > 0 %}
@@ -235,13 +235,13 @@ const postLiquid = `<article class="single-entry h-entry">
     <section class="webmentions sumi-comments" aria-label="Replies"{% if post.syndicationCommentsJson != "" %} data-sumi-comments="{{ post.syndicationCommentsJson | escape }}"{% endif %}>
       <div class="post-comments-header">
         <h2>Replies</h2>
-        <div class="post-comments-reply-links"{% if webmentions.size == 0 or post.replyChannels.size == 0 %} hidden{% endif %}>{% if post.replyChannels.size > 0 %}Reply on {% for ch in post.replyChannels %}{% unless forloop.first %}{% if forloop.last %} or {% else %}, {% endif %}{% endunless %}<a href="{{ ch.url | escape }}" rel="noopener noreferrer"{% if ch.kind != "fediverse" and ch.kind != "microblog" %} target="_blank"{% endif %} data-reply-kind="{{ ch.kind }}" data-reply-target="{{ ch.url | escape }}"{% if ch.handle %} data-reply-handle="{{ ch.handle | escape }}"{% endif %}>{{ ch.label | escape }}</a>{% endfor %}{% endif %}</div>
+        <div class="post-comments-reply-links"{% if webmentions.size == 0 or post.replyChannels.size == 0 %} hidden{% endif %}>{% if post.replyChannels.size > 0 %}Reply on {% for ch in post.replyChannels %}{% unless forloop.first %}{% if forloop.last %} or {% else %}, {% endif %}{% endunless %}<a href="{{ ch.url | escape }}" rel="noopener noreferrer"{% if ch.kind != "fediverse" and ch.kind != "microblog" %} target="_blank"{% endif %} data-reply-kind="{{ ch.kind | escape }}" data-reply-target="{{ ch.url | escape }}"{% if ch.handle %} data-reply-handle="{{ ch.handle | escape }}"{% endif %}>{{ ch.label | escape }}</a>{% endfor %}{% endif %}</div>
       </div>
-      <p class="post-comments-empty"{% if webmentions.size > 0 or post.replyChannels.size == 0 %} hidden{% endif %}>{% if post.replyChannels.size > 0 %}No replies yet. Reply on {% for ch in post.replyChannels %}{% unless forloop.first %}{% if forloop.last %} or {% else %}, {% endif %}{% endunless %}<a href="{{ ch.url | escape }}" rel="noopener noreferrer"{% if ch.kind != "fediverse" and ch.kind != "microblog" %} target="_blank"{% endif %} data-reply-kind="{{ ch.kind }}" data-reply-target="{{ ch.url | escape }}"{% if ch.handle %} data-reply-handle="{{ ch.handle | escape }}"{% endif %}>{{ ch.label | escape }}</a>{% endfor %}.{% endif %}</p>
+      <p class="post-comments-empty"{% if webmentions.size > 0 or post.replyChannels.size == 0 %} hidden{% endif %}>{% if post.replyChannels.size > 0 %}No replies yet. Reply on {% for ch in post.replyChannels %}{% unless forloop.first %}{% if forloop.last %} or {% else %}, {% endif %}{% endunless %}<a href="{{ ch.url | escape }}" rel="noopener noreferrer"{% if ch.kind != "fediverse" and ch.kind != "microblog" %} target="_blank"{% endif %} data-reply-kind="{{ ch.kind | escape }}" data-reply-target="{{ ch.url | escape }}"{% if ch.handle %} data-reply-handle="{{ ch.handle | escape }}"{% endif %}>{{ ch.label | escape }}</a>{% endfor %}.{% endif %}</p>
       <div class="reply-intent-panel" hidden></div>
       <ol class="comment-list webmention-list"{% if webmentions.size == 0 %} hidden{% endif %}>
         {% for wm in webmentions %}
-        <li class="comment-entry {% if wm.depth > 0 %}comment-depth-{{ wm.depth }} comment-tone-{{ wm.tone }}{% else %}comment-root{% if wm.isRootSeparated %} comment-root-separated{% endif %}{% endif %} webmention-item u-comment h-cite" data-sumi-server-comment="1" data-kind="{{ wm.kind | escape }}" data-source-url="{{ wm.sourceUrl | escape }}"{% if wm.parentSourceUrl %} data-parent-url="{{ wm.parentSourceUrl | escape }}"{% endif %} data-created-at="{{ wm.dateIso | escape }}">
+        <li class="comment-entry {% if wm.depth > 0 %}comment-depth-{{ wm.depth | escape }} comment-tone-{{ wm.tone | escape }}{% else %}comment-root{% if wm.isRootSeparated %} comment-root-separated{% endif %}{% endif %} webmention-item u-comment h-cite" data-sumi-server-comment="1" data-kind="{{ wm.kind | escape }}" data-source-url="{{ wm.sourceUrl | escape }}"{% if wm.parentSourceUrl %} data-parent-url="{{ wm.parentSourceUrl | escape }}"{% endif %} data-created-at="{{ wm.dateIso | escape }}">
           <div class="comment-entry-inner">
             <div class="comment-header webmention-meta">
               {% if wm.authorPhoto %}<img class="comment-avatar" src="{{ wm.authorPhoto | escape }}" alt="" loading="lazy" width="24" height="24" onerror="this.hidden=true">{% endif %}

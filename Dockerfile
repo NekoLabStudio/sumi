@@ -1,7 +1,7 @@
 FROM oven/bun:1-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.json ./
-RUN bun install --ignore-scripts
+RUN bun install --ignore-scripts --frozen-lockfile
 COPY src ./src
 COPY scripts ./scripts
 COPY docs ./docs

@@ -10,7 +10,7 @@ import {
   verifyBearerToken,
 } from "../db/auth.js";
 import { bytesToBase64Url, randomId, sha256Hex, timingSafeEqualHash } from "../auth/crypto.js";
-import { clientIp } from "../auth/security.js";
+import { clientIp } from "../auth/middleware.js";
 import { isSafePublicUrl, readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import {
   buildDidDocument,
@@ -425,15 +425,19 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
     });
   });
 
+  // Changing the DID's keys or PDS is irreversible once the recovery window passes, so only the
+  // owner (browser session or an admin-scope Sumi token, used to migrate away) may do it, never
+  // an ATProto OAuth app or PDS app session.
+  const PLC_OWNER_REQUIRED_MESSAGE = "PLC identity operations require owner admin authentication.";
+
   app.post("/xrpc/com.atproto.identity.requestPlcOperationSignature", async (c) => {
     const pds = await loadEnabledPds(c);
     if (!pds) return c.notFound();
     const auth = await verifyPdsAuth(c, pds.account);
     if (!auth) return c.json({ error: "AuthenticationRequired" }, 401);
     if (auth.authKind !== "sumi_session" && auth.authKind !== "sumi_admin") {
-      return c.json({ error: "Forbidden", message: "PLC identity operations require owner admin authentication." }, 403);
+      return c.json({ error: "Forbidden", message: PLC_OWNER_REQUIRED_MESSAGE }, 403);
     }
-    // Single-user self-hosted PDS relies on owner admin auth directly rather than email codes
     return c.body(null, 200);
   });
 
@@ -443,7 +447,7 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
     const auth = await verifyPdsAuth(c, pds.account);
     if (!auth) return c.json({ error: "AuthenticationRequired" }, 401);
     if (auth.authKind !== "sumi_session" && auth.authKind !== "sumi_admin") {
-      return c.json({ error: "Forbidden", message: "PLC identity operations require owner admin authentication." }, 403);
+      return c.json({ error: "Forbidden", message: PLC_OWNER_REQUIRED_MESSAGE }, 403);
     }
     if (!pds.account.did.startsWith("did:plc:")) {
       return c.json({ error: "InvalidRequest", message: "PLC operations only apply to did:plc accounts." }, 400);
@@ -504,7 +508,7 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
     const auth = await verifyPdsAuth(c, pds.account);
     if (!auth) return c.json({ error: "AuthenticationRequired" }, 401);
     if (auth.authKind !== "sumi_session" && auth.authKind !== "sumi_admin") {
-      return c.json({ error: "Forbidden", message: "PLC identity operations require owner admin authentication." }, 403);
+      return c.json({ error: "Forbidden", message: PLC_OWNER_REQUIRED_MESSAGE }, 403);
     }
 
     const body = (await c.req.json()) as { operation?: Record<string, unknown> };

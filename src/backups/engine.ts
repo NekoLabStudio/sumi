@@ -148,6 +148,11 @@ const RESTORABLE_TABLES = new Set<string>([...CORE_BACKUP_TABLES, ...CREDENTIAL_
 const SAFE_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9._-]+$/;
 
+/** Snapshot IDs become storage path segments, so dot-only names like `..` are refused. */
+function isSafeSnapshotId(id: string): boolean {
+  return SAFE_SNAPSHOT_ID_RE.test(id) && !/^\.+$/.test(id);
+}
+
 export function isBackupProvider(value: string): value is BackupProvider {
   return value === "s3" || value === "gdrive";
 }
@@ -730,7 +735,7 @@ export async function listSnapshotsForProvider(
   for (const key of manifestKeys) {
     const dirMatch = /^snapshots\/([^/]+)\/manifest\.json$/.exec(key);
     const dirId = dirMatch?.[1] ?? "";
-    if (!dirId || !SAFE_SNAPSHOT_ID_RE.test(dirId)) continue;
+    if (!dirId || !isSafeSnapshotId(dirId)) continue;
     const bytes = await adapter.getObject(key);
     if (!bytes) continue;
     try {
@@ -753,7 +758,7 @@ export async function deleteSnapshotForProvider(
   snapshotId: string,
   nowIso = new Date().toISOString()
 ): Promise<void> {
-  if (!/^[A-Za-z0-9._-]+$/.test(snapshotId)) {
+  if (!isSafeSnapshotId(snapshotId)) {
     throw new BackupError("Invalid snapshot ID.", 400, "invalid_snapshot_id");
   }
   const { adapter } = await createAdapterForProvider(runtime, provider, nowIso);
@@ -778,7 +783,7 @@ async function pruneOldSnapshots(
   for (const key of manifestKeys) {
     const dirMatch = /^snapshots\/([^/]+)\/manifest\.json$/.exec(key);
     const dirId = dirMatch?.[1] ?? "";
-    if (!dirId || !SAFE_SNAPSHOT_ID_RE.test(dirId)) continue;
+    if (!dirId || !isSafeSnapshotId(dirId)) continue;
     const bytes = await adapter.getObject(key);
     if (!bytes) continue;
     try {
@@ -1034,7 +1039,7 @@ export async function restoreBackupFromProvider(
   recoveryKey: string,
   nowIso = new Date().toISOString()
 ): Promise<RestoreBackupResult> {
-  if (!/^[A-Za-z0-9._-]+$/.test(snapshotId)) {
+  if (!isSafeSnapshotId(snapshotId)) {
     throw new BackupError("Invalid snapshot ID.", 400, "invalid_snapshot_id");
   }
   const { adapter } = await createAdapterForProvider(runtime, provider, nowIso);

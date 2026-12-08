@@ -1,5 +1,5 @@
 import type { AppContext } from "../core/context.js";
-import { resolveAuth } from "../auth/middleware.js";
+import { resolveAdminAuth } from "../auth/middleware.js";
 import { getSiteSettings } from "../db/site.js";
 import { listAllWebmentions } from "../webmentions/db.js";
 import {
@@ -33,7 +33,7 @@ async function requirePageContext(c: AppContext): Promise<
     }
 > {
   const runtime = c.get("runtime");
-  const auth = await resolveAuth(c);
+  const auth = await resolveAdminAuth(c);
   if (!auth) {
     const url = new URL(c.req.url);
     return { redirect: c.redirect(`/admin/login?returnTo=${encodeURIComponent(url.pathname + url.search)}`) };

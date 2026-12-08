@@ -27,6 +27,8 @@ import { ensurePdsAccount, importP256SigningKey, type PdsAccount } from "./keys.
 const ATPROTO_COLLECTION_RE = /^[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 const ATPROTO_RKEY_RE = /^[A-Za-z0-9._:~-]{1,512}$/;
 const MAX_IMPORT_BLOCKS = 50_000;
+// Real repository trees are a few dozen levels deep at most; this bounds recursion on hostile input
+const MAX_MST_DEPTH = 256;
 
 function isValidCollection(collection: string): boolean {
   return ATPROTO_COLLECTION_RE.test(collection);
@@ -455,16 +457,23 @@ export async function importRepoCar(
       throw new Error("CAR archive exceeds maximum block count.");
     }
     const cidStr = cidToString(entry.cid);
-    // Verify SHA-256 content-addressed block digest against its declared CID
-    if (entry.cid.digest.codec === 0x12 && (entry.cid.codec === 0x55 || entry.cid.codec === 0x71)) {
-      const computed = await createCid(entry.cid.codec, entry.bytes);
-      if (cidToString(computed) !== cidStr) {
-        throw new Error(`CAR block CID mismatch for ${cidStr}`);
-      }
+    // Repositories only use SHA-256 with raw or DAG-CBOR blocks; anything else cannot be verified
+    if (entry.cid.digest.codec !== 0x12 || (entry.cid.codec !== 0x55 && entry.cid.codec !== 0x71)) {
+      throw new Error(`CAR block ${cidStr} uses an unsupported hash or codec.`);
+    }
+    const computed = await createCid(entry.cid.codec, entry.bytes);
+    if (cidToString(computed) !== cidStr) {
+      throw new Error(`CAR block CID mismatch for ${cidStr}`);
     }
     const copy = new Uint8Array(new ArrayBuffer(entry.bytes.byteLength));
     copy.set(entry.bytes);
     blocks.set(cidStr, copy);
+  }
+
+  const commitDecoded =
+    rootCidStr && blocks.has(rootCidStr) ? (cborDecode(blocks.get(rootCidStr)!) as StoredCommitBlock) : null;
+  if (commitDecoded && commitDecoded.did !== account.did) {
+    throw new Error("This repository belongs to a different account.");
   }
 
   const store = new SqliteBlockStore(runtime.db);
@@ -473,8 +482,7 @@ export async function importRepoCar(
   let rev = account.rev ?? tidNow();
   let importedRecords = 0;
 
-  if (rootCidStr && blocks.has(rootCidStr)) {
-    const commitDecoded = cborDecode(blocks.get(rootCidStr)!) as StoredCommitBlock;
+  if (rootCidStr && commitDecoded) {
     if (typeof commitDecoded.rev === "string") {
       rev = commitDecoded.rev;
     }
@@ -485,8 +493,11 @@ export async function importRepoCar(
     const stmts: { sql: string; params: unknown[] }[] = [];
     const nowIso = new Date().toISOString();
 
-    const walkMst = (nodeCid: string | null): void => {
+    const walkMst = (nodeCid: string | null, depth = 0): void => {
       if (!nodeCid || visited.has(nodeCid)) return;
+      if (depth > MAX_MST_DEPTH) {
+        throw new Error("CAR archive repository tree is too deep.");
+      }
       visited.add(nodeCid);
       const nodeBytes = blocks.get(nodeCid);
       if (!nodeBytes) return;
@@ -495,7 +506,7 @@ export async function importRepoCar(
         e?: Array<{ p: number; k: Uint8Array | { $bytes: string }; v: { $link: string }; t?: { $link: string } | null }>;
       };
       if (node.l && isCidLink(node.l)) {
-        walkMst(node.l.$link);
+        walkMst(node.l.$link, depth + 1);
       }
       let prevKey = "";
       for (const entry of node.e ?? []) {
@@ -531,7 +542,7 @@ export async function importRepoCar(
           }
         }
         if (entry.t && isCidLink(entry.t)) {
-          walkMst(entry.t.$link);
+          walkMst(entry.t.$link, depth + 1);
         }
       }
     };

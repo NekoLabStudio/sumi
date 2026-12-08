@@ -34,7 +34,7 @@ Run `sumi help` at any time to print this command summary:
 Sumi provides two focused Model Context Protocol (MCP) servers:
 
 - **Local CLI MCP (`sumi mcp`):** Runs over stdio with no login required. It gives local coding agents offline search and reading access to Sumi's documentation plus `theme_init`, `theme_check` and `theme_push`. Run `sumi mcp --print-config` to print the configuration snippet.
-- **Built-in site MCP (`https://your-domain/mcp`):** Enabled automatically on every Sumi site (Cloudflare Workers and self-hosted). Paste the URL into Claude, ChatGPT, Cursor or another remote MCP client and approve access with your passkey or password via OAuth 2.1. New posts created through MCP default to `draft` unless you ask to publish immediately, and connected assistants can be revoked at any time under **Settings** -> **Connected apps**.
+- **Built-in site MCP (`https://your-domain/mcp`):** Enabled automatically on every Sumi site (Cloudflare Workers and self-hosted). Paste the URL into Claude, ChatGPT, Cursor or another remote MCP client and approve access with your passkey or password via OAuth 2.1. Assistants can write and edit posts and upload media. An assistant only gets full access to settings, replies and sign-in when it asks for it, and the approval screen says so plainly. New posts created through MCP default to `draft` unless you ask to publish immediately, and connected assistants can be revoked at any time under **Settings** -> **Connected apps**.
 
 ## Running the server (`sumi serve`)
 
@@ -52,7 +52,9 @@ The supported flags and matching environment variables are:
 | `--port` | `SUMI_PORT` | `3000` | Listen port |
 | `--data-dir` | `SUMI_DATA_DIR` | `./data` | Directory holding `sumi.db` and local media |
 | `--site-url` | `SITE_URL` | Request origin | Public canonical site URL |
-| `--bootstrap-token` | `BOOTSTRAP_TOKEN` | Auto-generated on first boot | One-time initial setup key |
+| `--bootstrap-token` | `BOOTSTRAP_TOKEN` | Auto-generated on first boot | One-time setup key (stops working once a passkey, password or token exists) |
+
+Behind a reverse proxy, set `SUMI_TRUST_PROXY=1` so Sumi sees each visitor's real address (see [Self-hosting](../self-hosting.md)).
 
 For S3-compatible media storage instead of local disk, set `SUMI_S3_ENDPOINT`, `SUMI_S3_BUCKET`, `SUMI_S3_ACCESS_KEY_ID`, `SUMI_S3_SECRET_ACCESS_KEY` and optionally `SUMI_S3_REGION` (defaults to `auto`).
 

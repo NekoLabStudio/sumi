@@ -82,6 +82,16 @@ example.com {
 }
 ```
 
+When Sumi sits behind a proxy, tell it to trust the proxy's forwarded headers so it sees each visitor's real address and the original `https` scheme:
+
+```bash
+export SUMI_TRUST_PROXY=1
+```
+
+Without this, every visitor appears to come from the proxy, so a run of failed sign-ins from anyone would briefly lock sign-in for everyone. Sumi uses the last address in `X-Forwarded-For`, which is the one your proxy adds itself.
+
+> **Warning:** Only set `SUMI_TRUST_PROXY` when port `3000` is reachable solely through your proxy. If visitors can reach Sumi directly, they could send their own forwarded headers.
+
 > **Note:** Make sure your reverse proxy forwards WebSocket upgrades (`Upgrade` and `Connection` headers) if you enable the embedded Bluesky ATProto PDS so the Bluesky relay can subscribe to `/xrpc/com.atproto.sync.subscribeRepos`. Caddy does this automatically.
 
 ## Storing media in S3 or R2

@@ -1,7 +1,7 @@
 import type { AppContext } from "../core/context.js";
 import { checkAuthRateLimit, recordAuthFailure } from "../db/auth.js";
 import { getSiteSettings } from "../db/site.js";
-import { clientIp } from "../auth/security.js";
+import { clientIp } from "../auth/middleware.js";
 import { extractMediaKeysFromCollectionItem, pruneUnusedMediaKeys } from "../media/cleanup.js";
 import {
   cancelReservationByToken,

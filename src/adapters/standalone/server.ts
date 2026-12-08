@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { HTTPException } from "hono/http-exception";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
 import { createApp } from "../../routes.js";
 import { getSiteSettings } from "../../db/site.js";
@@ -26,6 +27,7 @@ const MAX_FIREHOSE_SUBSCRIBERS = 50;
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
 const LARGE_UPLOAD_MAX_BODY_BYTES = 50 * 1024 * 1024;
 const SAFE_HOST_HEADER_RE = /^[a-z0-9.\-:\[\]]+$/i;
+const LINGERING_CLOSE_MS = 2000;
 
 class BadRequestError extends Error {
   constructor(message = "Bad Request") {
@@ -55,27 +57,91 @@ function maxBodyBytesForPath(pathname: string): number {
   return DEFAULT_MAX_BODY_BYTES;
 }
 
-function buildNodeRequest(
-  req: IncomingMessage,
+interface IncomingRequestParts {
+  method: string;
+  rawHost: string;
+  rawPath: string;
+  headers: Iterable<[string, string]>;
+  socketAddress: string | null;
+  body: ReadableStream<Uint8Array> | null;
+}
+
+/**
+ * The address rate limiting should key on. Behind a trusted proxy this is the
+ * last `X-Forwarded-For` entry (the peer the proxy itself saw); earlier
+ * entries are client-supplied and trivially spoofed.
+ */
+function resolveClientAddress(forwardedFor: string | null, socketAddress: string | null, trustProxy: boolean): string | null {
+  if (trustProxy && forwardedFor) {
+    const last = forwardedFor.split(",").map((part) => part.trim()).filter(Boolean).pop();
+    if (last) return last;
+  }
+  return socketAddress;
+}
+
+/** Set when a request body outgrows its limit mid-stream, so the server can answer 413 itself. */
+interface BodyLimitState {
+  exceeded: boolean;
+}
+
+function limitBodyStream(
+  body: ReadableStream<Uint8Array>,
+  maxBodyBytes: number,
+  state: BodyLimitState
+): ReadableStream<Uint8Array> {
+  let receivedBytes = 0;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        receivedBytes += chunk.byteLength;
+        if (receivedBytes > maxBodyBytes) {
+          state.exceeded = true;
+          // An HTTPException lets the app answer 413 quietly instead of logging a server error
+          controller.error(new HTTPException(413, { message: "Payload Too Large" }));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    })
+  );
+}
+
+const PAYLOAD_TOO_LARGE_HEADERS = { "content-type": "text/plain; charset=utf-8" };
+
+/**
+ * Builds the Request the app sees from either server (Node or Bun), so both
+ * apply the same Host validation, forwarded-protocol handling, client address
+ * and body size limits.
+ */
+function buildAppRequest(
+  parts: IncomingRequestParts,
   fallbackOrigin: string,
-  trustProxy: boolean
+  trustProxy: boolean,
+  bodyLimit: BodyLimitState = { exceeded: false }
 ): Request {
   const fallbackHost = new URL(fallbackOrigin).host;
-  const rawHost = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+  const rawHost = parts.rawHost.trim();
   if (rawHost && !SAFE_HOST_HEADER_RE.test(rawHost)) {
     throw new BadRequestError("Malformed Host header");
   }
   const host = rawHost || fallbackHost;
 
+  const headers = new Headers();
+  for (const [key, value] of parts.headers) {
+    // Strip any client-spoofed internal remote-address header
+    if (key.toLowerCase() === "x-sumi-remote-addr") continue;
+    headers.append(key, value);
+  }
+
   let proto = "http";
-  if (trustProxy && typeof req.headers["x-forwarded-proto"] === "string") {
-    const first = req.headers["x-forwarded-proto"].split(",", 1)[0]?.trim().toLowerCase();
+  if (trustProxy) {
+    const first = headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim().toLowerCase();
     if (first === "https" || first === "http") {
       proto = first;
     }
   }
 
-  const rawPath = req.url ?? "/";
+  const rawPath = parts.rawPath || "/";
   if (/[\u0000-\u001f\u007f]/.test(rawPath)) {
     throw new BadRequestError("Malformed request target");
   }
@@ -87,54 +153,120 @@ function buildNodeRequest(
     throw new BadRequestError("Malformed request URL");
   }
 
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) {
-    // Strip any client-spoofed internal remote-address header
-    if (key.toLowerCase() === "x-sumi-remote-addr") continue;
-    if (Array.isArray(value)) {
-      for (const v of value) headers.append(key, v);
-    } else if (value !== undefined) {
-      headers.set(key, value);
-    }
-  }
-  if (req.socket?.remoteAddress) {
-    headers.set("x-sumi-remote-addr", req.socket.remoteAddress);
+  const clientAddress = resolveClientAddress(headers.get("x-forwarded-for"), parts.socketAddress, trustProxy);
+  if (clientAddress) {
+    headers.set("x-sumi-remote-addr", clientAddress);
   }
 
-  const method = req.method ?? "GET";
-  const hasBody = method !== "GET" && method !== "HEAD";
+  const method = parts.method;
+  const hasBody = method !== "GET" && method !== "HEAD" && parts.body !== null;
   const maxBodyBytes = maxBodyBytesForPath(parsedUrl.pathname);
   if (hasBody) {
-    const declaredLen = Number(req.headers["content-length"] ?? "");
+    const declaredLen = Number(headers.get("content-length") ?? "");
     if (Number.isFinite(declaredLen) && declaredLen > maxBodyBytes) {
       throw new PayloadTooLargeError();
     }
   }
 
-  const init: RequestInit & { duplex?: "half" } = {
-    method,
-    headers,
-  };
+  const init: RequestInit & { duplex?: "half" } = { method, headers };
   if (hasBody) {
-    let receivedBytes = 0;
-    init.body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        req.on("data", (chunk: Buffer) => {
-          receivedBytes += chunk.byteLength;
-          if (receivedBytes > maxBodyBytes) {
-            req.destroy();
-            controller.error(new PayloadTooLargeError());
-            return;
-          }
-          controller.enqueue(new Uint8Array(chunk));
-        });
-        req.on("end", () => controller.close());
-        req.on("error", (err) => controller.error(err));
-      },
-    });
+    init.body = limitBodyStream(parts.body!, maxBodyBytes, bodyLimit);
     init.duplex = "half";
   }
   return new Request(parsedUrl.toString(), init);
+}
+
+function nodeHeaderEntries(req: IncomingMessage): Array<[string, string]> {
+  const entries: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (Array.isArray(value)) {
+      for (const v of value) entries.push([key, v]);
+    } else if (value !== undefined) {
+      entries.push([key, value]);
+    }
+  }
+  return entries;
+}
+
+function nodeBodyStream(req: IncomingMessage): ReadableStream<Uint8Array> {
+  // Node keeps emitting events after the stream is cancelled; forwarding them then would throw
+  let open = true;
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      req.on("data", (chunk: Buffer) => {
+        if (open) controller.enqueue(new Uint8Array(chunk));
+      });
+      req.on("end", () => {
+        if (open) {
+          open = false;
+          controller.close();
+        }
+      });
+      req.on("error", (err) => {
+        if (open) {
+          open = false;
+          controller.error(err);
+        }
+      });
+    },
+    cancel() {
+      // Stop reading; the connection is closed once the 413 response is sent
+      open = false;
+      req.pause();
+    },
+  });
+}
+
+function buildNodeRequest(
+  req: IncomingMessage,
+  fallbackOrigin: string,
+  trustProxy: boolean,
+  bodyLimit?: BodyLimitState
+): Request {
+  const method = req.method ?? "GET";
+  return buildAppRequest(
+    {
+      method,
+      rawHost: typeof req.headers.host === "string" ? req.headers.host : "",
+      rawPath: req.url ?? "/",
+      headers: nodeHeaderEntries(req),
+      socketAddress: req.socket?.remoteAddress ?? null,
+      body: method !== "GET" && method !== "HEAD" ? nodeBodyStream(req) : null,
+    },
+    fallbackOrigin,
+    trustProxy,
+    bodyLimit
+  );
+}
+
+function buildBunRequest(
+  req: Request,
+  socketAddress: string | null,
+  fallbackOrigin: string,
+  trustProxy: boolean,
+  bodyLimit: BodyLimitState
+): Request {
+  const url = new URL(req.url);
+  return buildAppRequest(
+    {
+      method: req.method,
+      rawHost: req.headers.get("host") ?? "",
+      rawPath: `${url.pathname}${url.search}`,
+      headers: req.headers.entries(),
+      socketAddress,
+      body: req.body,
+    },
+    fallbackOrigin,
+    trustProxy,
+    bodyLimit
+  );
+}
+
+function errorResponse(err: unknown): Response {
+  if (err instanceof PayloadTooLargeError) {
+    return new Response("Payload Too Large", { status: 413, headers: PAYLOAD_TOO_LARGE_HEADERS });
+  }
+  return new Response("Bad Request", { status: 400 });
 }
 
 async function writeNodeResponse(res: ServerResponse, response: Response): Promise<void> {
@@ -196,17 +328,26 @@ export async function startStandaloneServer(
   }).Bun;
 
   if (bunGlobal) {
+    const fallbackOrigin = `http://${host}:${port}`;
     const server = bunGlobal.serve({
       hostname: host,
       port,
       maxRequestBodySize: LARGE_UPLOAD_MAX_BODY_BYTES,
-      async fetch(req: Request, srv: { upgrade: (r: Request, opts?: unknown) => boolean }) {
-        let pathname = "/";
-        try {
-          pathname = new URL(req.url).pathname;
-        } catch {
-          return new Response("Bad Request", { status: 400 });
+      async fetch(
+        req: Request,
+        srv: {
+          upgrade: (r: Request, opts?: unknown) => boolean;
+          requestIP: (r: Request) => { address: string } | null;
         }
+      ) {
+        let appRequest: Request;
+        const bodyLimit: BodyLimitState = { exceeded: false };
+        try {
+          appRequest = buildBunRequest(req, srv.requestIP(req)?.address ?? null, fallbackOrigin, trustProxy, bodyLimit);
+        } catch (err) {
+          return errorResponse(err);
+        }
+        const pathname = new URL(appRequest.url).pathname;
         if (
           pathname === FIREHOSE_PATH &&
           req.headers.get("upgrade")?.toLowerCase() === "websocket"
@@ -216,17 +357,23 @@ export async function startStandaloneServer(
           }
           const site = await getSiteSettings(
             handle.runtime.db,
-            handle.runtime.config.siteUrl ?? new URL(req.url).origin
+            handle.runtime.config.siteUrl ?? new URL(appRequest.url).origin
           );
           if (!site.features.atprotoPds) {
             return new Response("Not Found", { status: 404 });
           }
-          if (srv.upgrade(req, { data: { request: req } })) {
+          if (srv.upgrade(req, { data: { request: appRequest } })) {
             return undefined;
           }
           return new Response("WebSocket upgrade failed", { status: 400 });
         }
-        return app.fetch(req);
+        try {
+          const response = await app.fetch(appRequest);
+          return bodyLimit.exceeded ? errorResponse(new PayloadTooLargeError()) : response;
+        } catch (err) {
+          if (bodyLimit.exceeded || err instanceof PayloadTooLargeError) return errorResponse(new PayloadTooLargeError());
+          throw err;
+        }
       },
       websocket: {
         maxPayloadLength: 1024,
@@ -270,32 +417,33 @@ export async function startStandaloneServer(
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
   const server = createServer((req, res) => {
     const fallbackOrigin = `http://${host}:${port}`;
+    const bodyLimit: BodyLimitState = { exceeded: false };
     let webRequest: Request;
     try {
-      webRequest = buildNodeRequest(req, fallbackOrigin, trustProxy);
+      webRequest = buildNodeRequest(req, fallbackOrigin, trustProxy, bodyLimit);
     } catch (err) {
-      if (err instanceof PayloadTooLargeError) {
-        res.statusCode = 413;
-        res.end("Payload Too Large");
-        return;
-      }
-      res.statusCode = 400;
-      res.end("Bad Request");
+      void writeNodeResponse(res, errorResponse(err));
       return;
     }
+    const tooLarge = () => {
+      // Lingering close: closing with unread client data would reset the connection and
+      // discard the 413 before the client reads it, so drain briefly before closing.
+      res.on("finish", () => {
+        req.resume();
+        setTimeout(() => req.destroy(), LINGERING_CLOSE_MS).unref();
+      });
+      return writeNodeResponse(res, errorResponse(new PayloadTooLargeError()));
+    };
     void Promise.resolve(app.fetch(webRequest))
-      .then((response) => writeNodeResponse(res, response))
+      .then((response) => (bodyLimit.exceeded ? tooLarge() : writeNodeResponse(res, response)))
       .catch((err) => {
-        if (!res.headersSent) {
-          if (err instanceof PayloadTooLargeError) {
-            res.statusCode = 413;
-            res.end("Payload Too Large");
-          } else {
-            res.statusCode = 500;
-            res.end("Internal Server Error");
-          }
-        } else {
+        if (res.headersSent) {
           res.end();
+        } else if (bodyLimit.exceeded || err instanceof PayloadTooLargeError) {
+          void tooLarge();
+        } else {
+          res.statusCode = 500;
+          res.end("Internal Server Error");
         }
       });
   });

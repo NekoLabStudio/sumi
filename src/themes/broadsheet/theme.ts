@@ -51,7 +51,7 @@ const homeLiquid = `{% if themeDisplay.showCategories and categories.size > 0 %}
       {% if lead.inReplyTo %}<a class="u-in-reply-to" hidden href="{{ lead.inReplyTo | escape }}"></a>{% endif %}
       {% if lead.photos.size > 0 %}
       <div class="photo-grid" data-count="{{ lead.photos.size }}">
-        {% for photo in lead.photos %}<a class="photo-tile" href="{{ lead.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width }}" height="{{ photo.height }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
+        {% for photo in lead.photos %}<a class="photo-tile" href="{{ lead.urlPath | escape }}"><img class="u-photo" src="{{ photo.url | escape }}"{% if photo.srcset %} srcset="{{ photo.srcset | escape }}" sizes="{{ photo.sizes | escape }}"{% endif %}{% if photo.width and photo.height %} width="{{ photo.width | escape }}" height="{{ photo.height | escape }}"{% endif %} alt="{{ photo.alt | default: '' | escape }}" loading="lazy" decoding="async"></a>{% endfor %}
       </div>
       {% endif %}
       {% if lead.videos.size > 0 %}

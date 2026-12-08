@@ -643,6 +643,21 @@ export interface RenderPageMeta {
   markdownUrl?: string;
 }
 
+function injectSiteAvatarIcons(html: string, avatar?: string | null): string {
+  const trimmed = (avatar ?? "").trim();
+  if (!trimmed || !/<\/head>/i.test(html)) return html;
+  const escaped = escapeHtml(trimmed);
+  let tags = "";
+  if (!/<link\b[^>]*\brel\s*=\s*["'](?:shortcut\s+)?icon["']/i.test(html)) {
+    tags += `  <link rel="icon" href="${escaped}">\n`;
+  }
+  if (!/<link\b[^>]*\brel\s*=\s*["']apple-touch-icon["']/i.test(html)) {
+    tags += `  <link rel="apple-touch-icon" href="${escaped}">\n`;
+  }
+  if (!tags) return html;
+  return html.replace(/<\/head>/i, (match) => `${tags}${match}`);
+}
+
 export async function renderThemedPage(
   theme: ResolvedTheme,
   templateName: string,
@@ -707,6 +722,7 @@ export async function renderThemedPage(
     const linkTag = `  <link rel="alternate" type="text/markdown" href="${escapeHtml(context.meta.markdownUrl)}">\n`;
     html = html.replace(/<\/head>/i, (match) => `${linkTag}${match}`);
   }
+  html = injectSiteAvatarIcons(html, context.site.avatar);
   return html;
 }
 
@@ -801,7 +817,7 @@ export async function renderThemePublicLiquidPage(
 
   const rendered = (await cached.liquid.render(parsed, scope)) as string;
   if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(rendered)) {
-    return rendered;
+    return injectSiteAvatarIcons(rendered, context.site.avatar);
   }
 
   let layoutTpl = cached.parsed.get("layout.liquid");
@@ -811,8 +827,9 @@ export async function renderThemePublicLiquidPage(
     layoutTpl = cached.liquid.parse(layoutSrc, "layout.liquid");
     cached.parsed.set("layout.liquid", layoutTpl);
   }
-  return (await cached.liquid.render(layoutTpl, {
+  const wrapped = (await cached.liquid.render(layoutTpl, {
     ...scope,
     content: rendered,
   })) as string;
+  return injectSiteAvatarIcons(wrapped, context.site.avatar);
 }

@@ -26,7 +26,7 @@ import {
 } from "../db/auth.js";
 import { getSiteSettings } from "../db/site.js";
 import { createPasskeyRegistrationChallenge, setSessionCookie } from "./indieauth.js";
-import { hasScope, isSameOriginRequest, resolveAuth } from "./middleware.js";
+import { clientIp, hasScope, isSameOriginRequest, resolveAuth } from "./middleware.js";
 import { jsonForHtmlScript, sanitizeReturnTo as sanitizeRelativeReturnTo } from "../content/safe-html.js";
 import { hashPassword, validatePassword, validateUsername, verifyPassword } from "./password.js";
 import {
@@ -43,16 +43,6 @@ function sanitizeReturnTo(raw: string | undefined): string {
   return sanitizeRelativeReturnTo(raw, "/admin");
 }
 
-export function clientIp(c: AppContext): string {
-  const runtime = c.get("runtime");
-  if (runtime.runtime === "cloudflare") {
-    return c.req.header("cf-connecting-ip")?.trim() || "unknown";
-  }
-  if (runtime.config.trustProxy) {
-    return c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  }
-  return c.req.header("x-sumi-remote-addr")?.trim() || "local";
-}
 
 // --- Password login & TOTP verification ---
 

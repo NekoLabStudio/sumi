@@ -100,9 +100,9 @@ function rowToPost(row: PostRow): PostRecord {
       ? (meta.replyTarget as ReplyTargetMeta)
       : null;
   const inReplyTo =
-    typeof meta.inReplyTo === "string" && meta.inReplyTo.trim()
-      ? meta.inReplyTo.trim()
-      : replyTarget?.url || replyTarget?.uri || null;
+    httpUrlOrNull(typeof meta.inReplyTo === "string" ? meta.inReplyTo : null) ||
+    httpUrlOrNull(replyTarget?.url) ||
+    httpUrlOrNull(replyTarget?.uri);
   const kind: PostKind =
     row.kind === "page" ? "page" : row.kind === "reply" ? "reply" : "post";
 
@@ -170,6 +170,22 @@ function isSafePhotoUrl(url: string): boolean {
     trimmed.startsWith("/") ||
     /^https?:\/\//i.test(trimmed)
   );
+}
+
+function positiveDimension(value: unknown): number | undefined {
+  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.round(n), 100_000) : undefined;
+}
+
+function httpUrlOrNull(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  return /^https?:\/\//i.test(trimmed) || trimmed.startsWith("at://") ? trimmed : null;
+}
+
+function safeMediaUrlOrNull(url: string | null | undefined): string | null {
+  const trimmed = url?.trim();
+  return trimmed && isSafePhotoUrl(trimmed) ? trimmed : null;
 }
 
 function escapeMarkdownAlt(alt: string): string {
@@ -277,11 +293,13 @@ export function reconcileMarkdownAndPhotos(
     seen.add(entry.url);
     const meta = metaByUrl.get(entry.url);
     const alt = entry.alt || meta?.alt;
+    const width = positiveDimension(meta?.width);
+    const height = positiveDimension(meta?.height);
     reconciled.push({
       url: entry.url,
       ...(alt ? { alt } : {}),
-      ...(meta?.width !== undefined ? { width: meta.width } : {}),
-      ...(meta?.height !== undefined ? { height: meta.height } : {}),
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
     });
   }
   return { markdown: finalMarkdown, photos: reconciled };
@@ -393,7 +411,7 @@ export function reconcileMarkdownAndVideos(
     if (seen.has(entry.url)) continue;
     seen.add(entry.url);
     const meta = metaByUrl.get(entry.url);
-    const poster = entry.poster || meta?.poster;
+    const poster = safeMediaUrlOrNull(entry.poster || meta?.poster);
     const alt = entry.alt || meta?.alt;
     reconciled.push({
       url: entry.url,
@@ -494,12 +512,12 @@ export async function createPost(
   const rendered = renderMarkdown(finalMarkdown);
   const id = randomId();
   const categories = normalizeCategories(input.categories);
-  const poster = input.poster?.trim() || videos[0]?.poster || null;
+  const poster = safeMediaUrlOrNull(input.poster) || videos[0]?.poster || null;
   const syndication = input.syndication ?? {};
   const meta: Record<string, unknown> = { ...(input.meta ?? {}) };
   const replyTarget = input.replyTarget ?? null;
   const inReplyTo =
-    input.inReplyTo?.trim() || replyTarget?.url?.trim() || replyTarget?.uri?.trim() || null;
+    httpUrlOrNull(input.inReplyTo) || httpUrlOrNull(replyTarget?.url) || httpUrlOrNull(replyTarget?.uri);
   if (inReplyTo) meta.inReplyTo = inReplyTo;
   if (replyTarget) meta.replyTarget = replyTarget;
   if (Array.isArray(input.syndicateTo) && input.syndicateTo.length > 0) {
@@ -612,7 +630,7 @@ export async function updatePost(
     markdownChanged = markdown !== current.markdown;
   }
 
-  const effectivePoster = input.poster !== undefined ? (input.poster?.trim() || null) : current.poster;
+  const effectivePoster = input.poster !== undefined ? safeMediaUrlOrNull(input.poster) : current.poster;
   if (input.markdown !== undefined && input.videos !== undefined) {
     const recV = reconcileMarkdownAndVideos(markdown, input.videos, current.videos, effectivePoster);
     markdown = recV.markdown;

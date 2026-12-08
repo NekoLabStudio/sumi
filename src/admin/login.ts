@@ -56,7 +56,7 @@ export async function handleAdminLoginPage(c: AppContext): Promise<Response> {
            <input type="hidden" name="returnTo" value="${escapeHtml(safeReturnTo)}">
            <div class="field">
              <label for="username">Username</label>
-             <input id="username" name="username" type="text" autocomplete="username" value="${escapeHtml(owner.username ?? "")}" required>
+             <input id="username" name="username" type="text" autocomplete="username" required>
            </div>
            <div class="field">
              <label for="password">Password</label>

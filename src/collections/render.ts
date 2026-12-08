@@ -522,6 +522,7 @@ export function renderCollectionHtml(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(col.title)} | ${escapeHtml(site.title)}</title>
+  ${site.avatar ? `<link rel="icon" href="${escapeHtml(site.avatar)}">\n  <link rel="apple-touch-icon" href="${escapeHtml(site.avatar)}">` : ""}
   ${col.visibility === "unlisted" ? `<meta name="robots" content="noindex, nofollow">` : ""}
   <style>
     :root { color-scheme: light dark; --bg: #faf7f2; --surface: #ffffff; --text: #1b1814; --muted: #6e665c; --line: rgba(27,24,20,0.12); --accent: ${escapeHtml(accent)}; --danger: #b42318; }

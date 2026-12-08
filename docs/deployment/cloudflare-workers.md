@@ -49,4 +49,4 @@ Sumi checks daily for newer compatible `3.x` releases and shows a quiet notice i
 
 ## Cleaning up `BOOTSTRAP_TOKEN`
 
-Once you finish the onboarding wizard and register a passkey or password, remove the `BOOTSTRAP_TOKEN` secret from your Worker (`npx wrangler secret delete BOOTSTRAP_TOKEN`). Inkstead removes it automatically as soon as setup finishes.
+The bootstrap token stops working by itself once your site has a passkey, a password or an app token. Delete the secret from your Worker too, so it is not left behind (`npx wrangler secret delete BOOTSTRAP_TOKEN`). Inkstead removes it automatically as soon as setup finishes.

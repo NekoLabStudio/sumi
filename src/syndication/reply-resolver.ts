@@ -1,3 +1,4 @@
+import { safePublicFetch } from "../core/safe-fetch.js";
 import type { SumiRuntime } from "../ports/index.js";
 import type { ReplyTargetMeta } from "../db/posts.js";
 
@@ -76,7 +77,7 @@ export async function resolveBskyReplyRefs(
 
   let repoDid = parsed.repo;
   if (!repoDid.startsWith("did:")) {
-    const handleRes = await runtime.fetch(
+    const handleRes = await safePublicFetch(runtime,
       `${base}/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(repoDid)}`,
       { headers }
     );
@@ -86,7 +87,7 @@ export async function resolveBskyReplyRefs(
     repoDid = handleJson.did;
   }
 
-  const recRes = await runtime.fetch(
+  const recRes = await safePublicFetch(runtime,
     `${base}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(repoDid)}&collection=${encodeURIComponent(parsed.collection)}&rkey=${encodeURIComponent(parsed.rkey)}`,
     { headers }
   );

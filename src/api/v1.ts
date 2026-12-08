@@ -1,7 +1,7 @@
 import type { AppContext } from "../core/context.js";
 import { SUMI_VERSION } from "../env.js";
 import { hasScope } from "../auth/middleware.js";
-import { sanitizeUntrustedHtml } from "../content/safe-html.js";
+import { limitUntrustedCreateInput, limitUntrustedUpdateInput } from "../content/post-input.js";
 import { isActivityPubHandleLocked, isValidActivityPubHandle } from "../activitypub/federation.js";
 import { MIGRATIONS, runMigrations } from "../db/migrations.js";
 import { getSiteSettings, isFreeSubdomainUrl, updateSiteSettings, type SiteSettingsPatch } from "../db/site.js";
@@ -149,12 +149,9 @@ export async function handleCreatePostApi(c: AppContext): Promise<Response> {
     body.status === "draft" || body.status === "published" || body.status === "scheduled"
       ? body.status
       : undefined;
-  const sanitizedInput: CreatePostInput = {
-    ...body,
-    markdown: isAdmin ? body.markdown : sanitizeUntrustedHtml(body.markdown),
-    status: safeStatus,
-    ...(isAdmin ? {} : { urlPath: undefined }),
-  };
+  const sanitizedInput: CreatePostInput = isAdmin
+    ? { ...body, status: safeStatus }
+    : limitUntrustedCreateInput(body as unknown as Record<string, unknown>);
   const origin = new URL(c.req.url).origin;
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
   const created = await createPost(runtime.db, sanitizedInput, site.urlStyle);
@@ -180,12 +177,9 @@ export async function handleUpdatePostApi(c: AppContext): Promise<Response> {
   if (body.status !== undefined && body.status !== "draft" && body.status !== "published" && body.status !== "scheduled") {
     return c.json({ error: "invalid_status", message: "Status must be draft, published or scheduled." }, 400);
   }
-  const sanitizedPatch: UpdatePostInput = {
-    ...body,
-    ...(typeof body.markdown === "string" && !isAdmin
-      ? { markdown: sanitizeUntrustedHtml(body.markdown) }
-      : {}),
-  };
+  const sanitizedPatch: UpdatePostInput = isAdmin
+    ? body
+    : limitUntrustedUpdateInput(body as unknown as Record<string, unknown>, previous.markdown);
   const origin = new URL(c.req.url).origin;
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
   const updated = await updatePost(runtime.db, id, sanitizedPatch, site.urlStyle);

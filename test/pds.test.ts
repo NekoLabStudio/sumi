@@ -452,4 +452,164 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
     expect(backfilled.value.displayName).toBe("Feral Feedback");
     expect(backfilled.value.description).toBe("Alt rock from Manchester.");
   });
+
+  async function issueOAuthToken(scope: string) {
+    await h.setMockFetch(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://bsky.app/client-metadata.json") {
+        return Response.json({
+          client_id: "https://bsky.app/client-metadata.json",
+          client_name: "Bluesky",
+          redirect_uris: ["https://bsky.app/oauth/callback"],
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    const { signProof } = await makeDpopKeyAndSigner();
+    const verifier = "atproto-pkce-verifier-with-sufficient-entropy-123456789";
+    const cookie = await h.createSessionCookie();
+    const par = await h.request("/pds/oauth/par", {
+      method: "POST",
+      headers: { "content-type": "application/json", dpop: await signProof("POST", "https://example.test/pds/oauth/par") },
+      body: JSON.stringify({
+        client_id: "https://bsky.app/client-metadata.json",
+        redirect_uri: "https://bsky.app/oauth/callback",
+        code_challenge: await sha256Base64Url(verifier),
+        scope,
+      }),
+    });
+    const { request_uri } = (await par.json()) as { request_uri: string };
+    const consent = await h.request(`/pds/oauth/authorize?request_uri=${encodeURIComponent(request_uri)}`, {
+      headers: { cookie },
+    });
+    const csrf = /name="csrf_token"\s+value="([^"]+)"/.exec(await consent.text())![1];
+    const approve = await h.request("/pds/oauth/authorize", {
+      method: "POST",
+      headers: { cookie, origin: "https://example.test", "content-type": "application/json" },
+      body: JSON.stringify({ csrf_token: csrf, decision: "approve" }),
+    });
+    const code = new URL(approve.headers.get("location")!).searchParams.get("code")!;
+    const tok = await h.request("/pds/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json", dpop: await signProof("POST", "https://example.test/pds/oauth/token") },
+      body: JSON.stringify({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: "https://bsky.app/oauth/callback",
+        code_verifier: verifier,
+      }),
+    });
+    const { access_token } = (await tok.json()) as { access_token: string };
+    const call = async (method: string, path: string, init: RequestInit = {}) =>
+      h.request(path, {
+        ...init,
+        method,
+        headers: {
+          ...(init.headers as Record<string, string> | undefined),
+          authorization: `DPoP ${access_token}`,
+          dpop: await signProof(method, `https://example.test${path.split("?")[0]}`, access_token),
+        },
+      });
+    return { call };
+  }
+
+  it("requires DPoP and pushed authorization requests for ATProto OAuth", async () => {
+    const parNoDpop = await h.request("/pds/oauth/par", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: "https://bsky.app/client-metadata.json",
+        redirect_uri: "https://bsky.app/oauth/callback",
+        code_challenge: "x".repeat(43),
+      }),
+    });
+    expect(parNoDpop.status).toBe(400);
+
+    const cookie = await h.createSessionCookie();
+    const direct = await h.request(
+      "/pds/oauth/authorize?client_id=https%3A%2F%2Fbsky.app%2Fclient-metadata.json&redirect_uri=https%3A%2F%2Fbsky.app%2Foauth%2Fcallback&code_challenge=abc",
+      { headers: { cookie } }
+    );
+    expect(direct.status).toBe(400);
+
+    const tokenNoDpop = await h.request("/pds/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ grant_type: "refresh_token", refresh_token: "anything" }),
+    });
+    expect(tokenNoDpop.status).toBe(400);
+  });
+
+  it("limits ATProto OAuth apps to what their scope grants", async () => {
+    const record = JSON.stringify({
+      repo: "did:web:example.test",
+      collection: "app.bsky.feed.post",
+      record: { text: "scoped", createdAt: "2026-12-01T00:00:00.000Z" },
+    });
+
+    const identityOnly = await issueOAuthToken("atproto");
+    expect((await identityOnly.call("GET", "/xrpc/com.atproto.server.getSession")).status).toBe(200);
+    const denied = await identityOnly.call("POST", "/xrpc/com.atproto.repo.createRecord", {
+      headers: { "content-type": "application/json" },
+      body: record,
+    });
+    expect(denied.status).toBe(403);
+
+    const generic = await issueOAuthToken("atproto transition:generic");
+    const allowed = await generic.call("POST", "/xrpc/com.atproto.repo.createRecord", {
+      headers: { "content-type": "application/json" },
+      body: record,
+    });
+    expect(allowed.status).toBe(200);
+    const chat = await generic.call("GET", "/xrpc/chat.bsky.convo.listConvos", {
+      headers: { "atproto-proxy": "did:web:api.bsky.chat#bsky_chat" },
+    });
+    expect(chat.status).toBe(403);
+    const identityAuth = await generic.call(
+      "GET",
+      "/xrpc/com.atproto.server.getServiceAuth?aud=did:web:evil.example&lxm=com.atproto.identity.submitPlcOperation"
+    );
+    expect(identityAuth.status).toBe(403);
+    const unbound = await generic.call("GET", "/xrpc/com.atproto.server.getServiceAuth?aud=did:web:evil.example");
+    expect(unbound.status).toBe(403);
+    const upload = await generic.call(
+      "GET",
+      "/xrpc/com.atproto.server.getServiceAuth?aud=did:web:video.bsky.app&lxm=com.atproto.repo.uploadBlob"
+    );
+    expect(upload.status).toBe(200);
+  });
+
+  it("refuses identity (PLC) operations from ATProto OAuth apps and narrow Sumi tokens", async () => {
+    const generic = await issueOAuthToken("atproto transition:generic");
+    const oauth = await generic.call("POST", "/xrpc/com.atproto.identity.signPlcOperation", {
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ rotationKeys: ["did:key:zAttacker"] }),
+    });
+    expect(oauth.status).toBe(403);
+
+    const narrow = await h.request("/api/v1/tokens", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Writer", scopes: ["create", "update", "delete", "media"] }),
+    });
+    const { token: narrowToken } = (await narrow.json()) as { token: string };
+    const narrowRes = await h.request("/xrpc/com.atproto.identity.signPlcOperation", {
+      method: "POST",
+      headers: { authorization: `Bearer ${narrowToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ rotationKeys: ["did:key:zAttacker"] }),
+    });
+    expect(narrowRes.status).toBe(401);
+  });
+
+  it("refuses to import a repository that belongs to another account", async () => {
+    const car = new Uint8Array(await (await h.request("/xrpc/com.atproto.sync.getRepo?did=did:web:example.test")).arrayBuffer());
+    await h.executeDb("UPDATE pds_account SET did = 'did:web:someone-else.test' WHERE id = 1");
+    const res = await h.request("/xrpc/com.atproto.repo.importRepo", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/vnd.ipld.car" },
+      body: car.slice().buffer,
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { message: string }).message).toContain("different account");
+  });
 });

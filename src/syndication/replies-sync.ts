@@ -1,3 +1,4 @@
+import { safePublicFetch } from "../core/safe-fetch.js";
 import type { AppContext } from "../core/context.js";
 import type { Database, SumiRuntime } from "../ports/index.js";
 import { getPostById, listPosts, type PostRecord } from "../db/posts.js";
@@ -82,7 +83,7 @@ async function syncMastodonContext(
 ): Promise<{ synced: number; pruned: number }> {
   const base = instanceUrl.replace(/\/+$/, "");
   const endpoint = `${base}/api/v1/statuses/${encodeURIComponent(statusId)}/context`;
-  const res = await runtime.fetch(endpoint, { headers: { accept: "application/json" } });
+  const res = await safePublicFetch(runtime, endpoint, { headers: { accept: "application/json" } });
   if (!res.ok) return { synced: 0, pruned: 0 };
 
   const data = (await res.json().catch(() => null)) as { descendants?: MastodonStatusItem[] } | null;

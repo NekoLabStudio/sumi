@@ -20,7 +20,7 @@ import { isOnboardingCompleted } from "../api/v1.js";
 import { listAllWebmentions, type WebmentionStatus } from "../webmentions/db.js";
 import { ensurePdsAccount } from "../pds/keys.js";
 import { isActivityPubHandleLocked } from "../activitypub/federation.js";
-import { resolveAuth } from "../auth/middleware.js";
+import { resolveAdminAuth } from "../auth/middleware.js";
 import { escapeHtml, PASSKEY_CLIENT_HELPERS, renderAdminShell, renderThemePreviewMarkup } from "./shell.js";
 import { jsonForHtmlScript, safeHttpUrl } from "../content/safe-html.js";
 
@@ -67,7 +67,7 @@ async function requireAdminPage(c: AppContext): Promise<
       onboarded: boolean;
     }
 > {
-  const auth = await resolveAuth(c);
+  const auth = await resolveAdminAuth(c);
   if (!auth) {
     const path = new URL(c.req.url).pathname;
     return { redirect: c.redirect(`/admin/login?returnTo=${encodeURIComponent(path)}`) };

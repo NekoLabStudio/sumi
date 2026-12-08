@@ -1005,4 +1005,56 @@ describe("Public site rendering, themes and feeds", () => {
     expect(inlineMatches.length).toBe(1);
     expect(html).toContain("/media/2026/12/gallery-only.jpg");
   });
+
+  it("uses site.avatar as favicon and apple-touch-icon across built-in themes, custom themes and /favicon.ico fallback", async () => {
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ avatar: "/media/2026/12/avatar.jpg" }),
+    });
+
+    // 1. Built-in theme emits both icon and apple-touch-icon
+    const homeHtml = await (await h.request("/")).text();
+    expect(homeHtml).toContain('<link rel="icon" href="/media/2026/12/avatar.jpg">');
+    expect(homeHtml).toContain('<link rel="apple-touch-icon" href="/media/2026/12/avatar.jpg">');
+
+    // 2. /favicon.ico and /apple-touch-icon.png fall back to site.avatar when the theme has no public/favicon.ico
+    const favRes = await h.request("/favicon.ico", { redirect: "manual" });
+    expect(favRes.status).toBe(302);
+    expect(favRes.headers.get("location")).toBe("/media/2026/12/avatar.jpg");
+
+    const touchRes = await h.request("/apple-touch-icon.png", { redirect: "manual" });
+    expect(touchRes.status).toBe(302);
+    expect(touchRes.headers.get("location")).toBe("/media/2026/12/avatar.jpg");
+
+    // 3. Custom theme without <link rel="icon"> gets site.avatar auto-injected; theme public/favicon.ico overrides fallback
+    const icoBytes = new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x01, 0x00]);
+    const putTheme = await h.request("/api/v1/themes/custom-fav", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "Custom Fav",
+        manifest: { id: "custom-fav", name: "Custom Fav", version: "1.0.0" },
+        files: {
+          "layout.liquid": "<!doctype html><html><head><title>{{ site.title }}</title></head><body>{{ content }}</body></html>",
+          "home.liquid": "<main>Hi</main>",
+          "public/favicon.ico": encodeThemeBinary(icoBytes),
+        },
+      }),
+    });
+    expect(putTheme.status).toBe(200);
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ themeId: "custom-fav" }),
+    });
+
+    const customHomeHtml = await (await h.request("/")).text();
+    expect(customHomeHtml).toContain('<link rel="icon" href="/media/2026/12/avatar.jpg">');
+    expect(customHomeHtml).toContain('<link rel="apple-touch-icon" href="/media/2026/12/avatar.jpg">');
+
+    const customFavRes = await h.request("/favicon.ico", { redirect: "manual" });
+    expect(customFavRes.status).toBe(200);
+    expect(new Uint8Array(await customFavRes.arrayBuffer())).toEqual(icoBytes);
+  });
 });

@@ -1,3 +1,5 @@
+import { readResponseBytesWithLimit, safePublicFetch } from "../core/safe-fetch.js";
+import { escapeRawHtmlInMarkdown } from "../content/markdown.js";
 import type { SumiRuntime } from "../ports/index.js";
 import type { AppContext } from "../core/context.js";
 import { getSiteSettings, stripWwwPrefix, updateSiteSettings, type SiteSettings } from "../db/site.js";
@@ -17,6 +19,12 @@ import {
 } from "./repo.js";
 import { syncPdsProfileFromSite } from "./bridge.js";
 import { upsertFollowing } from "../following/db.js";
+
+const MIGRATION_DOWNLOAD_TIMEOUT_MS = 300_000;
+const MAX_MIGRATED_REPO_BYTES = 100 * 1024 * 1024;
+const MAX_MIGRATED_BLOB_BYTES = 100 * 1024 * 1024;
+/** CIDv1 in base32 (the form `listBlobs` returns); also keeps media keys path-safe. */
+const BLOB_CID_PATTERN = /^b[a-z2-7]{20,120}$/;
 
 const BLUESKY_MEDIA_CONFIRM_MESSAGE =
   "Media storage (Cloudflare R2 or local disk) is not enabled. Enable storage first to copy your Bluesky images, videos, avatar and banner, or confirm that you understand all media will be skipped and will stop loading once your old PDS is deactivated.";
@@ -77,7 +85,7 @@ function extractPdsEndpointFromDidDoc(
     (s) =>
       (s.id === "#atproto_pds" || s.type === "AtprotoPersonalDataServer") &&
       typeof s.serviceEndpoint === "string" &&
-      /^https?:\/\//i.test(s.serviceEndpoint)
+      /^https:\/\//i.test(s.serviceEndpoint)
   );
   return svc?.serviceEndpoint?.replace(/\/+$/, "") ?? null;
 }
@@ -130,7 +138,7 @@ export async function resolveOldPdsUrl(
     // 1. Prefer Bluesky's handle resolver first (checks _atproto DNS TXT before HTTP),
     // so enabling Atmosphere on the same custom domain does not shadow a DNS-verified Bluesky DID.
     try {
-      const resolveRes = await runtime.fetch(
+      const resolveRes = await safePublicFetch(runtime,
         `https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(clean)}`,
         { headers: { accept: "application/json" } }
       );
@@ -147,7 +155,7 @@ export async function resolveOldPdsUrl(
   if (!did && !isSelfHost(clean, selfHost)) {
     // 2. Try direct HTTP handle verification (/.well-known/atproto-did) for third-party hosts
     try {
-      const wellKnownRes = await runtime.fetch(`https://${clean}/.well-known/atproto-did`, {
+      const wellKnownRes = await safePublicFetch(runtime, `https://${clean}/.well-known/atproto-did`, {
         headers: { accept: "text/plain" },
       });
       if (wellKnownRes.ok) {
@@ -171,7 +179,7 @@ export async function resolveOldPdsUrl(
       docUrl = `https://${host}/.well-known/did.json`;
     }
     if (docUrl) {
-      const docRes = await runtime.fetch(docUrl, { headers: { accept: "application/json" } });
+      const docRes = await safePublicFetch(runtime, docUrl, { headers: { accept: "application/json" } });
       if (docRes.ok) {
         const doc = (await docRes.json()) as {
           service?: Array<{ id?: string; type?: string; serviceEndpoint?: string }>;
@@ -201,11 +209,13 @@ async function loginOldPds(
   if (authFactorToken?.trim()) {
     payload.authFactorToken = authFactorToken.trim();
   }
-  const res = await runtime.fetch(`${base}/xrpc/com.atproto.server.createSession`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  // Never send the account password over plain HTTP or to a private address
+  const res = await safePublicFetch(
+    runtime,
+    `${base}/xrpc/com.atproto.server.createSession`,
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) },
+    { requireHttps: true, maxRedirects: 0 }
+  );
   if (!res.ok) {
     const rawText = await res.text();
     let errCode = "";
@@ -676,7 +686,7 @@ export async function syncAtprotoRepoToSite(
     }
 
     // Reconstruct full Markdown links from Bluesky facets + external link card / quote link
-    let markdown = applyBlueskyFacetsToMarkdown(text, record.facets);
+    let markdown = escapeRawHtmlInMarkdown(applyBlueskyFacetsToMarkdown(text, record.facets));
     if (externalCard?.uri && !markdown.includes(externalCard.uri)) {
       const cardLine = externalCard.title
         ? `[${externalCard.title}](${externalCard.uri})`
@@ -942,14 +952,16 @@ export async function migrateFromBlueskyPds(
   // 1. Pull full CAR repository from old PDS (skip re-downloading on blob continuation calls)
   let carSummary = { importedBlocks: 0, importedRecords: 0, commitCid: account.commitCid };
   if (!isContinuation || !account.commitCid) {
-    const repoRes = await runtime.fetch(
+    const repoRes = await safePublicFetch(
+      runtime,
       `${base}/xrpc/com.atproto.sync.getRepo?did=${encodeURIComponent(session.did)}`,
-      { headers: { authorization: `Bearer ${session.accessJwt}` } }
+      { headers: { authorization: `Bearer ${session.accessJwt}` } },
+      { timeoutMs: MIGRATION_DOWNLOAD_TIMEOUT_MS }
     );
     if (!repoRes.ok) {
       throw new Error(`Could not export repo CAR from ${base} (${repoRes.status})`);
     }
-    const carBytes = new Uint8Array(await repoRes.arrayBuffer());
+    const carBytes = await readResponseBytesWithLimit(repoRes, MAX_MIGRATED_REPO_BYTES);
     carSummary = await importRepoCar(runtime, account, carBytes);
     // Re-sign the imported MST root with Sumi's own signing key so the relay can verify
     // signatures immediately once PLC cutover points to Sumi.
@@ -962,7 +974,7 @@ export async function migrateFromBlueskyPds(
   for (let page = 0; page < 20; page++) {
     const qs = new URLSearchParams({ did: session.did, limit: "500" });
     if (cursor) qs.set("cursor", cursor);
-    const listRes = await runtime.fetch(`${base}/xrpc/com.atproto.sync.listBlobs?${qs.toString()}`, {
+    const listRes = await safePublicFetch(runtime, `${base}/xrpc/com.atproto.sync.listBlobs?${qs.toString()}`, {
       headers: { authorization: `Bearer ${session.accessJwt}` },
     });
     if (!listRes.ok) break;
@@ -994,15 +1006,25 @@ export async function migrateFromBlueskyPds(
     const declaredMimes = toDownload.length > 0 ? await loadDeclaredBlobMimeMap(runtime) : new Map<string, string>();
 
     for (const cid of toDownload) {
-      const blobRes = await runtime.fetch(
+      if (!BLOB_CID_PATTERN.test(cid)) {
+        failedBlobs++;
+        continue;
+      }
+      const blobRes = await safePublicFetch(
+        runtime,
         `${base}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(session.did)}&cid=${encodeURIComponent(cid)}`,
-        { headers: { authorization: `Bearer ${session.accessJwt}` } }
+        { headers: { authorization: `Bearer ${session.accessJwt}` } },
+        { timeoutMs: MIGRATION_DOWNLOAD_TIMEOUT_MS }
       ).catch(() => null);
       if (!blobRes || !blobRes.ok) {
         failedBlobs++;
         continue;
       }
-      const bytes = new Uint8Array(await blobRes.arrayBuffer());
+      const bytes = await readResponseBytesWithLimit(blobRes, MAX_MIGRATED_BLOB_BYTES).catch(() => null);
+      if (!bytes) {
+        failedBlobs++;
+        continue;
+      }
       const mimeType = resolveBlobContentType(
         blobRes.headers.get("content-type"),
         declaredMimes.get(cid),
@@ -1041,7 +1063,7 @@ export async function migrateFromBlueskyPds(
   } else if (!hasMoreBlobs) {
     // Migrate private Bluesky preferences (pinned feeds, mutes, moderation settings) best-effort
     try {
-      const prefsRes = await runtime.fetch(`${base}/xrpc/app.bsky.actor.getPreferences`, {
+      const prefsRes = await safePublicFetch(runtime, `${base}/xrpc/app.bsky.actor.getPreferences`, {
         headers: { authorization: `Bearer ${session.accessJwt}`, accept: "application/json" },
       });
       if (prefsRes.ok) {
@@ -1064,7 +1086,7 @@ export async function migrateFromBlueskyPds(
     }
 
     if (options.requestPlc) {
-      const plcRes = await runtime.fetch(
+      const plcRes = await safePublicFetch(runtime,
         `${base}/xrpc/com.atproto.identity.requestPlcOperationSignature`,
         {
           method: "POST",
@@ -1149,7 +1171,7 @@ export async function requestBlueskyPlcToken(
     did = session.did;
   }
 
-  const res = await runtime.fetch(
+  const res = await safePublicFetch(runtime,
     `${base}/xrpc/com.atproto.identity.requestPlcOperationSignature`,
     {
       method: "POST",
@@ -1267,7 +1289,7 @@ export async function completeBlueskyPlcCutover(
   });
   const alsoKnownAs = [primaryAlias, ...nonBskyAliases];
 
-  const signRes = await runtime.fetch(`${base}/xrpc/com.atproto.identity.signPlcOperation`, {
+  const signRes = await safePublicFetch(runtime, `${base}/xrpc/com.atproto.identity.signPlcOperation`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${accessJwt}`,
@@ -1320,7 +1342,7 @@ export async function completeBlueskyPlcCutover(
     },
   ]);
 
-  await runtime.fetch(`${base}/xrpc/com.atproto.server.deactivateAccount`, {
+  await safePublicFetch(runtime, `${base}/xrpc/com.atproto.server.deactivateAccount`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${accessJwt}`,

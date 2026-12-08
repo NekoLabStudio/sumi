@@ -38,7 +38,8 @@ function normalizeRow(row: unknown): Record<string, unknown> {
 
 async function openRawDatabase(path: string): Promise<RawDatabase> {
   if (path !== ":memory:") {
-    mkdirSync(dirname(path), { recursive: true });
+    // The database holds signing keys and service credentials: keep a new data directory owner-only
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   }
 
   const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";

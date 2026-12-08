@@ -43,3 +43,7 @@ If you set up your site on Cloudflare through Inkstead, open **Website Settings*
 ## Connected apps (IndieAuth and Micropub)
 
 Sumi supports IndieAuth (PKCE) and Micropub so apps like Inkstead, iA Writer, MarsEdit or Quill can connect by entering your website URL. You can review and revoke connected app tokens at any time under **Settings** -> **Connected apps**.
+
+When an app connects, the approval screen lists what it will be able to do. Writing apps get permission to publish, edit and upload. An app that asks for full access can do anything you can, including changing settings, sign-in and security, so keep that for apps you use to run your site.
+
+Apps without full access can still format posts with Markdown, but any HTML they send is shown as text rather than run as part of your site.

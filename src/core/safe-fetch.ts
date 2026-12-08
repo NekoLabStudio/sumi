@@ -38,6 +38,56 @@ function isPrivateIpv4Octets([a, b, c]: [number, number, number, number]): boole
   return false;
 }
 
+/** Expands any IPv6 text form (including `::` and a dotted IPv4 tail) to eight hextets. */
+function parseIpv6Hextets(ip: string): number[] | null {
+  let text = ip;
+  const dotted = /^(.*:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(text);
+  if (dotted) {
+    const octets = parseIpv4Octets(dotted[2]!);
+    if (!octets) return null;
+    text = `${dotted[1]}${((octets[0] << 8) | octets[1]).toString(16)}:${((octets[2] << 8) | octets[3]).toString(16)}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const parsePart = (part: string) => (part ? part.split(":") : []);
+  const head = parsePart(halves[0]!);
+  const tail = halves.length === 2 ? parsePart(halves[1]!) : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+  const groups = [...head, ...Array<string>(halves.length === 2 ? missing : 0).fill("0"), ...tail];
+  const values = groups.map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN));
+  return values.some((v) => Number.isNaN(v)) ? null : values;
+}
+
+function ipv4FromHextets(hi: number, lo: number): [number, number, number, number] {
+  return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+}
+
+function isPrivateIpv6Hextets(h: number[]): boolean {
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = h as [number, number, number, number, number, number, number, number];
+  // Unspecified, loopback and IPv4-compatible (::a.b.c.d)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    return h6 === 0 || isPrivateIpv4Octets(ipv4FromHextets(h6, h7));
+  }
+  // IPv4-mapped (::ffff:a.b.c.d) and IPv4-translated (::ffff:0:a.b.c.d)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && ((h4 === 0 && h5 === 0xffff) || (h4 === 0xffff && h5 === 0))) {
+    return isPrivateIpv4Octets(ipv4FromHextets(h6, h7));
+  }
+  // NAT64 (64:ff9b::/96 and local-use 64:ff9b:1::/48) embed an IPv4 address in the last 32 bits
+  if (h0 === 0x64 && h1 === 0xff9b) return h2 === 1 || isPrivateIpv4Octets(ipv4FromHextets(h6, h7));
+  // 6to4 (2002::/16) embeds an IPv4 address in bits 16-47
+  if (h0 === 0x2002) return isPrivateIpv4Octets(ipv4FromHextets(h1, h2));
+  // Teredo (2001::/32) embeds an obfuscated client address; never a legitimate server
+  if (h0 === 0x2001 && h1 === 0) return true;
+  // Documentation (2001:db8::/32)
+  if (h0 === 0x2001 && h1 === 0x0db8) return true;
+  if ((h0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((h0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((h0 & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
+  if ((h0 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  return false;
+}
+
 export function isPrivateOrReservedIp(rawIp: string): boolean {
   const ip = rawIp.trim().toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
   if (!ip) return true;
@@ -46,31 +96,8 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
   if (v4) return isPrivateIpv4Octets(v4);
 
   if (ip.includes(":")) {
-    const clean = ip.split("%", 1)[0]!;
-    if (clean === "::" || clean === "::1" || clean === "0:0:0:0:0:0:0:0" || clean === "0:0:0:0:0:0:0:1") {
-      return true;
-    }
-    // IPv4-mapped IPv6 dotted form: ::ffff:127.0.0.1
-    const v4MappedDotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(clean);
-    if (v4MappedDotted) {
-      const octets = parseIpv4Octets(v4MappedDotted[1]!);
-      return octets ? isPrivateIpv4Octets(octets) : true;
-    }
-    // IPv4-mapped IPv6 hex form: ::ffff:7f00:1 (what URL parser produces)
-    const v4MappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(clean);
-    if (v4MappedHex) {
-      const hi = parseInt(v4MappedHex[1]!, 16);
-      const lo = parseInt(v4MappedHex[2]!, 16);
-      return isPrivateIpv4Octets([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]);
-    }
-    // Unique local (fc00::/7), link-local (fe80::/10), multicast (ff00::/8)
-    const firstHextet = clean.split(":")[0] || "0";
-    const firstVal = parseInt(firstHextet, 16);
-    if (Number.isFinite(firstVal)) {
-      if ((firstVal & 0xfe00) === 0xfc00) return true; // fc00::/7
-      if ((firstVal & 0xffc0) === 0xfe80) return true; // fe80::/10
-      if ((firstVal & 0xff00) === 0xff00) return true; // ff00::/8
-    }
+    const hextets = parseIpv6Hextets(ip.split("%", 1)[0]!);
+    return hextets ? isPrivateIpv6Hextets(hextets) : true;
   }
 
   return false;
@@ -153,12 +180,13 @@ export async function safePublicFetch(
     }
 
     if (runtime.resolveHostIps) {
-      let ips: string[] = [];
+      // Fail closed: a lookup that errors here could succeed moments later
+      // with a private address (DNS rebinding), so never fetch unchecked.
+      let ips: string[];
       try {
         ips = await runtime.resolveHostIps(validated.hostname);
       } catch {
-        // Let fetch report DNS failure naturally if resolution fails
-        ips = [];
+        throw new UnsafeUrlError(`Could not resolve outbound host: ${validated.hostname}`);
       }
       for (const ip of ips) {
         if (isPrivateOrReservedIp(ip)) {

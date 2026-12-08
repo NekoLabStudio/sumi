@@ -60,7 +60,7 @@ Open `/admin` in your browser and sign in with your one-time setup key. Sumi wal
 3. **Choose how you sign in** by registering a passkey or setting a username, password and optional two-factor authenticator app.
 4. **Connect the wider web** by toggling Fediverse, Bluesky or replies from other sites (all optional and changeable later).
 
-> **Tip:** Once you add a passkey or password, you can remove any `BOOTSTRAP_TOKEN` environment variable. Your permanent sign-in methods take over automatically.
+> **Note:** The setup key stops working as soon as your site has a passkey, a password or an app token, so it can never be used to sign in later. You can remove any `BOOTSTRAP_TOKEN` environment variable at that point.
 
 ## Publish your first post
 

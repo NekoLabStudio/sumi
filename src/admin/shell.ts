@@ -184,6 +184,7 @@ export function renderAdminShell(opts: AdminShellOptions): string {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(pageTitle)} | ${escapeHtml(site.title)}</title>
+  ${site.avatar ? `<link rel="icon" href="${escapeHtml(site.avatar)}">\n  <link rel="apple-touch-icon" href="${escapeHtml(site.avatar)}">` : ""}
   <style>${ADMIN_CSS}</style>
   <script data-sumi-navigation type="application/json">{"root":"#admin-root","viewTransitions":true,"scroll":"top"}</script>
   <script src="/_sumi/runtime.js" defer></script>
