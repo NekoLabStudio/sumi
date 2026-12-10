@@ -80,12 +80,13 @@ export async function handleAdminEditor(c: AppContext): Promise<Response> {
                     const label = info.url
                       ? `<a href="${escapeHtml(info.url)}" target="_blank" rel="noopener">${escapeHtml(target)}</a>`
                       : escapeHtml(target);
+                    const reason = info.error ? ` title="${escapeHtml(info.error)}"` : "";
                     const statusHtml =
                       info.status === "published"
                         ? `<span class="muted">Shared</span>`
                         : info.status === "failed"
-                          ? `<span class="badge badge-danger">Failed</span>`
-                          : `<span class="badge">${escapeHtml(info.status)}</span>`;
+                          ? `<span class="badge badge-danger"${reason}>Failed</span>`
+                          : `<span class="badge"${reason}>${escapeHtml(info.status)}</span>`;
                     return `<div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px">
                       <span>${label}</span>
                       ${statusHtml}

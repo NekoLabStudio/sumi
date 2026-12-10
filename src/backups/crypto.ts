@@ -13,15 +13,21 @@ export interface GeneratedBackupKeypair {
   keyFingerprint: string;
 }
 
-export interface EncryptedBackupEnvelope {
-  version: 1;
+/**
+ * Encrypted backup files are binary: the magic line, a one-line JSON header,
+ * then the raw AES-GCM ciphertext. The magic and header are the GCM additional
+ * data, so tampering with either makes decryption fail.
+ */
+interface EncryptedBackupHeader {
   alg: "ECDH-P256-HKDF-AES256GCM";
   keyFingerprint: string;
   epk: BackupPublicKeyJwk;
   salt: string;
   iv: string;
-  ciphertext: string;
 }
+
+const ENVELOPE_MAGIC = new TextEncoder().encode("sumi-backup-v2\n");
+const NEWLINE = 0x0a;
 
 const RECOVERY_KEY_PREFIX = "sumi-bk-";
 const HKDF_INFO = "sumi-backup-v1";
@@ -150,33 +156,20 @@ export async function encryptBackupPayload(
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const aesKey = await deriveAesKey(ephemeral.privateKey, recipientKey, salt);
 
-  const aad = new TextEncoder().encode(`${HKDF_INFO}:${fingerprint}`);
-  const encrypted = await crypto.subtle.encrypt(
-    {
-      name: "AES-GCM",
-      iv: iv.buffer.slice(iv.byteOffset, iv.byteOffset + iv.byteLength) as ArrayBuffer,
-      additionalData: aad,
-    },
-    aesKey,
-    plaintext.buffer.slice(plaintext.byteOffset, plaintext.byteOffset + plaintext.byteLength) as ArrayBuffer
-  );
-
-  const envelope: EncryptedBackupEnvelope = {
-    version: 1,
+  const header: EncryptedBackupHeader = {
     alg: "ECDH-P256-HKDF-AES256GCM",
     keyFingerprint: fingerprint,
-    epk: {
-      kty: "EC",
-      crv: "P-256",
-      x: epkRaw.x,
-      y: epkRaw.y,
-    },
+    epk: { kty: "EC", crv: "P-256", x: epkRaw.x, y: epkRaw.y },
     salt: toBase64Url(salt),
     iv: toBase64Url(iv),
-    ciphertext: encodeBase64Bytes(new Uint8Array(encrypted)),
   };
-
-  return new TextEncoder().encode(JSON.stringify(envelope));
+  const prefix = concatBytes(ENVELOPE_MAGIC, new TextEncoder().encode(`${JSON.stringify(header)}\n`));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: toArrayBuffer(iv), additionalData: toArrayBuffer(prefix) },
+    aesKey,
+    toArrayBuffer(plaintext)
+  );
+  return concatBytes(prefix, new Uint8Array(encrypted));
 }
 
 export async function decryptBackupPayload(
@@ -185,16 +178,24 @@ export async function decryptBackupPayload(
 ): Promise<Uint8Array> {
   const parsedKey = parseRecoveryKey(recoveryKey);
 
-  let envelope: EncryptedBackupEnvelope;
+  const corrupted = new Error("Backup file is corrupted or not a valid encrypted Sumi backup.");
+  const hasMagic =
+    envelopeBytes.byteLength > ENVELOPE_MAGIC.byteLength &&
+    ENVELOPE_MAGIC.every((byte, i) => envelopeBytes[i] === byte);
+  if (!hasMagic) throw corrupted;
+  const headerEnd = envelopeBytes.indexOf(NEWLINE, ENVELOPE_MAGIC.byteLength);
+  if (headerEnd === -1) throw corrupted;
+  let header: EncryptedBackupHeader;
   try {
-    envelope = JSON.parse(new TextDecoder().decode(envelopeBytes)) as EncryptedBackupEnvelope;
+    header = JSON.parse(new TextDecoder().decode(envelopeBytes.subarray(ENVELOPE_MAGIC.byteLength, headerEnd)));
   } catch {
-    throw new Error("Backup file is corrupted or not a valid encrypted Sumi snapshot.");
+    throw corrupted;
   }
-
-  if (envelope.version !== 1 || envelope.alg !== "ECDH-P256-HKDF-AES256GCM") {
-    throw new Error("Unsupported encrypted backup format version.");
+  if (header.alg !== "ECDH-P256-HKDF-AES256GCM") {
+    throw new Error("Unsupported encrypted backup format.");
   }
+  const prefix = envelopeBytes.subarray(0, headerEnd + 1);
+  const ciphertext = envelopeBytes.subarray(headerEnd + 1);
 
   const privateKey = await crypto.subtle.importKey(
     "jwk",
@@ -206,33 +207,38 @@ export async function decryptBackupPayload(
 
   const ephemeralPub = await crypto.subtle.importKey(
     "jwk",
-    envelope.epk,
+    header.epk,
     { name: "ECDH", namedCurve: "P-256" },
     false,
     []
   );
 
-  const salt = fromBase64Url(envelope.salt);
-  const iv = fromBase64Url(envelope.iv);
+  const salt = fromBase64Url(header.salt);
+  const iv = fromBase64Url(header.iv);
   if (salt.byteLength !== 16 || iv.byteLength !== 12) {
     throw new Error("Invalid backup encryption parameters.");
   }
-  const ciphertext = decodeBase64ToBytes(envelope.ciphertext);
   const aesKey = await deriveAesKey(privateKey, ephemeralPub, salt);
-  const aad = new TextEncoder().encode(`${HKDF_INFO}:${envelope.keyFingerprint}`);
 
   try {
     const decrypted = await crypto.subtle.decrypt(
-      {
-        name: "AES-GCM",
-        iv: iv.buffer.slice(iv.byteOffset, iv.byteOffset + iv.byteLength) as ArrayBuffer,
-        additionalData: aad,
-      },
+      { name: "AES-GCM", iv: toArrayBuffer(iv), additionalData: toArrayBuffer(prefix) },
       aesKey,
-      ciphertext.buffer.slice(ciphertext.byteOffset, ciphertext.byteOffset + ciphertext.byteLength) as ArrayBuffer
+      toArrayBuffer(ciphertext)
     );
     return new Uint8Array(decrypted);
   } catch {
     throw new Error("Could not decrypt backup. Check that the recovery key matches this snapshot.");
   }
+}
+
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.byteLength + b.byteLength);
+  out.set(a, 0);
+  out.set(b, a.byteLength);
+  return out;
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }

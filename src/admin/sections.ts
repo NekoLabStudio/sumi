@@ -18,7 +18,8 @@ import { getAllBackupsStatus, type BackupTargetSummary } from "../backups/engine
 import { getUpdateStatus } from "../updates/engine.js";
 import { isOnboardingCompleted } from "../api/v1.js";
 import { listAllWebmentions, type WebmentionStatus } from "../webmentions/db.js";
-import { ensurePdsAccount } from "../pds/keys.js";
+import { embeddedPdsInactiveReason, ensurePdsAccount } from "../pds/keys.js";
+import { getActivityPubMove } from "../activitypub/moved.js";
 import { isActivityPubHandleLocked } from "../activitypub/federation.js";
 import { resolveAdminAuth } from "../auth/middleware.js";
 import { escapeHtml, PASSKEY_CLIENT_HELPERS, renderAdminShell, renderThemePreviewMarkup } from "./shell.js";
@@ -281,9 +282,13 @@ export async function handleAdminReplies(c: AppContext): Promise<Response> {
                 .filter(([, info]) => info.status !== "published")
                 .map(([name, info]) => {
                   const cls = info.status === "failed" ? "badge-danger" : "";
-                  return `<span class="badge ${cls}">${escapeHtml(name)} (${escapeHtml(info.status)})</span>`;
+                  const reason = info.error ? ` title="${escapeHtml(info.error)}"` : "";
+                  return `<span class="badge ${cls}"${reason}>${escapeHtml(name)} (${escapeHtml(info.status)})</span>`;
                 })
                 .join("");
+              const synRetryTargets = synItems
+                .filter(([, info]) => info.status === "skipped" || info.status === "failed")
+                .map(([name]) => name);
               const synPublishedNames = synItems
                 .filter(([, info]) => info.status === "published")
                 .map(([name]) => name);
@@ -301,6 +306,7 @@ export async function handleAdminReplies(c: AppContext): Promise<Response> {
                 </div>
                 <div class="entry-actions">
                   ${reply.meta.privateReply !== true ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(reply.urlPath)}" target="_blank" rel="noopener">View</a>` : ""}
+                  ${synRetryTargets.length > 0 ? `<button type="button" class="btn btn-sm" data-retry-reply="${escapeHtml(reply.id)}" data-retry-targets="${escapeHtml(synRetryTargets.join(","))}">Retry</button>` : ""}
                   <button type="button" class="btn btn-ghost btn-danger btn-sm" data-del-reply="${escapeHtml(reply.id)}">Delete</button>
                 </div>
               </li>`;
@@ -443,6 +449,18 @@ export async function handleAdminReplies(c: AppContext): Promise<Response> {
       btn.addEventListener('click', async function() {
         var res = await fetch('/api/v1/webmentions/' + encodeURIComponent(btn.dataset.wmDel), { method: 'DELETE' });
         if (res.ok) window.sumiReload();
+      });
+    });
+    document.querySelectorAll('[data-retry-reply]').forEach(function(btn) {
+      btn.addEventListener('click', async function() {
+        btn.disabled = true;
+        var res = await fetch('/api/v1/posts/' + encodeURIComponent(btn.dataset.retryReply) + '/syndicate', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ targets: btn.dataset.retryTargets.split(',') })
+        });
+        window.sumiToast(res.ok ? 'Retrying cross-posting.' : 'Could not retry cross-posting.');
+        if (!res.ok) btn.disabled = false;
       });
     });
     document.querySelectorAll('[data-del-reply]').forEach(function(btn) {
@@ -1069,11 +1087,13 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
   const ctx = await requireAdminPage(c);
   if ("redirect" in ctx) return ctx.redirect;
 
-  const [pdsAccount, apHandleLocked] = await Promise.all([
+  const [pdsAccount, pdsInactiveReason, apHandleLocked, apMove] = await Promise.all([
     ctx.site.features.atprotoPds
       ? ensurePdsAccount(ctx.runtime.db, ctx.site, ctx.origin)
       : Promise.resolve(null),
+    embeddedPdsInactiveReason(ctx.runtime.db),
     isActivityPubHandleLocked(ctx.runtime.db),
+    getActivityPubMove(ctx.runtime.db),
   ]);
   const apHandleIsLocked = apHandleLocked;
 
@@ -1121,9 +1141,10 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
   const fullApHandle = `@${apHandle}@${effectiveApDomain}`;
   const mastoDetailsOpen = mastoMigrated || Boolean(mastoMigrateError) ? " open" : "";
   const pdsAlreadyMigrated = Boolean(pdsAccount?.did.startsWith("did:plc:") && pdsAccount.active);
+  const pdsInactiveLabels = { transfer: "Pending transfer", moved: "Moved", deactivated: "Deactivated" } as const;
   const pdsStatusBadge =
-    pdsAccount && !pdsAccount.active
-      ? `<span class="badge badge-warn" style="margin-left:8px">Pending transfer</span>`
+    pdsAccount && pdsInactiveReason
+      ? `<span class="badge badge-warn" style="margin-left:8px">${pdsInactiveLabels[pdsInactiveReason]}</span>`
       : "";
 
   const mastoInfo = providerByName.get("mastodon");
@@ -1160,7 +1181,7 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
         </div>
         <div id="soc-ap-body" style="margin-top:14px;display:${ctx.site.features.activitypub ? "block" : "none"}">
           <div class="code-box">
-            <span>@${escapeHtml(apHandle)}@${escapeHtml(effectiveApDomain)}</span>
+            <span>@${escapeHtml(apHandle)}@${escapeHtml(effectiveApDomain)}${apMove ? `<span class="badge badge-warn" style="margin-left:8px">Moved</span>` : ""}</span>
             <button type="button" class="btn btn-sm" data-copy-text="@${escapeHtml(apHandle)}@${escapeHtml(effectiveApDomain)}">Copy handle</button>
           </div>
           ${
@@ -1283,6 +1304,27 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
                     : `<div class="hint" style="margin:0">Complete Step 1 first so your old server can verify this website before moving your followers. Moving locks your old account, so always import posts and follows before triggering the transfer.</div>`
                 }
               </div>
+            </div>
+          </details>
+          <details style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px" id="ap-move-out"${apMove ? " open" : ""}>
+            <summary style="cursor:pointer;font-size:13px;color:var(--muted)">Move this account somewhere else</summary>
+            <div style="margin-top:12px;display:flex;flex-direction:column;gap:12px">
+              ${
+                apMove
+                  ? `<div class="hint" style="margin:0">Moved to <a href="${escapeHtml(safeHttpUrl(apMove.actorUri) ?? "#")}" target="_blank" rel="noopener noreferrer">${escapeHtml(apMove.handle ? `@${apMove.handle}` : apMove.actorUri)}</a>. Followers' servers move them to the new account, and your posts stay here. To keep sharing new posts there, connect Mastodon under cross-posting below.</div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                      <a class="btn btn-sm" href="/api/v1/activitypub/following.csv" download>Download following list</a>
+                      <button type="button" class="btn btn-ghost btn-sm" id="ap-move-undo">Undo move</button>
+                    </div>
+                    <div class="hint" style="margin:0">Undoing removes the redirect from your profile. Followers who already moved stay with the new account.</div>`
+                  : `<div class="hint" style="margin:0">First add <code>${escapeHtml(fullApHandle)}</code> as an alias on the new account (in Mastodon: Preferences, Account, Moving from a different account). Your followers move to the new account; your posts stay here.</div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                      <input id="ap-move-target" type="text" autocomplete="off" placeholder="@you@mastodon.social" style="flex:1;min-width:220px">
+                      <button type="button" class="btn btn-sm" id="ap-move-run">Move account</button>
+                    </div>
+                    <div id="ap-move-msg" class="hint" style="margin:0"></div>
+                    <div><a class="btn btn-ghost btn-sm" href="/api/v1/activitypub/following.csv" download>Download following list</a> <span class="hint">to import on the new account</span></div>`
+              }
             </div>
           </details>
         </div>
@@ -1420,7 +1462,7 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
 
         <div class="panel-rows">
           ${
-            !ctx.site.features.activitypub
+            !ctx.site.features.activitypub || apMove
               ? `<details class="panel-row" id="syn-card-mastodon">
             <summary>
               <div>
@@ -1456,7 +1498,7 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
           }
 
           ${
-            !ctx.site.features.atprotoPds
+            !(pdsAccount?.active ?? false)
               ? `<details class="panel-row" id="syn-card-bluesky">
             <summary>
               <div>
@@ -1698,6 +1740,41 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
         msg.textContent = data.message || 'Could not link account.';
       }
     });
+
+    var apMoveRun = document.getElementById('ap-move-run');
+    if (apMoveRun) {
+      apMoveRun.addEventListener('click', async function() {
+        var target = document.getElementById('ap-move-target').value.trim();
+        var msg = document.getElementById('ap-move-msg');
+        if (!target) {
+          msg.textContent = 'Enter the account you are moving to, such as @you@mastodon.social.';
+          return;
+        }
+        if (!confirm('Move your followers to ' + target + '? Followers who move stay with the new account, even if you undo this later.')) return;
+        apMoveRun.disabled = true;
+        msg.textContent = 'Moving...';
+        var res = await fetch('/api/v1/activitypub/move', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ target: target })
+        });
+        if (res.ok) {
+          window.sumiReload();
+          return;
+        }
+        var data = await res.json().catch(function() { return {}; });
+        msg.textContent = data.message || 'Could not move your account.';
+        apMoveRun.disabled = false;
+      });
+    }
+    var apMoveUndo = document.getElementById('ap-move-undo');
+    if (apMoveUndo) {
+      apMoveUndo.addEventListener('click', async function() {
+        var res = await fetch('/api/v1/activitypub/move', { method: 'DELETE' });
+        if (res.ok) window.sumiReload();
+        else window.sumiToast('Could not undo the move.');
+      });
+    }
 
     document.querySelectorAll('[data-unlink-alias]').forEach(function(btn) {
       btn.addEventListener('click', async function() {
@@ -2717,7 +2794,7 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
               <div class="field-row">
                 <div class="field">
                   <label for="bk-upload-file">Encrypted snapshot file</label>
-                  <input id="bk-upload-file" type="file" accept=".enc,application/json">
+                  <input id="bk-upload-file" type="file" accept=".enc">
                 </div>
                 <div class="field">
                   <label for="bk-upload-key">Recovery key</label>
@@ -3372,12 +3449,10 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
         if (!fileInput || !fileInput.files || !fileInput.files[0]) { window.sumiToast('Choose an encrypted snapshot file first.'); return; }
         if (!key) { window.sumiToast('Enter your recovery key.'); return; }
         if (!confirm('Restore this snapshot file? Current site content and keys will be replaced.')) return;
-        var snapshotText = await fileInput.files[0].text();
-        var res = await fetch('/api/v1/backups/restore/upload', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ snapshot: snapshotText, recoveryKey: key })
-        });
+        var form = new FormData();
+        form.append('snapshot', fileInput.files[0]);
+        form.append('recoveryKey', key);
+        var res = await fetch('/api/v1/backups/restore/upload', { method: 'POST', body: form });
         var data = await res.json().catch(function() { return {}; });
         if (res.ok) {
           window.sumiToast('Snapshot restored.');

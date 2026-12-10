@@ -1,65 +1,48 @@
 import type { PostRecord } from "../db/posts.js";
+import { RESERVED_COLLECTION_ITEM_KEYS, stringifyFrontmatter } from "./frontmatter.js";
 import type { SiteSettings } from "../db/site.js";
 import type { CollectionItemRecord, CollectionRecord } from "../collections/db.js";
 
-function yamlString(value: string): string {
-  if (/[:#\[\]{}&*!|>'"%@`\n]/.test(value) || value.trim() !== value || value === "") {
-    return JSON.stringify(value);
-  }
-  return value;
-}
-
 export function postToMarkdownFile(post: PostRecord): { path: string; content: string } {
-  const lines: string[] = ["---"];
-  if (post.title) lines.push(`title: ${yamlString(post.title)}`);
-  if (post.publishedAt) lines.push(`date: ${post.publishedAt}`);
-  lines.push(`slug: ${post.slug}`);
-  if (post.status !== "published") lines.push(`status: ${post.status}`);
-  if (post.categories.length > 0) {
-    lines.push("categories:");
-    for (const cat of post.categories) {
-      lines.push(`  - ${yamlString(cat)}`);
-    }
-  }
-  if (post.photos.length > 0) {
-    lines.push("photos:");
-    for (const photo of post.photos) {
-      lines.push(`  - ${yamlString(photo.url)}`);
-    }
-  }
-  if (post.videos.length > 0) {
-    lines.push("videos:");
-    for (const video of post.videos) {
-      lines.push(`  - ${yamlString(video.url)}`);
-    }
-  }
-  if (post.poster) {
-    lines.push(`poster: ${yamlString(post.poster)}`);
-  }
-  if (post.inReplyTo) {
-    if (post.replyTarget && (post.replyTarget.title || post.replyTarget.author || post.replyTarget.id || post.replyTarget.uri)) {
-      lines.push("in_reply_to:");
-      lines.push(`  url: ${yamlString(post.inReplyTo)}`);
-      if (post.replyTarget.title) lines.push(`  title: ${yamlString(post.replyTarget.title)}`);
-      if (post.replyTarget.author) lines.push(`  author: ${yamlString(post.replyTarget.author)}`);
-      if (post.replyTarget.id) lines.push(`  id: ${yamlString(post.replyTarget.id)}`);
-      if (post.replyTarget.uri) lines.push(`  uri: ${yamlString(post.replyTarget.uri)}`);
-      if (post.replyTarget.cid) lines.push(`  cid: ${yamlString(post.replyTarget.cid)}`);
-    } else {
-      lines.push(`in_reply_to: ${yamlString(post.inReplyTo)}`);
-    }
-  }
-  if (Object.keys(post.syndication).length > 0) {
-    lines.push("syndication:");
-    for (const [target, entry] of Object.entries(post.syndication)) {
-      lines.push(`  ${yamlString(target)}:`);
-      lines.push(`    status: ${yamlString(entry.status)}`);
-      if (entry.url) lines.push(`    url: ${yamlString(entry.url)}`);
-      if (entry.error) lines.push(`    error: ${yamlString(entry.error)}`);
-      if (entry.publishedAt) lines.push(`    publishedAt: ${yamlString(entry.publishedAt)}`);
-    }
-  }
-  lines.push("---", "", post.markdown.trimEnd(), "");
+  const replyTarget = post.replyTarget;
+  const hasReplyContext =
+    post.inReplyTo && replyTarget && (replyTarget.title || replyTarget.author || replyTarget.id || replyTarget.uri);
+  const syndication = Object.entries(post.syndication);
+
+  const meta: Record<string, unknown> = {
+    title: post.title || undefined,
+    date: post.publishedAt || undefined,
+    slug: post.slug,
+    status: post.status !== "published" ? post.status : undefined,
+    categories: post.categories.length > 0 ? post.categories : undefined,
+    photos: post.photos.length > 0 ? post.photos.map((photo) => photo.url) : undefined,
+    videos: post.videos.length > 0 ? post.videos.map((video) => video.url) : undefined,
+    poster: post.poster || undefined,
+    in_reply_to: hasReplyContext
+      ? {
+          url: post.inReplyTo,
+          title: replyTarget.title || undefined,
+          author: replyTarget.author || undefined,
+          id: replyTarget.id || undefined,
+          uri: replyTarget.uri || undefined,
+          cid: replyTarget.cid || undefined,
+        }
+      : post.inReplyTo || undefined,
+    syndication:
+      syndication.length > 0
+        ? Object.fromEntries(
+            syndication.map(([target, entry]) => [
+              target,
+              {
+                status: entry.status,
+                url: entry.url || undefined,
+                error: entry.error || undefined,
+                publishedAt: entry.publishedAt || undefined,
+              },
+            ])
+          )
+        : undefined,
+  };
 
   const datePrefix = post.publishedAt ? post.publishedAt.slice(0, 10) : "draft";
   const folder =
@@ -72,7 +55,7 @@ export function postToMarkdownFile(post: PostRecord): { path: string; content: s
 
   return {
     path: `${folder}/${filename}`,
-    content: lines.join("\n"),
+    content: stringifyFrontmatter(meta, post.markdown),
   };
 }
 
@@ -85,22 +68,15 @@ export interface ExportBundle {
 export function collectionItemToMarkdownFile(
   item: CollectionItemRecord
 ): { path: string; content: string } {
-  const lines: string[] = ["---", `title: ${yamlString(item.title)}`];
-  if (item.status !== "published") lines.push(`status: ${item.status}`);
-  lines.push(`updated: ${item.updatedAt}`);
-  for (const [key, value] of Object.entries(item.fields)) {
-    if (typeof value === "boolean") lines.push(`${key}: ${value ? "true" : "false"}`);
-    else if (typeof value === "number") lines.push(`${key}: ${value}`);
-    else lines.push(`${key}: ${yamlString(value)}`);
-  }
-  lines.push("---");
-  if (item.markdown.trim()) {
-    lines.push("", item.markdown.trimEnd());
-  }
-  lines.push("");
+  const meta: Record<string, unknown> = {
+    title: item.title,
+    status: item.status !== "published" ? item.status : undefined,
+    updated: item.updatedAt,
+    ...Object.fromEntries(Object.entries(item.fields).filter(([key]) => !RESERVED_COLLECTION_ITEM_KEYS.has(key))),
+  };
   return {
     path: `content/collections/${item.collectionName}/${item.slug}.md`,
-    content: lines.join("\n"),
+    content: stringifyFrontmatter(meta, item.markdown),
   };
 }
 

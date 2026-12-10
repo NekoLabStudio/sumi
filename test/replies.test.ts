@@ -94,7 +94,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     await h.setMockFetch(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 
-      // Bluesky login + handle resolution + target record + createRecord
+      // Bluesky login + handle resolution + target record + putRecord
       if (url === "https://bsky.social/xrpc/com.atproto.server.createSession") {
         return Response.json({ did: "did:plc:me", handle: "me.bsky.social", accessJwt: "jwt1" });
       }
@@ -112,7 +112,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
           },
         });
       }
-      if (url === "https://bsky.social/xrpc/com.atproto.repo.createRecord") {
+      if (url === "https://bsky.social/xrpc/com.atproto.repo.putRecord") {
         bskyRecord = (JSON.parse(String(init?.body)) as { record: Record<string, unknown> }).record;
         return Response.json({ uri: "at://did:plc:me/app.bsky.feed.post/3myreply", cid: "bafyreply" });
       }
@@ -258,6 +258,44 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
       "/xrpc/com.atproto.repo.listRecords?repo=did:web:example.test&collection=site.standard.document"
     )).json()) as { records: unknown[] };
     expect(docs.records.length).toBe(0);
+  });
+
+  it("retries an embedded PDS reply whose parent can't be loaded instead of posting it outside its thread", async () => {
+    let parentUp = false;
+    await h.setMockFetch(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("getRecord")) {
+        if (!parentUp) return new Response("unavailable", { status: 503 });
+        return Response.json({ uri: "at://did:plc:alice/app.bsky.feed.post/3abc", cid: "bafyalicecid", value: {} });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ features: { atprotoPds: true }, pdsConfig: { handle: "example.test", relayUrl: "" } }),
+    });
+    await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        kind: "reply",
+        inReplyTo: "https://bsky.app/profile/did:plc:alice/post/3abc",
+        markdown: "Worth the wait.",
+      }),
+    });
+
+    const list = async () =>
+      ((await (await h.request(
+        "/xrpc/com.atproto.repo.listRecords?repo=did:web:example.test&collection=app.bsky.feed.post"
+      )).json()) as { records: { value: { reply?: { parent: { cid: string } } } }[] }).records;
+    expect(await list()).toHaveLength(0);
+
+    parentUp = true;
+    await h.runScheduled();
+    const records = await list();
+    expect(records).toHaveLength(1);
+    expect(records[0]?.value.reply?.parent.cid).toBe("bafyalicecid");
   });
 
   it("syncs incoming replies from Mastodon and Bluesky on syndicated posts and exposes /syndication.json", async () => {

@@ -294,6 +294,56 @@ describe("Following discovery, reciprocity, site tags and migrations", () => {
     expect(apColJson.totalItems).toBe(0);
   });
 
+  it("decodes feed titles and never stores a non-web link from a feed", async () => {
+    await h.setMockFetch(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "https://jf.example/" || url === "https://jf.example") {
+        return new Response(
+          `<html><head><title>Tom &amp; Jerry&#39;s</title><link rel="alternate" type="application/feed+json" href="/feed.json"></head></html>`,
+          { status: 200, headers: { "content-type": "text/html" } }
+        );
+      }
+      if (url === "https://jf.example/feed.json") {
+        return Response.json({
+          version: "https://jsonfeed.org/version/1.1",
+          title: "Tom & Jerry's",
+          home_page_url: "javascript:alert(document.cookie)",
+          items: [{ id: "1", url: "javascript:alert(1)" }],
+        });
+      }
+      if (url === "https://cdata.example/feed.xml") {
+        return new Response(
+          `<rss version="2.0"><channel><title><![CDATA[Fish & <Chips>]]></title><link>javascript:alert(1)</link></channel></rss>`,
+          { status: 200, headers: { "content-type": "application/rss+xml" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const jsonRes = await h.request("/api/v1/following", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://jf.example" }),
+    });
+    expect(jsonRes.status).toBe(201);
+    const rssRes = await h.request("/api/v1/following", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ feedUrl: "https://cdata.example/feed.xml" }),
+    });
+    expect(rssRes.status).toBe(201);
+
+    const rows = await h.queryDb<{ display_name: string | null; profile_url: string | null; site_url: string | null; feed_url: string | null }>(
+      "SELECT display_name, profile_url, site_url, feed_url FROM following ORDER BY created_at ASC"
+    );
+    expect(rows.map((r) => r.display_name)).toEqual(expect.arrayContaining(["Tom & Jerry's", "Fish & <Chips>"]));
+    for (const row of rows) {
+      for (const link of [row.profile_url, row.site_url, row.feed_url]) {
+        if (link) expect(link).toMatch(/^https:\/\//);
+      }
+    }
+  });
+
   it("publishes ActivityPub & ATProto discovery tags in Sumi HTML and serves AP JSON via Accept header", async () => {
     await enableBothProtocols();
 

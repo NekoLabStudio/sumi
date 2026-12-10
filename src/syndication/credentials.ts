@@ -1,4 +1,6 @@
 import type { AppContext } from "../core/context.js";
+import { embeddedPdsCarriesBluesky } from "../pds/keys.js";
+import { fediverseCarriesMastodon } from "../activitypub/moved.js";
 import type { Database, SumiRuntime } from "../ports/index.js";
 import { bytesToBase64Url, sha256Base64Url } from "../auth/crypto.js";
 import { consumeChallenge, saveChallenge } from "../db/auth.js";
@@ -486,6 +488,8 @@ export async function listProviderSummaries(
   configuredMap: Record<SyndicationProvider, boolean>;
   bufferFreshness: BufferFreshness | null;
 }> {
+  const blueskyIsNative = await embeddedPdsCarriesBluesky(runtime.db, site.features.atprotoPds);
+  const mastodonIsNative = await fediverseCarriesMastodon(runtime.db, site.features.activitypub);
   const resolvedList = await Promise.all(
     SYNDICATION_PROVIDERS.map(async (provider) => ({
       provider,
@@ -506,8 +510,8 @@ export async function listProviderSummaries(
     const configured = resolved.source !== "none";
     configuredMap[provider] = configured;
     const hiddenByFederation =
-      (provider === "mastodon" && site.features.activitypub) ||
-      (provider === "bluesky" && site.features.atprotoPds);
+      (provider === "mastodon" && mastodonIsNative) ||
+      (provider === "bluesky" && blueskyIsNative);
     const freshness =
       provider === "buffer" && configured
         ? computeBufferFreshness(resolved.connectedAt, Date.now(), resolved.credentials)
@@ -835,8 +839,8 @@ export async function handlePutSyndicationProviderApi(c: AppContext): Promise<Re
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
   if (autoEnableTarget && rawProvider !== "buffer") {
     const blockedByFed =
-      (rawProvider === "mastodon" && site.features.activitypub) ||
-      (rawProvider === "bluesky" && site.features.atprotoPds);
+      (rawProvider === "mastodon" && (await fediverseCarriesMastodon(runtime.db, site.features.activitypub))) ||
+      (rawProvider === "bluesky" && (await embeddedPdsCarriesBluesky(runtime.db, site.features.atprotoPds)));
     if (!blockedByFed) {
       const targets = Array.from(new Set([...site.syndicationConfig.targets, rawProvider]));
       await updateSiteSettings(
@@ -981,7 +985,9 @@ export async function handleStartSyndicationOAuthApi(c: AppContext): Promise<Res
     }
 
     const redirectUri = `${siteBase}/admin/social/oauth/${rawProvider}/callback`;
-    const scopes = "read:accounts write:statuses write:media";
+    // Replies need read:search to find the post being answered on the user's server.
+    // Pixelfed only knows the coarse read/write scopes.
+    const scopes = rawProvider === "pixelfed" ? "read write" : "read:accounts read:search write:statuses write:media";
 
     const regRes = await safePublicFetch(runtime, `${instanceUrl}/api/v1/apps`, {
       method: "POST",
@@ -1147,6 +1153,13 @@ export async function handleStartSyndicationOAuthApi(c: AppContext): Promise<Res
   });
 }
 
+/** Adds `connected=<provider>` to the page the owner started from, which may already have a query. */
+function withConnectedParam(returnTo: string, provider: string): string {
+  const url = new URL(returnTo, "https://sumi.invalid");
+  url.searchParams.set("connected", provider);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 export async function handleSyndicationOAuthCallback(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
   const auth = await resolveAdminAuth(c);
@@ -1213,7 +1226,7 @@ export async function handleSyndicationOAuthCallback(c: AppContext): Promise<Res
       accountLabel,
     });
 
-    const blockedByFed = rawProvider === "mastodon" && site.features.activitypub;
+    const blockedByFed = rawProvider === "mastodon" && (await fediverseCarriesMastodon(runtime.db, site.features.activitypub));
     if (!blockedByFed) {
       const targets = Array.from(new Set([...site.syndicationConfig.targets, rawProvider]));
       await updateSiteSettings(
@@ -1226,7 +1239,7 @@ export async function handleSyndicationOAuthCallback(c: AppContext): Promise<Res
       );
     }
 
-    return c.redirect(`${pending.returnTo}?connected=${encodeURIComponent(rawProvider)}`);
+    return c.redirect(withConnectedParam(pending.returnTo, rawProvider));
   }
 
   if (rawProvider === "buffer") {
@@ -1301,7 +1314,7 @@ export async function handleSyndicationOAuthCallback(c: AppContext): Promise<Res
       accountLabel,
     });
 
-    return c.redirect(`${pending.returnTo}?connected=buffer`);
+    return c.redirect(withConnectedParam(pending.returnTo, "buffer"));
   }
 
   if (rawProvider === "flickr") {
@@ -1375,7 +1388,7 @@ export async function handleSyndicationOAuthCallback(c: AppContext): Promise<Res
       runtime.config.siteUrl ?? origin
     );
 
-    return c.redirect(`${pending.returnTo}?connected=flickr`);
+    return c.redirect(withConnectedParam(pending.returnTo, "flickr"));
   }
 
   return c.redirect("/admin/social");

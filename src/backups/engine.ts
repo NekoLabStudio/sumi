@@ -2,7 +2,7 @@ import type { Database, SumiRuntime } from "../ports/index.js";
 import { invalidateThemeCache } from "../db/themes.js";
 import { getSiteSettings } from "../db/site.js";
 import { decodeBase64ToBytes, encodeBase64Bytes } from "../github/client.js";
-import { sha256HexBytes } from "../updates/engine.js";
+import { inferMimeType } from "../media/dimensions.js";
 import { BackupError, type BackupProvider, type BackupStorageAdapter } from "./adapter.js";
 import {
   decryptBackupPayload,
@@ -17,6 +17,7 @@ import {
   GoogleDriveBackupAdapter,
   type GoogleDriveBackupTargetConfig,
 } from "./gdrive.js";
+import { readMediaBody } from "../media/body.js";
 
 export type BackupCadence = "every_6_hours" | "every_12_hours" | "daily" | "weekly" | "monthly" | "custom";
 export type BackupRetentionMode = "count" | "days" | "forever";
@@ -72,7 +73,6 @@ export interface BackupSnapshotManifest {
   includesCredentials: boolean;
   tableCounts: Record<string, number>;
   mediaCount: number;
-  mediaKeys: string[];
 }
 
 interface BackupEncryptionRow {
@@ -598,30 +598,10 @@ interface SerializedDatabaseSnapshot {
   siteTitle: string;
   includesCredentials: boolean;
   tables: Record<string, Array<Record<string, unknown>>>;
-  mediaMeta: Array<{ key: string; contentType: string; size: number; sha256?: string }>;
+  /** Media files in the site's store when the snapshot was taken; each is stored encrypted as `<key>.enc`. */
+  mediaMeta: Array<{ key: string; size: number }>;
 }
 
-async function readStreamBytes(body: ReadableStream<Uint8Array> | Uint8Array): Promise<Uint8Array> {
-  if (body instanceof Uint8Array) return body;
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return merged;
-}
 
 async function buildSnapshotPayload(
   runtime: SumiRuntime,
@@ -657,22 +637,9 @@ async function buildSnapshotPayload(
     tableCounts[table] = rows.length;
   }
 
-  const mediaMeta: Array<{ key: string; contentType: string; size: number; sha256?: string }> = [];
-  if (runtime.media?.list) {
-    const listed = await runtime.media.list();
-    for (const item of listed) {
-      const obj = await runtime.media.get(item.key);
-      if (!obj) continue;
-      const bytes = await readStreamBytes(obj.body);
-      const sha256 = await sha256HexBytes(bytes);
-      mediaMeta.push({
-        key: item.key,
-        contentType: obj.contentType || "application/octet-stream",
-        size: obj.size,
-        sha256,
-      });
-    }
-  }
+  const mediaMeta = runtime.media?.list
+    ? (await runtime.media.list("media/")).map((item) => ({ key: item.key.replace(/^\/+/, ""), size: item.size }))
+    : [];
 
   return {
     payload: {
@@ -687,6 +654,11 @@ async function buildSnapshotPayload(
     },
     tableCounts,
   };
+}
+
+/** Where a media file lives in the backup target: its own key plus `.enc`. */
+function encryptedMediaKey(key: string): string {
+  return `${key.replace(/^\/+/, "")}.enc`;
 }
 
 function makeSnapshotId(nowIso: string): string {
@@ -857,18 +829,21 @@ export async function runBackupForProvider(
       origin: options.origin,
     });
 
-    // 1. Sync media incrementally (skip objects already uploaded to the backup target)
+    // 1. Sync media incrementally: each file is encrypted once and skipped on later runs
     let uploadedMedia = 0;
     if (runtime.media && payload.mediaMeta.length > 0) {
-      const existingRemote = await adapter.listObjects("media/");
-      const existingKeys = new Set(existingRemote.map((e) => e.key));
+      const existingKeys = new Set((await adapter.listObjects("media/")).map((e) => e.key));
       for (const item of payload.mediaMeta) {
-        const remoteKey = `media/${item.key.replace(/^\/+/, "")}`;
+        const remoteKey = encryptedMediaKey(item.key);
         if (existingKeys.has(remoteKey)) continue;
         const loaded = await runtime.media.get(item.key);
         if (!loaded) continue;
-        const bytes = await readStreamBytes(loaded.body);
-        await adapter.putObject(remoteKey, bytes, item.contentType);
+        const encryptedMedia = await encryptBackupPayload(
+          await readMediaBody(loaded.body),
+          encryption.publicKeyJwk,
+          encryption.keyFingerprint
+        );
+        await adapter.putObject(remoteKey, encryptedMedia, "application/octet-stream");
         uploadedMedia += 1;
       }
     }
@@ -876,7 +851,7 @@ export async function runBackupForProvider(
     // 2. Encrypt full database snapshot with asymmetric P-256 public key
     const plaintext = new TextEncoder().encode(JSON.stringify(payload));
     const encrypted = await encryptBackupPayload(plaintext, encryption.publicKeyJwk, encryption.keyFingerprint);
-    await adapter.putObject(`snapshots/${snapshotId}/database.enc`, encrypted, "application/json");
+    await adapter.putObject(`snapshots/${snapshotId}/database.enc`, encrypted, "application/octet-stream");
 
     // 3. Upload unencrypted snapshot manifest for browsing and restore
     const manifest: BackupSnapshotManifest = {
@@ -889,7 +864,6 @@ export async function runBackupForProvider(
       includesCredentials: payload.includesCredentials,
       tableCounts,
       mediaCount: payload.mediaMeta.length,
-      mediaKeys: payload.mediaMeta.map((m) => m.key),
     };
     await adapter.putObject(
       `snapshots/${snapshotId}/manifest.json`,
@@ -942,8 +916,10 @@ export interface RestoreBackupResult {
 async function applyDecryptedSnapshot(
   runtime: SumiRuntime,
   snapshot: SerializedDatabaseSnapshot,
-  adapter?: BackupStorageAdapter
+  media?: { adapter: BackupStorageAdapter; recoveryKey: string }
 ): Promise<RestoreBackupResult> {
+  const adapter = media?.adapter;
+  const recoveryKey = media?.recoveryKey;
   if (snapshot.version !== 1 || !snapshot.tables || typeof snapshot.tables !== "object") {
     throw new BackupError("Unsupported backup snapshot format.", 400, "invalid_snapshot");
   }
@@ -996,30 +972,26 @@ async function applyDecryptedSnapshot(
   }
 
   let restoredMedia = 0;
-  if (adapter && runtime.media && Array.isArray(snapshot.mediaMeta)) {
+  if (adapter && recoveryKey && runtime.media && Array.isArray(snapshot.mediaMeta)) {
+    // Media keys are unique per upload, so a file already in the store is the same file
+    const localKeys = new Set(runtime.media.list ? (await runtime.media.list("media/")).map((o) => o.key) : []);
+    const contentTypes = new Map(
+      (await runtime.db.query<{ r2_key: string; content_type: string }>("SELECT r2_key, content_type FROM media")).map(
+        (row) => [row.r2_key.replace(/^\/+/, ""), row.content_type]
+      )
+    );
     for (const item of snapshot.mediaMeta) {
-      if (!item.key || item.key.includes("..")) continue;
-      const existing = await runtime.media.get(item.key);
-      if (existing) {
-        if (!item.sha256) continue;
-        const existingHash = await sha256HexBytes(await readStreamBytes(existing.body));
-        if (existingHash === item.sha256) continue;
+      const key = typeof item.key === "string" ? item.key.replace(/^\/+/, "") : "";
+      if (!key.startsWith("media/") || key.includes("..") || localKeys.has(key)) continue;
+      const encryptedMedia = await adapter.getObject(encryptedMediaKey(key));
+      if (!encryptedMedia) continue;
+      let bytes: Uint8Array;
+      try {
+        bytes = await decryptBackupPayload(encryptedMedia, recoveryKey);
+      } catch {
+        throw new BackupError(`Backup media '${key}' could not be decrypted. Restore aborted.`, 400, "media_decrypt_failed");
       }
-      const remoteBytes = await adapter.getObject(`media/${item.key.replace(/^\/+/, "")}`);
-      if (!remoteBytes) continue;
-      if (item.sha256) {
-        const remoteHash = await sha256HexBytes(remoteBytes);
-        if (remoteHash !== item.sha256) {
-          throw new BackupError(
-            `Backup media integrity check failed for '${item.key}'. Restore aborted.`,
-            400,
-            "media_hash_mismatch"
-          );
-        }
-      }
-      await runtime.media.put(item.key, remoteBytes, {
-        contentType: item.contentType || "application/octet-stream",
-      });
+      await runtime.media.put(key, bytes, { contentType: contentTypes.get(key) ?? inferMimeType(key) });
       restoredMedia += 1;
     }
   }
@@ -1053,7 +1025,7 @@ export async function restoreBackupFromProvider(
   if (snapshot.snapshotId !== snapshotId) {
     throw new BackupError("Snapshot ID inside encrypted archive does not match requested snapshot.", 400, "snapshot_id_mismatch");
   }
-  return applyDecryptedSnapshot(runtime, snapshot, adapter);
+  return applyDecryptedSnapshot(runtime, snapshot, { adapter, recoveryKey });
 }
 
 export async function exportEncryptedSnapshotBytes(

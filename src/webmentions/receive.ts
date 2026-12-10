@@ -2,7 +2,7 @@ import type { AppContext } from "../core/context.js";
 import { getPostByUrlPath } from "../db/posts.js";
 import { getSiteSettings } from "../db/site.js";
 import { enqueueJob } from "../db/jobs.js";
-import { checkAuthRateLimit, recordAuthFailure } from "../db/auth.js";
+import { claimAuthAttempt } from "../db/auth.js";
 import { clientIp } from "../auth/middleware.js";
 import { registerJobHandler } from "../jobs/runner.js";
 import { safeHttpUrl, stripHtmlTagsStrict } from "../content/safe-html.js";
@@ -196,11 +196,10 @@ export async function handleReceiveWebmention(c: AppContext): Promise<Response> 
 
   const ip = clientIp(c);
   const rateKey = `webmention:ip:${ip}`;
-  const rate = await checkAuthRateLimit(runtime.db, rateKey);
+  const rate = await claimAuthAttempt(runtime.db, rateKey, 30);
   if (!rate.allowed) {
     return c.json({ error: "rate_limited", message: "Too many webmentions. Try again later." }, 429);
   }
-  await recordAuthFailure(runtime.db, rateKey, Date.now(), 30);
 
   let source = "";
   let target = "";

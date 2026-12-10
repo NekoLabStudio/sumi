@@ -1,6 +1,6 @@
 import type { AppContext } from "../core/context.js";
 import { consumeChallenge, saveChallenge } from "../db/auth.js";
-import { resolveAuth } from "../auth/middleware.js";
+import { resolveAdminAuth, resolveAuth } from "../auth/middleware.js";
 import { BackupError } from "./adapter.js";
 import {
   deleteBackupTarget,
@@ -171,7 +171,7 @@ export async function handleDownloadEncryptedSnapshotApi(c: AppContext): Promise
     return new Response(buf, {
       status: 200,
       headers: {
-        "content-type": "application/json",
+        "content-type": "application/octet-stream",
         "content-disposition": `attachment; filename="sumi-snapshot-${snapshotId}.enc"`,
         "cache-control": "no-store",
       },
@@ -184,14 +184,16 @@ export async function handleDownloadEncryptedSnapshotApi(c: AppContext): Promise
 export async function handleRestoreEncryptedUploadApi(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
   try {
-    const body = (await c.req.json()) as { snapshot?: string; recoveryKey?: string };
-    if (!body.snapshot || !body.recoveryKey) {
-      return c.json({ error: "invalid_request", message: "snapshot and recoveryKey are required." }, 400);
+    const form = await c.req.parseBody();
+    const snapshot = form.snapshot;
+    const recoveryKey = typeof form.recoveryKey === "string" ? form.recoveryKey.trim() : "";
+    if (!(snapshot instanceof File) || !recoveryKey) {
+      return c.json({ error: "invalid_request", message: "Choose a snapshot file and enter your recovery key." }, 400);
     }
     const result = await restoreBackupFromEncryptedBytes(
       runtime,
-      new TextEncoder().encode(body.snapshot),
-      body.recoveryKey
+      new Uint8Array(await snapshot.arrayBuffer()),
+      recoveryKey
     );
     return c.json(result);
   } catch (error) {
@@ -242,9 +244,11 @@ export async function handleStartGoogleDriveOAuthApi(c: AppContext): Promise<Res
 
 export async function handleGoogleDriveOAuthCallback(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
-  const auth = await resolveAuth(c);
-  if (!auth || !auth.scopes.includes("admin")) {
-    return c.redirect("/admin/login?next=/admin/settings", 302);
+  const auth = await resolveAdminAuth(c);
+  if (!auth) {
+    // Come back to this callback after signing in so the connection still completes
+    const url = new URL(c.req.url);
+    return c.redirect(`/admin/login?returnTo=${encodeURIComponent(url.pathname + url.search)}`, 302);
   }
 
   const errorParam = c.req.query("error");

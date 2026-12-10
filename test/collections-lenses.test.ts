@@ -194,6 +194,16 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     expect(exportJson.files.some((f) => f.path === `content/collections/wishlist/${item1.slug}.md`)).toBe(true);
     const sumiJsonFile = exportJson.files.find((f) => f.path === "sumi.json");
     expect(sumiJsonFile?.content).toContain('"wishlist"');
+
+    // Anything other than a full item is a plain error, never shown as "already reserved"
+    await h.executeDb("DROP TABLE collection_reservations");
+    const broken = await h.request("/_sumi/collections/wishlist/reservations", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ slug: item2.slug, name: "Someone" }),
+    });
+    expect(broken.status).toBe(500);
+    expect(await broken.json()).toEqual({ error: "server_error", message: "Could not reserve this item. Please try again." });
   });
 
   it("keeps lens_only feeds out of ActivityPub/ATProto follows, promotes/demotes cleanly, and syncs Lenses", async () => {

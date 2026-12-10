@@ -1,3 +1,4 @@
+import { decodeHTML } from "entities";
 import type { SumiRuntime } from "../ports/index.js";
 import { getPostById } from "../db/posts.js";
 import { getSiteSettings } from "../db/site.js";
@@ -19,7 +20,7 @@ export function extractExternalLinks(html: string, siteUrl: string): string[] {
   const regex = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>/gi;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(html)) !== null) {
-    const raw = match[1]!;
+    const raw = decodeHTML(match[1]!);
     if (!/^https?:\/\//i.test(raw)) continue;
     try {
       const parsed = new URL(raw);
@@ -63,7 +64,7 @@ export function parseHtmlWebmentionEndpoint(html: string, baseUrl: string): stri
     const hrefMatch = /\bhref\s*=\s*["']([^"']*)["']/i.exec(tag);
     if (!hrefMatch) continue;
     try {
-      return new URL(hrefMatch[1]!, baseUrl).toString();
+      return new URL(decodeHTML(hrefMatch[1]!), baseUrl).toString();
     } catch {
       return null;
     }
@@ -86,8 +87,10 @@ export async function discoverWebmentionEndpoint(
     { timeoutMs: 10_000, maxRedirects: 4 }
   );
   if (!res.ok) return null;
+  // Relative endpoints resolve against the page actually served, after any redirects
+  const pageUrl = res.url || targetUrl;
 
-  const fromHeader = parseLinkHeaderWebmention(res.headers.get("link"), targetUrl);
+  const fromHeader = parseLinkHeaderWebmention(res.headers.get("link"), pageUrl);
   if (fromHeader) return isSafePublicUrl(fromHeader) ? fromHeader : null;
 
   const contentType = res.headers.get("content-type") ?? "";
@@ -96,7 +99,7 @@ export async function discoverWebmentionEndpoint(
   }
 
   const html = await readResponseTextWithLimit(res, 1024 * 1024);
-  const endpoint = parseHtmlWebmentionEndpoint(html, targetUrl);
+  const endpoint = parseHtmlWebmentionEndpoint(html, pageUrl);
   return endpoint && isSafePublicUrl(endpoint) ? endpoint : null;
 }
 

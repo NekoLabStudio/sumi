@@ -537,3 +537,30 @@ describe("Sumi CLI: theme dev tooling and remote site management", () => {
     expect(idx).toContain("<!-- newest-first -->\n- [Sumi 3.0.0](/upgrading/3.0.0/)\n- [Sumi 2.4.1](/upgrading/2.4.1/)");
   });
 });
+
+describe("Cloudflare Worker self-update", () => {
+  it("uploads with the same compatibility settings as wrangler.jsonc", async () => {
+    const { CLOUDFLARE_COMPATIBILITY_DATE } = await import("../src/updates/engine.js");
+    const wrangler = await readFile(join(import.meta.dirname, "..", "wrangler.jsonc"), "utf8");
+    expect(wrangler).toContain(`"compatibility_date": "${CLOUDFLARE_COMPATIBILITY_DATE}"`);
+    expect(wrangler).toContain(`"compatibility_flags": ["nodejs_compat"]`);
+  });
+});
+
+describe("sumi deploy", () => {
+  it("deploys without R2 from a config Wrangler resolves like the original", async () => {
+    const { writeDeployConfigWithoutR2 } = await import("../src/cli/deploy.js");
+    const project = await mkdtemp(join(tmpdir(), "sumi-deploy-"));
+    try {
+      await copyFile(join(import.meta.dirname, "..", "wrangler.jsonc"), join(project, "wrangler.jsonc"));
+      const configPath = await writeDeployConfigWithoutR2(project);
+      const config = JSON.parse(await readFile(configPath, "utf8")) as { main: string; r2_buckets?: unknown };
+      expect(config.r2_buckets).toBeUndefined();
+      // Wrangler resolves `main` from the config file's folder, which must be the project
+      expect(join(configPath, "..")).toBe(project);
+      expect(config.main).toBe("src/index.ts");
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
+  });
+});

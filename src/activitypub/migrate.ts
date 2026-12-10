@@ -428,7 +428,9 @@ async function fetchMastodonApiStatuses(
   const followingHandles: string[] = [];
   const seenFollows = new Set<string>();
   let nextFollowUrl: string | null = `${base}/api/v1/accounts/${encodeURIComponent(acct.id)}/following?limit=80`;
-  for (let page = 0; page < 15 && nextFollowUrl; page++) {
+  const visitedFollowPages = new Set<string>();
+  while (nextFollowUrl && !visitedFollowPages.has(nextFollowUrl)) {
+    visitedFollowPages.add(nextFollowUrl);
     // Only follow pagination links on the exact same origin so Bearer tokens can never be exfiltrated
     let validatedNext: URL | null = null;
     try {

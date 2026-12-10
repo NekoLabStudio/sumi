@@ -171,6 +171,45 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
     expect(listed.records[0]?.value.text).toBe("Hello from Sumi embedded PDS!");
   });
 
+  it("keeps every record when several writes arrive at once", async () => {
+    const sessRes = await h.request("/xrpc/com.atproto.server.createSession", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ identifier: "example.test", password: token }),
+    });
+    const sess = (await sessRes.json()) as { did: string; accessJwt: string };
+    const auth = { authorization: `Bearer ${sess.accessJwt}`, "content-type": "application/json" };
+
+    const writes = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        h.request("/xrpc/com.atproto.repo.createRecord", {
+          method: "POST",
+          headers: auth,
+          body: JSON.stringify({
+            repo: sess.did,
+            collection: "app.bsky.feed.like",
+            record: {
+              subject: { uri: `at://did:plc:other/app.bsky.feed.post/${i}`, cid: "bafyreigh2akiscaildc" },
+              createdAt: "2026-12-01T10:00:00.000Z",
+            },
+          }),
+        })
+      )
+    );
+    expect(writes.map((r) => r.status)).toEqual([200, 200, 200, 200, 200, 200]);
+
+    // The signed repository itself (not just the records table) must hold all six likes
+    const car = new Uint8Array(await (await h.request(`/xrpc/com.atproto.sync.getRepo?did=${encodeURIComponent(sess.did)}`)).arrayBuffer());
+    await h.executeDb("DELETE FROM pds_records");
+    const importRes = await h.request("/xrpc/com.atproto.repo.importRepo", {
+      method: "POST",
+      headers: { authorization: `Bearer ${sess.accessJwt}`, "content-type": "application/vnd.ipld.car" },
+      body: car.slice().buffer,
+    });
+    const imported = (await importRes.json()) as { importedRecords: number };
+    expect(imported.importedRecords).toBe(8); // profile + publication + six likes
+  });
+
   it("publishes both app.bsky.feed.post (title + link) and site.standard.document for titled articles, and full note + blob for untitled photo notes", async () => {
     // 1. Titled long-form article
     const articleRes = await h.request("/api/v1/posts", {
@@ -611,5 +650,49 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
     });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { message: string }).message).toContain("different account");
+  });
+
+  it("tells a move to another PDS apart from a plain deactivation", async () => {
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ pdsConfig: { did: "did:plc:movingout" } }),
+    });
+    let pdsEndpoint = "https://example.test";
+    await h.setMockFetch(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://plc.directory/did%3Aplc%3Amovingout") {
+        return Response.json({
+          id: "did:plc:movingout",
+          service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: pdsEndpoint }],
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    const sess = await h.request("/auth/session", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    const cookie = sess.headers.get("set-cookie")!.split(";")[0]!;
+    const badge = async () => {
+      const html = await (await h.request("/admin/social", { headers: { cookie } })).text();
+      return /<span class="badge badge-warn" style="margin-left:8px">([^<]+)<\/span>/.exec(html)?.[1] ?? null;
+    };
+    const call = (method: string) =>
+      h.request(`/xrpc/com.atproto.server.${method}`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+
+    // Deactivated from an app while the DID still points here
+    expect((await call("deactivateAccount")).status).toBe(200);
+    expect(await badge()).toBe("Deactivated");
+
+    expect((await call("activateAccount")).status).toBe(200);
+    expect(await badge()).toBeNull();
+
+    // The new PDS deactivates this one once the DID points to it
+    pdsEndpoint = "https://pds.elsewhere.example";
+    expect((await call("deactivateAccount")).status).toBe(200);
+    expect(await badge()).toBe("Moved");
+    await h.setMockFetch(null);
   });
 });

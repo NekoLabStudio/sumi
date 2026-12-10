@@ -1,6 +1,6 @@
 import type { SumiRuntime } from "../ports/index.js";
 import { getSiteSettings, type SiteSettings } from "../db/site.js";
-import { ensurePdsAccount } from "../pds/keys.js";
+import { ensurePdsAccount, type PdsAccount } from "../pds/keys.js";
 import { applyRepoWrites } from "../pds/repo.js";
 import { sendActivityPubFollow, sendActivityPubUndoFollow } from "../activitypub/federation.js";
 import {
@@ -8,6 +8,7 @@ import {
   findFollowingByUrl,
   getFollowingById,
   getFollowingByTarget,
+  listFollowing,
   upsertFollowing,
   type FollowingRecord,
   type FollowingRole,
@@ -33,6 +34,54 @@ export interface FollowRequestInput {
   source?: FollowingSource;
 }
 
+/** The repo's follow record for `did`, reusing one already there (from an imported repo, say). */
+async function writeAtprotoFollowRecord(
+  runtime: SumiRuntime,
+  site: SiteSettings,
+  account: PdsAccount,
+  did: string
+): Promise<string | null> {
+  const existingRecs = await runtime.db.query<{ rkey: string; value_json: string }>(
+    "SELECT rkey, value_json FROM pds_records WHERE collection = 'app.bsky.graph.follow'"
+  );
+  for (const row of existingRecs) {
+    try {
+      if ((JSON.parse(row.value_json) as { subject?: string }).subject === did) return row.rkey;
+    } catch {
+      // ignore
+    }
+  }
+  const commit = await applyRepoWrites(
+    runtime,
+    account,
+    [
+      {
+        action: "create",
+        collection: "app.bsky.graph.follow",
+        record: { $type: "app.bsky.graph.follow", subject: did, createdAt: new Date().toISOString() },
+      },
+    ],
+    site
+  );
+  return commit.results[0]?.rkey ?? null;
+}
+
+/**
+ * Writes the follow records for Bluesky accounts followed while the embedded
+ * PDS wasn't live yet (before a migration's cutover). Call once it goes live.
+ */
+export async function writePendingAtprotoFollows(runtime: SumiRuntime, site: SiteSettings, fallbackOrigin: string): Promise<number> {
+  if (!site.features.atprotoPds) return 0;
+  const account = await ensurePdsAccount(runtime.db, site, fallbackOrigin);
+  if (!account.active) return 0;
+  const pending = (await listFollowing(runtime.db, { kind: "atproto" })).filter((f) => !f.rkey && f.status === "active");
+  for (const follow of pending) {
+    const rkey = await writeAtprotoFollowRecord(runtime, site, account, follow.targetId);
+    if (rkey) await upsertFollowing(runtime.db, { kind: "atproto", targetId: follow.targetId, rkey, status: follow.status, source: follow.source });
+  }
+  return pending.length;
+}
+
 async function applyAtprotoFollow(
   runtime: SumiRuntime,
   site: SiteSettings,
@@ -45,42 +94,8 @@ async function applyAtprotoFollow(
   const account = await ensurePdsAccount(runtime.db, site, fallbackOrigin);
 
   let rkey = existing?.rkey ?? null;
-  if (!rkey) {
-    // Check if an app.bsky.graph.follow record for this DID already exists in pds_records
-    const existingRecs = await runtime.db.query<{ rkey: string; value_json: string }>(
-      "SELECT rkey, value_json FROM pds_records WHERE collection = 'app.bsky.graph.follow'"
-    );
-    for (const row of existingRecs) {
-      try {
-        const parsed = JSON.parse(row.value_json) as { subject?: string };
-        if (parsed.subject === target.targetId) {
-          rkey = row.rkey;
-          break;
-        }
-      } catch {
-        // ignore
-      }
-    }
-  }
-
   if (!rkey && account.active) {
-    const commit = await applyRepoWrites(
-      runtime,
-      account,
-      [
-        {
-          action: "create",
-          collection: "app.bsky.graph.follow",
-          record: {
-            $type: "app.bsky.graph.follow",
-            subject: target.targetId,
-            createdAt: new Date().toISOString(),
-          },
-        },
-      ],
-      site
-    );
-    rkey = commit.results[0]?.rkey ?? null;
+    rkey = await writeAtprotoFollowRecord(runtime, site, account, target.targetId);
   }
 
   return upsertFollowing(runtime.db, {

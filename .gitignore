@@ -4,6 +4,7 @@ dist/
 data/
 .wrangler/
 .dev.vars
+.sumi-wrangler-*.json
 .env
 .env.*
 !.env.example

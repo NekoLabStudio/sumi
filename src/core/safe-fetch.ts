@@ -206,6 +206,12 @@ export async function safePublicFetch(
       ...(signal ? { signal } : {}),
     });
 
+    // Callers resolve relative links against res.url, so it must name the hop actually fetched
+    // (a runtime's or mock's Response may leave it empty)
+    if (res.url !== validated.toString()) {
+      Object.defineProperty(res, "url", { value: validated.toString() });
+    }
+
     const isRedirect = res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308;
     if (!isRedirect) {
       return res;

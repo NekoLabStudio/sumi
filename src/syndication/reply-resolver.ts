@@ -49,9 +49,16 @@ export function parseBskyPostUrl(
   }
 }
 
+/** XRPC answers a missing handle or record with 400 (with an error name) rather than 404. */
+function isNotFound(status: number): boolean {
+  return status === 400 || status === 404;
+}
+
 /**
  * Resolves a Bluesky post URL or AT URI into `{ root, parent }` strong refs for threaded replies.
- * Uses explicit `replyTarget` fields when present; otherwise resolves via XRPC.
+ * Uses explicit `replyTarget` fields when present; otherwise resolves via XRPC. Returns null when
+ * the target isn't a Bluesky post that exists, and throws when the lookup itself fails so the
+ * reply is retried rather than posted without its thread.
  */
 export async function resolveBskyReplyRefs(
   runtime: SumiRuntime,
@@ -81,7 +88,8 @@ export async function resolveBskyReplyRefs(
       `${base}/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(repoDid)}`,
       { headers }
     );
-    if (!handleRes.ok) return null;
+    if (isNotFound(handleRes.status)) return null;
+    if (!handleRes.ok) throw new Error(`Bluesky could not resolve ${repoDid} (${handleRes.status}).`);
     const handleJson = (await handleRes.json()) as { did?: string };
     if (!handleJson.did) return null;
     repoDid = handleJson.did;
@@ -91,7 +99,8 @@ export async function resolveBskyReplyRefs(
     `${base}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(repoDid)}&collection=${encodeURIComponent(parsed.collection)}&rkey=${encodeURIComponent(parsed.rkey)}`,
     { headers }
   );
-  if (!recRes.ok) return null;
+  if (isNotFound(recRes.status)) return null;
+  if (!recRes.ok) throw new Error(`Bluesky could not load the post being replied to (${recRes.status}).`);
   const recJson = (await recRes.json()) as {
     uri?: string;
     cid?: string;

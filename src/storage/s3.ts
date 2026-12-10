@@ -1,5 +1,4 @@
 import type { MediaObject, MediaRange, MediaStore } from "../ports/index.js";
-import { isSafePublicUrl } from "../core/safe-fetch.js";
 
 export interface S3ClientConfig {
   endpoint: string;
@@ -7,7 +6,6 @@ export interface S3ClientConfig {
   region: string;
   accessKeyId: string;
   secretAccessKey: string;
-  allowPrivateEndpoint?: boolean;
 }
 
 export interface S3ListEntry {
@@ -54,12 +52,17 @@ function encodeRfc3986(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function buildCanonicalQueryString(url: URL): string {
   const entries: Array<[string, string]> = [];
   url.searchParams.forEach((value, key) => {
     entries.push([encodeRfc3986(key), encodeRfc3986(value)]);
   });
-  entries.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+  // SigV4 sorts by code point, not by locale
+  entries.sort((a, b) => (a[0] === b[0] ? compareCodePoints(a[1], b[1]) : compareCodePoints(a[0], b[0])));
   return entries.map(([k, v]) => `${k}=${v}`).join("&");
 }
 
@@ -117,9 +120,7 @@ export class S3Client {
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
       throw new Error("S3 endpoint must use http:// or https://.");
     }
-    if (!cfg.allowPrivateEndpoint && !isSafePublicUrl(cleanEndpoint)) {
-      throw new Error("S3 endpoint cannot point to a private, loopback or metadata address.");
-    }
+    // Endpoints come from the operator or the site owner, and self-hosted storage (MinIO on a NAS) is often private
     this.cfg = {
       ...cfg,
       endpoint: cleanEndpoint,
@@ -275,7 +276,8 @@ export class S3Client {
     let continuationToken: string | null = null;
     const cleanedPrefix = prefix.replace(/^\/+/, "");
 
-    for (let page = 0; page < 50; page += 1) {
+    // Callers such as backups need every key, so page until the bucket says it's done
+    for (;;) {
       const query: Record<string, string> = {
         "list-type": "2",
         "max-keys": "1000",
@@ -293,7 +295,7 @@ export class S3Client {
       const xml = await res.text();
       const parsed = parseListObjectsV2Xml(xml);
       results.push(...parsed.entries);
-      if (!parsed.isTruncated || !parsed.nextContinuationToken) {
+      if (!parsed.isTruncated || !parsed.nextContinuationToken || parsed.nextContinuationToken === continuationToken) {
         break;
       }
       continuationToken = parsed.nextContinuationToken;

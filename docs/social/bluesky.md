@@ -30,3 +30,7 @@ Expand **Move an existing Bluesky account here** in `/admin/social` and follow t
 2. Paste the confirmation code from Bluesky's email and click **Finish transfer**. Sumi preserves your existing PLC recovery keys, re-signs your repository head with Sumi's signing key, activates your account on your site, deactivates the old PDS and notifies the Bluesky relay.
 
 > **Note:** Bluesky requires your main account password (not an app password) to authorise a PDS transfer. Sumi uses it only for the migration session and never stores it. Enable media storage (R2 or local disk) before migrating an account with images or videos. Once migrated, Sumi proxies `app.bsky.*` and `chat.bsky.*` requests so you can sign directly into `bsky.app` with your own PDS, and implements full migrate-out endpoints (`getServiceAuth`, `signPlcOperation` and paginated `listBlobs`) so you can leave for another PDS at any time.
+
+## Moving your account somewhere else
+
+If you move your Bluesky account from Sumi to another PDS, the new PDS switches off your account on your site and Sumi stops publishing to Bluesky itself. To keep sharing new posts there, connect Bluesky under cross-posting in `/admin/social` with your handle and an app password from your new PDS.

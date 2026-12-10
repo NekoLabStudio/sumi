@@ -2,6 +2,7 @@ import { readResponseBytesWithLimit, safePublicFetch } from "../core/safe-fetch.
 import { escapeRawHtmlInMarkdown } from "../content/markdown.js";
 import type { SumiRuntime } from "../ports/index.js";
 import type { AppContext } from "../core/context.js";
+import { writePendingAtprotoFollows } from "../following/service.js";
 import { getSiteSettings, stripWwwPrefix, updateSiteSettings, type SiteSettings } from "../db/site.js";
 import { createPost, mergePostSyndication, type PostPhoto, type PostVideo } from "../db/posts.js";
 import { deleteChallenge, peekChallenge, saveChallenge } from "../db/auth.js";
@@ -9,7 +10,7 @@ import { sha256Hex } from "../auth/crypto.js";
 import { extensionForMime, isImageMime, normalizeMimeType, sniffMimeType } from "../media/dimensions.js";
 import { MediaStorageConfirmationRequiredError, storeSiteMedia } from "../media/store.js";
 import { MigrationDedupeIndex } from "../content/migration-dedupe.js";
-import { ensurePdsAccount, importP256SigningKey, type PdsAccount } from "./keys.js";
+import { embeddedPdsActivityStatements, ensurePdsAccount, importP256SigningKey, type PdsAccount } from "./keys.js";
 import { getPdsBlob } from "./blobs.js";
 import {
   announcePdsAccountToRelay,
@@ -195,6 +196,27 @@ export async function resolveOldPdsUrl(
   }
 
   return "https://bsky.social";
+}
+
+/**
+ * Whether a did:plc account's DID document now names a PDS other than this site, as it does once
+ * the account has moved away. False when it can't be checked.
+ */
+export async function didPointsToAnotherPds(runtime: SumiRuntime, did: string, selfSiteUrl: string): Promise<boolean> {
+  if (!did.startsWith("did:plc:")) return false;
+  try {
+    const res = await runtime.fetch(`https://plc.directory/${encodeURIComponent(did)}`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return false;
+    const endpoint = extractPdsEndpointFromDidDoc(
+      (await res.json()) as { service?: Array<{ id?: string; type?: string; serviceEndpoint?: string }> }
+    );
+    return Boolean(endpoint) && !isSelfHost(normalizedHostFromUrl(endpoint!), normalizedHostFromUrl(selfSiteUrl));
+  } catch {
+    return false;
+  }
 }
 
 async function loginOldPds(
@@ -928,9 +950,7 @@ export async function migrateFromBlueskyPds(
     "SELECT value FROM kv_store WHERE key = 'pds:active'"
   );
   if (switchingDid || !previousAccount || !activeRow) {
-    await runtime.db.execute(
-      "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES ('pds:active', 'false', NULL)"
-    );
+    await runtime.db.batch(embeddedPdsActivityStatements("transfer"));
   }
 
   if (switchingDid) {
@@ -969,19 +989,22 @@ export async function migrateFromBlueskyPds(
   }
 
   // 2. Discover all blobs on old PDS and pull missing ones in safe resumable batches
+  // The transfer is only offered once every blob is here, so the list itself must be complete
   const allBlobCids: string[] = [];
   let cursor: string | undefined;
-  for (let page = 0; page < 20; page++) {
+  for (;;) {
     const qs = new URLSearchParams({ did: session.did, limit: "500" });
     if (cursor) qs.set("cursor", cursor);
     const listRes = await safePublicFetch(runtime, `${base}/xrpc/com.atproto.sync.listBlobs?${qs.toString()}`, {
       headers: { authorization: `Bearer ${session.accessJwt}` },
     });
-    if (!listRes.ok) break;
+    if (!listRes.ok) {
+      throw new Error(`Could not list the media on your old PDS (${listRes.status}). Try again in a moment.`);
+    }
     const listJson = (await listRes.json()) as { cids?: string[]; cursor?: string };
     const cids = listJson.cids ?? [];
     for (const cid of cids) allBlobCids.push(cid);
-    if (!listJson.cursor || cids.length === 0) break;
+    if (!listJson.cursor || cids.length === 0 || listJson.cursor === cursor) break;
     cursor = listJson.cursor;
   }
 
@@ -1332,10 +1355,7 @@ export async function completeBlueskyPlcCutover(
   // so our activation always wins after the old PDS emits deactivated and
   // reaches relays that finish connecting after requestCrawl.
   await runtime.db.batch([
-    {
-      sql: "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES ('pds:active', 'true', NULL)",
-      params: [],
-    },
+    ...embeddedPdsActivityStatements("active"),
     {
       sql: "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES ('pds:announced_v2', 'true', NULL)",
       params: [],
@@ -1364,6 +1384,8 @@ export async function completeBlueskyPlcCutover(
   } catch {
     // Non-fatal: cutover already succeeded
   }
+  // Bluesky accounts followed from Sumi during the migration join the now-live repo
+  await writePendingAtprotoFollows(runtime, site, options.fallbackOrigin).catch(() => {});
 
   const refreshedAccount = await ensurePdsAccount(runtime.db, site, options.fallbackOrigin);
   await announcePdsAccountToRelay(runtime, site, refreshedAccount, { scheduleFollowUp: true });

@@ -15,7 +15,15 @@ import { runScheduledRepliesSyncIfDue } from "../syndication/replies-sync.js";
 import { runScheduledUpdateCheckIfDue } from "../updates/engine.js";
 
 export type JobHandler = (job: JobRecord, runtime: SumiRuntime) => Promise<void>;
-export type PostPublishedHook = (post: PostRecord, runtime: SumiRuntime) => Promise<void>;
+/**
+ * `firstPublish` is false when an already published post is edited. Federation
+ * sends edits as updates, but nothing should be announced afresh because of one.
+ */
+export interface PostPublishChange {
+  firstPublish: boolean;
+}
+
+export type PostPublishedHook = (post: PostRecord, runtime: SumiRuntime, change: PostPublishChange) => Promise<void>;
 export type PostDeletedHook = (post: PostRecord, runtime: SumiRuntime) => Promise<void>;
 
 const handlers = new Map<string, JobHandler>();
@@ -38,10 +46,14 @@ export function registerPostDeletedHook(hook: PostDeletedHook): void {
   }
 }
 
-export async function triggerPostPublishedHooks(post: PostRecord, runtime: SumiRuntime): Promise<void> {
+export async function triggerPostPublishedHooks(
+  post: PostRecord,
+  runtime: SumiRuntime,
+  change: PostPublishChange
+): Promise<void> {
   for (const hook of publishedHooks) {
     try {
-      await hook(post, runtime);
+      await hook(post, runtime, change);
     } catch {
       // Hooks enqueue work or handle their own errors; never fail a publish response.
     }
@@ -119,7 +131,7 @@ async function runScheduledTasksInternal(
 
   const publishedPosts = await publishDueScheduledPosts(runtime.db, nowIso);
   for (const post of publishedPosts) {
-    await triggerPostPublishedHooks(post, runtime);
+    await triggerPostPublishedHooks(post, runtime, { firstPublish: true });
   }
 
   try {

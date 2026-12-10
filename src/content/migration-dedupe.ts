@@ -1,5 +1,5 @@
 import type { Database } from "../ports/index.js";
-import { listPosts, type PostRecord } from "../db/posts.js";
+import { listAllPosts, type PostRecord } from "../db/posts.js";
 import { htmlToPlainText } from "../syndication/text.js";
 
 function normalizePathname(rawPath: string): string {
@@ -105,9 +105,9 @@ export class MigrationDedupeIndex {
   }
 
   static async build(db: Database, siteUrl: string): Promise<MigrationDedupeIndex> {
-    const [postsRes, repliesRes, mediaRows] = await Promise.all([
-      listPosts(db, { kind: "post", status: "all", limit: 5000 }),
-      listPosts(db, { kind: "reply", status: "all", limit: 5000 }),
+    const [posts, replies, mediaRows] = await Promise.all([
+      listAllPosts(db, { kind: "post", status: "all" }),
+      listAllPosts(db, { kind: "reply", status: "all" }),
       db.query<{ r2_key: string; sha256: string | null }>("SELECT r2_key, sha256 FROM media WHERE sha256 IS NOT NULL"),
     ]);
     const mediaKeyToSha = new Map<string, string>();
@@ -116,7 +116,7 @@ export class MigrationDedupeIndex {
         mediaKeyToSha.set(row.r2_key.replace(/^\/+/, ""), row.sha256);
       }
     }
-    return new MigrationDedupeIndex(siteUrl, [...postsRes.items, ...repliesRes.items], mediaKeyToSha);
+    return new MigrationDedupeIndex(siteUrl, [...posts, ...replies], mediaKeyToSha);
   }
 
   indexPost(post: PostRecord, extraMediaHashes: string[] = []): void {

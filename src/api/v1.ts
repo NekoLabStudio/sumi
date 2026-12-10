@@ -20,18 +20,14 @@ import {
 import { createBearerToken, getOwnerAuth, listActiveTokens, listPasskeys, revokeToken } from "../db/auth.js";
 import { listRecentJobs } from "../db/jobs.js";
 import {
-  collectCustomThemeExportEntries,
   deleteCustomTheme,
   saveCustomTheme,
-  ThemeStorageRequiredError,
   ThemeValidationError,
   type ThemeManifest,
 } from "../db/themes.js";
 import { normalizeGitHubRepo } from "../github/client.js";
 import { isBuiltinThemeId, listAllThemes } from "../themes/registry.js";
-import { buildExportBundle } from "../content/export.js";
-import { listCollectionItems, listCollections } from "../collections/db.js";
-import { buildZipArchive, type ZipEntryInput } from "../content/zip.js";
+import { buildSiteExportZip, loadExportBundle } from "../content/site-export.js";
 import { importV2Bundle, type ImportV2Payload } from "../content/import-v2.js";
 import { slugify } from "../content/slug.js";
 import { renderMarkdown } from "../content/markdown.js";
@@ -39,6 +35,8 @@ import { extractMediaKeysFromPost, extractMediaKeysFromText, pruneUnusedMediaKey
 import { runScheduledTasks, scheduleNextAlarm, triggerPostDeletedHooks, triggerPostPublishedHooks } from "../jobs/runner.js";
 import { ensurePdsRelayAnnouncedOnce } from "../pds/repo.js";
 import { syncPdsProfileFromSite } from "../pds/bridge.js";
+import { embeddedPdsCarriesBluesky } from "../pds/keys.js";
+import { fediverseCarriesMastodon } from "../activitypub/moved.js";
 
 export async function handleHealth(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
@@ -156,7 +154,7 @@ export async function handleCreatePostApi(c: AppContext): Promise<Response> {
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
   const created = await createPost(runtime.db, sanitizedInput, site.urlStyle);
   if (created.status === "published") {
-    await triggerPostPublishedHooks(created, runtime);
+    await triggerPostPublishedHooks(created, runtime, { firstPublish: true });
   } else if (created.status === "scheduled") {
     await scheduleNextAlarm(runtime);
   }
@@ -192,7 +190,7 @@ export async function handleUpdatePostApi(c: AppContext): Promise<Response> {
   }
 
   if (updated.status === "published") {
-    await triggerPostPublishedHooks(updated, runtime);
+    await triggerPostPublishedHooks(updated, runtime, { firstPublish: previous.status !== "published" });
   } else if (updated.status === "scheduled") {
     await scheduleNextAlarm(runtime);
   }
@@ -203,13 +201,10 @@ export async function handleDeletePostApi(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
   const id = c.req.param("id");
   if (!id) return c.json({ error: "not_found" }, 404);
-  const previous = await getPostById(runtime.db, id);
   const deleted = await deletePost(runtime.db, id);
   if (!deleted) return c.json({ error: "not_found" }, 404);
-  if (previous) {
-    await triggerPostDeletedHooks(previous, runtime);
-    await pruneUnusedMediaKeys(runtime, extractMediaKeysFromPost(previous));
-  }
+  await triggerPostDeletedHooks(deleted, runtime);
+  await pruneUnusedMediaKeys(runtime, extractMediaKeysFromPost(deleted));
   return c.body(null, 204);
 }
 
@@ -306,8 +301,14 @@ export async function handleUpdateSiteApi(c: AppContext): Promise<Response> {
     }
   }
 
-  const nextActivityPub = body.features?.activitypub ?? previous.features.activitypub;
-  const nextAtprotoPds = body.features?.atprotoPds ?? previous.features.atprotoPds;
+  const nextActivityPub = await fediverseCarriesMastodon(
+    runtime.db,
+    body.features?.activitypub ?? previous.features.activitypub
+  );
+  const nextAtprotoPds = await embeddedPdsCarriesBluesky(
+    runtime.db,
+    body.features?.atprotoPds ?? previous.features.atprotoPds
+  );
   if (nextActivityPub || nextAtprotoPds) {
     const incomingTargets = body.syndicationConfig?.targets ?? previous.syndicationConfig.targets;
     const filteredTargets = incomingTargets.filter((raw) => {
@@ -459,90 +460,16 @@ export async function handleRevokeTokenApi(c: AppContext): Promise<Response> {
 export async function handleExportApi(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
   const origin = new URL(c.req.url).origin;
-  const [site, postsRes, pagesRes, repliesRes, collections] = await Promise.all([
-    getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin),
-    listPosts(runtime.db, { kind: "post", status: "all", limit: 500 }),
-    listPosts(runtime.db, { kind: "page", status: "all", limit: 500 }),
-    listPosts(runtime.db, { kind: "reply", status: "all", limit: 500 }),
-    listCollections(runtime.db),
-  ]);
-  const collectionsWithItems = await Promise.all(
-    collections.map(async (collection) => ({
-      collection,
-      items: await listCollectionItems(runtime.db, collection.name, { includeDrafts: true }),
-    }))
-  );
-
-  const bundle = buildExportBundle(site, postsRes.items, pagesRes.items, repliesRes.items, collectionsWithItems);
-  return c.json(bundle);
-}
-
-async function readMediaBytes(body: ReadableStream<Uint8Array> | Uint8Array): Promise<Uint8Array> {
-  if (body instanceof Uint8Array) return body;
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return merged;
+  const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
+  return c.json(await loadExportBundle(runtime.db, site));
 }
 
 export async function handleExportZipApi(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
   const origin = new URL(c.req.url).origin;
-  const [site, postsRes, pagesRes, repliesRes, collections] = await Promise.all([
-    getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin),
-    listPosts(runtime.db, { kind: "post", status: "all", limit: 500 }),
-    listPosts(runtime.db, { kind: "page", status: "all", limit: 500 }),
-    listPosts(runtime.db, { kind: "reply", status: "all", limit: 500 }),
-    listCollections(runtime.db),
-  ]);
-
-  const collectionsWithItems = await Promise.all(
-    collections.map(async (collection) => ({
-      collection,
-      items: await listCollectionItems(runtime.db, collection.name, { includeDrafts: true }),
-    }))
-  );
-
-  const bundle = buildExportBundle(site, postsRes.items, pagesRes.items, repliesRes.items, collectionsWithItems);
-  const entries: ZipEntryInput[] = bundle.files.map((file) => ({
-    path: file.path,
-    data: file.content,
-  }));
-
-  if (runtime.media?.list) {
-    const objects = await runtime.media.list("media/");
-    for (const obj of objects) {
-      const loaded = await runtime.media.get(obj.key);
-      if (!loaded) continue;
-      const zipPath = obj.key.startsWith("media/") ? `content/${obj.key}` : `content/media/${obj.key}`;
-      entries.push({
-        path: zipPath,
-        data: await readMediaBytes(loaded.body),
-      });
-    }
-  }
-
-  const themeEntries = await collectCustomThemeExportEntries(runtime.db, runtime.media);
-  for (const entry of themeEntries) {
-    entries.push(entry);
-  }
-
-  const archive = buildZipArchive(entries);
-  const buf = archive.buffer.slice(archive.byteOffset, archive.byteOffset + archive.byteLength) as ArrayBuffer;
+  const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
+  const { bytes } = await buildSiteExportZip(runtime, site);
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   return new Response(buf, {
     status: 200,
     headers: {

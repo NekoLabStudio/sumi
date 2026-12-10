@@ -164,9 +164,11 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
       const path = url.startsWith("http") ? new URL(url).pathname : url;
       const existing = await getPostByUrlPath(runtime.db, path, true);
       if (!existing) return c.json({ error: "not_found" }, 404);
-      await deletePost(runtime.db, existing.id);
-      await triggerPostDeletedHooks(existing, runtime);
-      await pruneUnusedMediaKeys(runtime, extractMediaKeysFromPost(existing));
+      const deleted = await deletePost(runtime.db, existing.id);
+      if (deleted) {
+        await triggerPostDeletedHooks(deleted, runtime);
+        await pruneUnusedMediaKeys(runtime, extractMediaKeysFromPost(deleted));
+      }
       return c.body(null, 204);
     }
 
@@ -210,7 +212,7 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
         await pruneUnusedMediaKeys(runtime, removedKeys);
       }
       if (updated.status === "published") {
-        await triggerPostPublishedHooks(updated, runtime);
+        await triggerPostPublishedHooks(updated, runtime, { firstPublish: existing.status !== "published" });
       }
       return c.body(null, 204);
     }
@@ -252,7 +254,7 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
     );
 
     if (created.status === "published") {
-      await triggerPostPublishedHooks(created, runtime);
+      await triggerPostPublishedHooks(created, runtime, { firstPublish: true });
     } else if (created.status === "scheduled") {
       await scheduleNextAlarm(runtime);
     }
@@ -277,9 +279,11 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
     const path = url.startsWith("http") ? new URL(url).pathname : url;
     const existing = await getPostByUrlPath(runtime.db, path, true);
     if (!existing) return c.json({ error: "not_found" }, 404);
-    await deletePost(runtime.db, existing.id);
-    await triggerPostDeletedHooks(existing, runtime);
-    await pruneUnusedMediaKeys(runtime, extractMediaKeysFromPost(existing));
+    const deleted = await deletePost(runtime.db, existing.id);
+    if (deleted) {
+      await triggerPostDeletedHooks(deleted, runtime);
+      await pruneUnusedMediaKeys(runtime, extractMediaKeysFromPost(deleted));
+    }
     return c.body(null, 204);
   }
 
@@ -305,7 +309,7 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
   );
 
   if (created.status === "published") {
-    await triggerPostPublishedHooks(created, runtime);
+    await triggerPostPublishedHooks(created, runtime, { firstPublish: true });
   } else if (created.status === "scheduled") {
     await scheduleNextAlarm(runtime);
   }

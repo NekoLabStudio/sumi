@@ -52,6 +52,51 @@ export async function importP256SigningKey(jwk: JsonWebKey): Promise<P256Private
   return P256PrivateKeyExportable.importCryptoKeyPair({ privateKey, publicKey });
 }
 
+/**
+ * Why the embedded account is deactivated: a transfer in that hasn't finished, the account having
+ * moved to another PDS, or a plain deactivation (such as from the Bluesky app).
+ */
+export type EmbeddedPdsInactiveReason = "transfer" | "moved" | "deactivated";
+
+/** Statements that record the embedded account as live or deactivated (for `db.batch`). */
+export function embeddedPdsActivityStatements(
+  state: "active" | EmbeddedPdsInactiveReason
+): { sql: string; params: unknown[] }[] {
+  const upsert = "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES (?, ?, NULL)";
+  return state === "active"
+    ? [
+        { sql: upsert, params: ["pds:active", "true"] },
+        { sql: "DELETE FROM kv_store WHERE key = 'pds:inactive_reason'", params: [] },
+      ]
+    : [
+        { sql: upsert, params: ["pds:active", "false"] },
+        { sql: upsert, params: ["pds:inactive_reason", state] },
+      ];
+}
+
+/** Null while the embedded account is live. */
+export async function embeddedPdsInactiveReason(db: Database): Promise<EmbeddedPdsInactiveReason | null> {
+  const rows = await db.query<{ key: string; value: string }>(
+    "SELECT key, value FROM kv_store WHERE key IN ('pds:active', 'pds:inactive_reason')"
+  );
+  const values = new Map(rows.map((row) => [row.key, row.value]));
+  if (values.get("pds:active") !== "false") return null;
+  const reason = values.get("pds:inactive_reason");
+  return reason === "moved" || reason === "deactivated" ? reason : "transfer";
+}
+
+export async function isEmbeddedPdsActive(db: Database): Promise<boolean> {
+  return (await embeddedPdsInactiveReason(db)) === null;
+}
+
+/**
+ * Whether the embedded PDS publishes to Bluesky itself, making Bluesky cross-posting redundant.
+ * Not once its account is deactivated (such as after moving to another PDS).
+ */
+export async function embeddedPdsCarriesBluesky(db: Database, atprotoPdsEnabled: boolean): Promise<boolean> {
+  return atprotoPdsEnabled && (await isEmbeddedPdsActive(db));
+}
+
 export async function ensurePdsAccount(
   db: Database,
   site: SiteSettings,
@@ -61,6 +106,7 @@ export async function ensurePdsAccount(
   const desiredDid = resolvePdsDid(site, fallbackOrigin) || `did:web:${desiredHandle}`;
 
   const existing = await db.first<PdsAccountRow>("SELECT * FROM pds_account WHERE id = 1");
+  const active = await isEmbeddedPdsActive(db);
   if (existing) {
     // Sync handle/did if site config changed
     const did = site.pdsConfig.did?.trim() || existing.did;
@@ -71,9 +117,6 @@ export async function ensurePdsAccount(
         [did, handle, new Date().toISOString()]
       );
     }
-    const activeRow = await db.first<{ value: string }>(
-      "SELECT value FROM kv_store WHERE key = 'pds:active'"
-    );
     return {
       did,
       handle,
@@ -84,7 +127,7 @@ export async function ensurePdsAccount(
       rev: existing.rev,
       commitCid: existing.commit_cid,
       headSeq: Number(existing.head_seq ?? 0),
-      active: activeRow ? activeRow.value !== "false" : true,
+      active,
     };
   }
 
@@ -108,7 +151,7 @@ export async function ensurePdsAccount(
     rev: null,
     commitCid: null,
     headSeq: 0,
-    active: true,
+    active,
   };
 }
 

@@ -1,12 +1,12 @@
+import { writePendingAtprotoFollows } from "../following/service.js";
 import type { Hono } from "hono";
 import { encode as cborEncode } from "@atcute/cbor";
 import type { AppContext, AppEnv } from "../core/context.js";
 import type { FirehoseSocket } from "../ports/index.js";
 import { getSiteSettings, stripWwwPrefix } from "../db/site.js";
 import {
-  checkAuthRateLimit,
+  claimAuthAttempt,
   clearAuthRateLimit,
-  recordAuthFailure,
   verifyBearerToken,
 } from "../db/auth.js";
 import { bytesToBase64Url, randomId, sha256Hex, timingSafeEqualHash } from "../auth/crypto.js";
@@ -14,6 +14,7 @@ import { clientIp } from "../auth/middleware.js";
 import { isSafePublicUrl, readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import {
   buildDidDocument,
+  embeddedPdsActivityStatements,
   ensurePdsAccount,
   importP256SigningKey,
   signEs256Jwt,
@@ -39,6 +40,7 @@ import {
   verifyPdsAuth,
 } from "./oauth.js";
 import { registerPdsHooks } from "./bridge.js";
+import { didPointsToAnotherPds } from "./migrate.js";
 
 async function loadEnabledPds(c: AppContext) {
   const runtime = c.get("runtime");
@@ -109,7 +111,7 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
     if (!pds) return c.notFound();
     const ip = clientIp(c);
     const rateKey = `pds:login:ip:${ip}`;
-    const rate = await checkAuthRateLimit(pds.runtime.db, rateKey);
+    const rate = await claimAuthAttempt(pds.runtime.db, rateKey, 10);
     if (!rate.allowed) {
       return c.json({ error: "RateLimitExceeded", message: "Too many login attempts. Try again later." }, 429);
     }
@@ -122,7 +124,6 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
       identifier !== pds.account.handle.toLowerCase() &&
       identifier !== pds.account.did.toLowerCase()
     ) {
-      await recordAuthFailure(pds.runtime.db, rateKey, Date.now(), 10);
       return c.json({ error: "AuthenticationRequired", message: "Invalid identifier or password." }, 401);
     }
 
@@ -136,7 +137,6 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
       }
     }
     if (!authorized) {
-      await recordAuthFailure(pds.runtime.db, rateKey, Date.now(), 10);
       return c.json({ error: "AuthenticationRequired", message: "Invalid identifier or password." }, 401);
     }
 
@@ -361,15 +361,13 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
       return c.json({ error: "Forbidden", message: "OAuth apps cannot activate or deactivate this account." }, 403);
     }
     await pds.runtime.db.batch([
-      {
-        sql: "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES ('pds:active', 'true', NULL)",
-        params: [],
-      },
+      ...embeddedPdsActivityStatements("active"),
       {
         sql: "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES ('pds:announced_v2', 'true', NULL)",
         params: [],
       },
     ]);
+    await writePendingAtprotoFollows(pds.runtime, pds.site, new URL(c.req.url).origin).catch(() => {});
     await announcePdsAccountToRelay(pds.runtime, pds.site, pds.account, { scheduleFollowUp: true }).catch(() => {});
     return c.body(null, 200);
   });
@@ -382,9 +380,9 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
     if (auth.authKind === "oauth") {
       return c.json({ error: "Forbidden", message: "OAuth apps cannot activate or deactivate this account." }, 403);
     }
-    await pds.runtime.db.execute(
-      "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES ('pds:active', 'false', NULL)"
-    );
+    // Moving to another PDS ends with it deactivating this account once the DID points there
+    const moved = await didPointsToAnotherPds(pds.runtime, pds.account.did, new URL(c.req.url).origin);
+    await pds.runtime.db.batch(embeddedPdsActivityStatements(moved ? "moved" : "deactivated"));
     await emitPdsAccountEvent(pds.runtime, pds.account, false, "deactivated").catch(() => {});
     return c.body(null, 200);
   });

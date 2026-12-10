@@ -11,6 +11,7 @@ import {
   saveCliConfig,
   SumiRemoteClient,
 } from "./config.js";
+import { frontmatterString, parseFrontmatter, stringifyFrontmatter } from "../content/frontmatter.js";
 
 type Flags = Record<string, string | boolean>;
 
@@ -37,47 +38,24 @@ interface ParsedMarkdownDoc {
   markdown: string;
 }
 
-function parseSimpleFrontmatter(raw: string): ParsedMarkdownDoc {
-  const normalized = raw.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n")) {
-    return { markdown: normalized.trim() };
-  }
-  const end = normalized.indexOf("\n---\n", 4);
-  if (end === -1) {
-    return { markdown: normalized.trim() };
-  }
-  const fmBlock = normalized.slice(4, end);
-  const body = normalized.slice(end + 5).trim();
-  const doc: ParsedMarkdownDoc = { markdown: body };
-  const cats: string[] = [];
-  let inCats = false;
-
-  for (const rawLine of fmBlock.split("\n")) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    if (inCats && trimmed.startsWith("- ")) {
-      cats.push(trimmed.slice(2).trim().replace(/^["']|["']$/g, ""));
-      continue;
-    }
-    inCats = false;
-    const colon = rawLine.indexOf(":");
-    if (colon === -1) continue;
-    const key = rawLine.slice(0, colon).trim().toLowerCase();
-    const val = rawLine.slice(colon + 1).trim().replace(/^["']|["']$/g, "");
-    if (key === "title" && val) doc.title = val;
-    else if (key === "slug" && val) doc.slug = val;
-    else if (key === "status" && val) doc.status = val;
-    else if (key === "date" && val) doc.date = val;
-    else if (key === "categories") {
-      if (val) {
-        const inline = val.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
-        cats.push(...inline);
-      } else {
-        inCats = true;
-      }
-    }
-  }
-  if (cats.length > 0) doc.categories = cats;
+/** Reads a post or page file: YAML front matter (title, slug, status, date, categories) and a Markdown body. */
+function parseMarkdownDoc(raw: string): ParsedMarkdownDoc {
+  const { meta, body } = parseFrontmatter(raw);
+  const doc: ParsedMarkdownDoc = { markdown: body.trim() };
+  const title = frontmatterString(meta.title);
+  const slug = frontmatterString(meta.slug);
+  const status = frontmatterString(meta.status);
+  const date = frontmatterString(meta.date);
+  if (title) doc.title = title;
+  if (slug) doc.slug = slug;
+  if (status) doc.status = status;
+  if (date) doc.date = date;
+  const categories = Array.isArray(meta.categories)
+    ? meta.categories.map((c) => frontmatterString(c)).filter((c): c is string => Boolean(c))
+    : typeof meta.categories === "string"
+      ? meta.categories.split(",").map((c) => c.trim()).filter(Boolean)
+      : [];
+  if (categories.length > 0) doc.categories = categories;
   return doc;
 }
 
@@ -89,20 +67,23 @@ function serializeMarkdownDoc(doc: {
   categories?: string[];
   markdown: string;
 }): string {
-  const lines = ["---"];
-  if (doc.title) lines.push(`title: ${JSON.stringify(doc.title)}`);
-  if (doc.slug) lines.push(`slug: ${doc.slug}`);
-  if (doc.status) lines.push(`status: ${doc.status}`);
-  if (doc.date) lines.push(`date: ${doc.date}`);
-  if (doc.categories && doc.categories.length > 0) {
-    lines.push("categories:");
-    for (const c of doc.categories) lines.push(`  - ${JSON.stringify(c)}`);
-  }
-  lines.push("---", "", doc.markdown.trimEnd(), "");
-  return lines.join("\n");
+  return stringifyFrontmatter(
+    {
+      title: doc.title ?? undefined,
+      slug: doc.slug || undefined,
+      status: doc.status || undefined,
+      date: doc.date || undefined,
+      categories: doc.categories && doc.categories.length > 0 ? doc.categories : undefined,
+    },
+    doc.markdown
+  );
 }
 
-async function editTextInExternalEditor(initialText: string, filename = "entry.md"): Promise<string> {
+/** Opens a post in $VISUAL/$EDITOR and parses what was saved. */
+async function editMarkdownDocument(
+  initialText: string,
+  filename = "entry.md"
+): Promise<{ text: string; doc: ParsedMarkdownDoc }> {
   const editor = process.env.VISUAL || process.env.EDITOR || "vi";
   const dir = await mkdtemp(join(tmpdir(), "sumi-edit-"));
   const safeName = basename(filename).replace(/[^A-Za-z0-9._-]/g, "_") || "entry.md";
@@ -116,7 +97,8 @@ async function editTextInExternalEditor(initialText: string, filename = "entry.m
     if (res.status !== 0) {
       throw new Error(`Editor '${editor}' exited with status ${res.status ?? 1}.`);
     }
-    return await readFile(filePath, "utf8");
+    const text = await readFile(filePath, "utf8");
+    return { text, doc: parseMarkdownDoc(text) };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -415,7 +397,7 @@ async function cmdEntries(
     const filePath = strFlag(flags, "file");
     if (filePath) {
       const raw = await readFile(resolve(filePath), "utf8");
-      parsedDoc = parseSimpleFrontmatter(raw);
+      parsedDoc = parseMarkdownDoc(raw);
     }
 
     let title = strFlag(flags, "title") ?? parsedDoc.title;
@@ -434,8 +416,7 @@ async function cmdEntries(
         categories,
         markdown: markdown || "Write here...",
       });
-      const edited = await editTextInExternalEditor(template, `${label}.md`);
-      const after = parseSimpleFrontmatter(edited);
+      const { doc: after } = await editMarkdownDocument(template, `${label}.md`);
       title = after.title ?? title;
       slug = after.slug ?? slug;
       status = after.status ?? status;
@@ -484,7 +465,7 @@ async function cmdEntries(
 
     if (strFlag(flags, "file")) {
       const raw = await readFile(resolve(strFlag(flags, "file")!), "utf8");
-      const parsed = parseSimpleFrontmatter(raw);
+      const parsed = parseMarkdownDoc(raw);
       if (parsed.title !== undefined) patch.title = parsed.title;
       if (parsed.status !== undefined) patch.status = parsed.status;
       if (parsed.date !== undefined) patch.publishedAt = parsed.date;
@@ -499,12 +480,11 @@ async function cmdEntries(
         categories: entry.categories,
         markdown: entry.markdown,
       });
-      const edited = await editTextInExternalEditor(initial, `${entry.slug}.md`);
+      const { text: edited, doc: parsed } = await editMarkdownDocument(initial, `${entry.slug}.md`);
       if (edited === initial) {
         console.log("No changes made.");
         return;
       }
-      const parsed = parseSimpleFrontmatter(edited);
       patch.title = parsed.title ?? null;
       if (parsed.slug) patch.slug = parsed.slug;
       if (parsed.status) patch.status = parsed.status;

@@ -20,7 +20,15 @@ Open **Social & Federation** in `/admin` and scroll to **Cross-posting**. Click 
 
 ## Automatic cross-posting and retries
 
-When you publish a post, Sumi queues background jobs for each enabled target and retries automatically with exponential backoff if a network is temporarily unavailable. You can view the delivery status and trigger a manual share from the editor sidebar on any published post.
+When you publish a post, Sumi queues background jobs for each enabled target and retries automatically with exponential backoff if a network is temporarily unavailable. You can view the delivery status of each network in the editor sidebar on any published post.
+
+Buffer sends a post to the network a moment after Sumi hands it over, so the link to it (on X, say) appears in the sidebar a few minutes later. If Buffer can't send it, the network shows as failed there with Buffer's reason.
+
+Each post is shared once, when it is first published. Editing it later updates your website but doesn't post it again. To share a post that was never cross-posted (one written before you connected a network, say), or to try a network again after fixing its connection, click **Share now** in the editor sidebar.
+
+### Cross-posting replies
+
+A reply is only cross-posted to a network that can see the post it answers, so it never appears there out of context. A reply to a Bluesky post goes to Bluesky, and a reply to a Fediverse post goes to Mastodon. If a reply shows Mastodon as skipped and hovering over it asks you to reconnect, click **Connect** beside Mastodon again (finding the post being answered needs a permission that older connections don't have), then click **Retry** beside the reply under **Replies**, **Sent**. Retry also works for any reply that failed to cross-post.
 
 ## Replies from other sites (Webmentions)
 

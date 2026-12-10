@@ -1,5 +1,5 @@
 import type { Database } from "../ports/index.js";
-import { randomId, randomToken, sha256Hex, timingSafeEqual, timingSafeEqualHash } from "../auth/crypto.js";
+import { randomId, randomToken, sha256Hex, timingSafeEqualHash } from "../auth/crypto.js";
 import { normalizeRecoveryCode } from "../auth/totp.js";
 
 export interface TokenRecord {
@@ -485,57 +485,47 @@ export async function deleteAllSessions(db: Database): Promise<void> {
   await db.execute("DELETE FROM sessions");
 }
 
-export async function checkAuthRateLimit(
+/**
+ * Counts one attempt against `key` and reports whether it may proceed. Call it
+ * before doing any verification work and clear the key on success: counting up
+ * front in a single statement means concurrent requests can't all slip past
+ * the limit while a slow password or code check is still running.
+ */
+export async function claimAuthAttempt(
   db: Database,
   key: string,
+  maxAttempts = RATE_LIMIT_MAX_ATTEMPTS,
   nowMs = Date.now()
 ): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
-  const row = await db.first<{
-    attempts: number;
-    window_started_at: string;
-    locked_until: string | null;
-  }>("SELECT attempts, window_started_at, locked_until FROM auth_rate_limits WHERE key = ?", [key]);
+  const nowIso = new Date(nowMs).toISOString();
+  const windowCutoffIso = new Date(nowMs - RATE_LIMIT_WINDOW_MS).toISOString();
+  const lockUntilIso = new Date(nowMs + RATE_LIMIT_LOCKOUT_MS).toISOString();
+  const row = await db.first<{ attempts: number; locked_until: string | null }>(
+    `INSERT INTO auth_rate_limits (key, attempts, window_started_at, locked_until)
+     VALUES (?, 1, ?, CASE WHEN 1 > ? THEN ? ELSE NULL END)
+     ON CONFLICT(key) DO UPDATE SET
+       attempts = CASE WHEN window_started_at > ? THEN attempts + 1 ELSE 1 END,
+       window_started_at = CASE WHEN window_started_at > ? THEN window_started_at ELSE ? END,
+       locked_until = CASE
+         WHEN locked_until > ? THEN locked_until
+         WHEN (CASE WHEN window_started_at > ? THEN attempts + 1 ELSE 1 END) > ? THEN ?
+         ELSE NULL
+       END
+     RETURNING attempts, locked_until`,
+    [
+      key, nowIso, maxAttempts, lockUntilIso,
+      windowCutoffIso,
+      windowCutoffIso, nowIso,
+      nowIso,
+      windowCutoffIso, maxAttempts, lockUntilIso,
+    ]
+  );
 
-  if (!row) return { allowed: true };
-  if (row.locked_until) {
-    const lockMs = Date.parse(row.locked_until);
-    if (Number.isFinite(lockMs) && lockMs > nowMs) {
-      return { allowed: false, retryAfterSeconds: Math.ceil((lockMs - nowMs) / 1000) };
-    }
+  const lockMs = row?.locked_until ? Date.parse(row.locked_until) : NaN;
+  if (Number.isFinite(lockMs) && lockMs > nowMs) {
+    return { allowed: false, retryAfterSeconds: Math.ceil((lockMs - nowMs) / 1000) };
   }
   return { allowed: true };
-}
-
-export async function recordAuthFailure(
-  db: Database,
-  key: string,
-  nowMs = Date.now(),
-  maxAttempts = RATE_LIMIT_MAX_ATTEMPTS
-): Promise<void> {
-  const nowIso = new Date(nowMs).toISOString();
-  const row = await db.first<{ attempts: number; window_started_at: string }>(
-    "SELECT attempts, window_started_at FROM auth_rate_limits WHERE key = ?",
-    [key]
-  );
-
-  let attempts = 1;
-  let windowStartIso = nowIso;
-  if (row) {
-    const windowMs = Date.parse(row.window_started_at);
-    if (Number.isFinite(windowMs) && nowMs - windowMs < RATE_LIMIT_WINDOW_MS) {
-      attempts = row.attempts + 1;
-      windowStartIso = row.window_started_at;
-    }
-  }
-
-  const lockedUntil =
-    attempts >= maxAttempts ? new Date(nowMs + RATE_LIMIT_LOCKOUT_MS).toISOString() : null;
-
-  await db.execute(
-    `INSERT OR REPLACE INTO auth_rate_limits (key, attempts, window_started_at, locked_until)
-     VALUES (?, ?, ?, ?)`,
-    [key, attempts, windowStartIso, lockedUntil]
-  );
 }
 
 export async function clearAuthRateLimit(db: Database, key: string): Promise<void> {

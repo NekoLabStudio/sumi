@@ -1,5 +1,5 @@
 import type { SumiRuntime } from "../ports/index.js";
-import { createPost, listPosts, type PostPhoto, type PostVideo, type SyndicationEntry } from "../db/posts.js";
+import { createPost, findPostBySlug, type PostPhoto, type PostVideo, type SyndicationEntry } from "../db/posts.js";
 import { getSiteSettings, updateSiteSettings } from "../db/site.js";
 import { inferMimeType, isAllowedMediaMime, isBlockedMediaFilename, looksLikeActiveMarkup } from "../media/dimensions.js";
 import { randomId, sha256Hex } from "../auth/crypto.js";
@@ -7,6 +7,7 @@ import { saveCustomTheme, type ThemeManifest } from "../db/themes.js";
 import { isBuiltinThemeId } from "../themes/registry.js";
 import { encodeThemeBinaryFromBase64, isAllowedThemeFile, isBinaryThemeFile } from "../themes/files.js";
 import { slugify } from "./slug.js";
+import { frontmatterString, parseFrontmatter, RESERVED_COLLECTION_ITEM_KEYS } from "./frontmatter.js";
 import {
   getCollection,
   normalizeCollectionName,
@@ -37,126 +38,6 @@ export interface ImportV2Summary {
   importedCollections: number;
   importedCollectionItems: number;
   importedThemes: number;
-}
-
-interface ParsedFrontmatter {
-  meta: Record<string, unknown>;
-  body: string;
-}
-
-function unquoteYaml(raw: string): string {
-  const trimmed = raw.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    if (trimmed.startsWith('"')) {
-      try {
-        return JSON.parse(trimmed) as string;
-      } catch {
-        return trimmed.slice(1, -1);
-      }
-    }
-    return trimmed.slice(1, -1).replace(/''/g, "'");
-  }
-  return trimmed;
-}
-
-function parseYamlScalar(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (trimmed === "true") return true;
-  if (trimmed === "false") return false;
-  if (trimmed === "null" || trimmed === "~") return null;
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
-  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-    const inner = trimmed.slice(1, -1).trim();
-    if (!inner) return [];
-    return inner.split(",").map((part) => unquoteYaml(part));
-  }
-  return unquoteYaml(trimmed);
-}
-
-export function parseMarkdownFrontmatter(source: string): ParsedFrontmatter {
-  const normalized = source.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n")) {
-    return { meta: {}, body: normalized };
-  }
-  const endIdx = normalized.indexOf("\n---", 4);
-  if (endIdx === -1) {
-    return { meta: {}, body: normalized };
-  }
-
-  const fmBlock = normalized.slice(4, endIdx);
-  const body = normalized.slice(endIdx + 4).replace(/^\n+/, "");
-  const meta: Record<string, unknown> = {};
-
-  const lines = fmBlock.split("\n");
-  let currentListKey: string | null = null;
-  let currentMapKey: string | null = null;
-  let currentSubMapKey: string | null = null;
-
-  for (const line of lines) {
-    if (!line.trim() || line.trim().startsWith("#")) continue;
-
-    // Nested 4-space key under a 2-space submap (e.g. syndication -> target -> url)
-    const indent4 = /^    ([^:\s][^:]*):\s*(.*)$/.exec(line);
-    if (indent4 && currentMapKey && currentSubMapKey) {
-      const parent = meta[currentMapKey] as Record<string, Record<string, unknown>>;
-      if (parent && parent[currentSubMapKey]) {
-        parent[currentSubMapKey]![unquoteYaml(indent4[1]!)] = parseYamlScalar(indent4[2]!);
-      }
-      continue;
-    }
-
-    // 2-space list item
-    const listMatch = /^  -\s+(.*)$/.exec(line);
-    if (listMatch && currentListKey) {
-      const arr = (meta[currentListKey] as unknown[]) ?? [];
-      arr.push(parseYamlScalar(listMatch[1]!));
-      meta[currentListKey] = arr;
-      continue;
-    }
-
-    // 2-space map entry
-    const indent2 = /^  ([^:\s][^:]*):\s*(.*)$/.exec(line);
-    if (indent2 && currentMapKey) {
-      const parent = (meta[currentMapKey] as Record<string, unknown>) ?? {};
-      const key = unquoteYaml(indent2[1]!);
-      const val = indent2[2]!.trim();
-      if (val === "") {
-        parent[key] = {};
-        currentSubMapKey = key;
-      } else {
-        parent[key] = parseYamlScalar(val);
-        currentSubMapKey = null;
-      }
-      meta[currentMapKey] = parent;
-      continue;
-    }
-
-    // Top-level key: value
-    const topMatch = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
-    if (!topMatch) continue;
-    const key = topMatch[1]!;
-    const rawVal = topMatch[2]!.trim();
-    currentListKey = null;
-    currentMapKey = null;
-    currentSubMapKey = null;
-
-    if (rawVal === "") {
-      if (key === "syndication" || key === "in_reply_to") {
-        meta[key] = {};
-        currentMapKey = key;
-      } else {
-        meta[key] = [];
-        currentListKey = key;
-      }
-    } else {
-      meta[key] = parseYamlScalar(rawVal);
-    }
-  }
-
-  return { meta, body };
 }
 
 function decodeBase64(b64: string): Uint8Array {
@@ -342,15 +223,7 @@ export async function importV2Bundle(
     }
   }
 
-  // Track existing slugs so re-importing is idempotent
   const site = await getSiteSettings(runtime.db, fallbackOrigin);
-  const [existingPosts, existingPages] = await Promise.all([
-    listPosts(runtime.db, { kind: "post", status: "all", limit: 2000 }),
-    listPosts(runtime.db, { kind: "page", status: "all", limit: 2000 }),
-  ]);
-  const existingKeys = new Set(
-    [...existingPosts.items, ...existingPages.items].map((p) => `${p.kind}:${p.slug}`)
-  );
 
   // 3. Import Markdown posts, pages and replies
   for (const file of payload.files) {
@@ -360,19 +233,19 @@ export async function importV2Bundle(
     const isReply = clean.startsWith("content/replies/") && clean.endsWith(".md");
     if (!isPost && !isPage && !isReply) continue;
 
-    const { meta, body } = parseMarkdownFrontmatter(file.content);
+    const { meta, body } = parseFrontmatter(file.content);
     const filename = clean.split("/").pop()!.replace(/\.md$/i, "");
     const datePrefixMatch = /^(\d{4}-\d{2}-\d{2})-(.+)$/.exec(filename);
 
     const slug =
-      typeof meta.slug === "string" && meta.slug.trim()
-        ? meta.slug.trim()
-        : datePrefixMatch
+      frontmatterString(meta.slug) ??
+      (datePrefixMatch
           ? datePrefixMatch[2]!
-          : filename;
+          : filename);
 
     const kind = isPage ? "page" : isReply ? "reply" : "post";
-    if (existingKeys.has(`${kind}:${slug}`)) {
+    // Re-importing is idempotent: an entry whose kind and slug already exist is skipped
+    if (await findPostBySlug(runtime.db, kind, slug)) {
       skippedPosts++;
       continue;
     }
@@ -391,13 +264,12 @@ export async function importV2Bundle(
       inReplyTo = replyTarget.url ?? replyTarget.uri ?? null;
     }
 
-    const title = typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : null;
+    const title = frontmatterString(meta.title);
     const rawDate =
-      typeof meta.date === "string"
-        ? meta.date
-        : datePrefixMatch
+      frontmatterString(meta.date) ??
+      (datePrefixMatch
           ? `${datePrefixMatch[1]}T12:00:00.000Z`
-          : new Date().toISOString();
+          : new Date().toISOString());
     const publishedAt = !Number.isNaN(Date.parse(rawDate))
       ? new Date(rawDate).toISOString()
       : new Date().toISOString();
@@ -409,11 +281,17 @@ export async function importV2Bundle(
           ? "scheduled"
           : "published";
 
+    // v2 also accepted the singular `category` and `video`, and one `alt` for the post's photos
+    const singleCategory = frontmatterString(meta.category);
     const categories = [
+      ...(singleCategory ? [singleCategory] : []),
       ...normalizeStringArray(meta.categories),
       ...normalizeStringArray(meta.tags),
     ];
     const uniqueCategories = Array.from(new Set(categories));
+    const postAlt = frontmatterString(meta.alt) ?? undefined;
+    const videos = toVideoItems(meta.videos);
+    const singleVideo = frontmatterString(meta.video);
 
     await createPost(
       runtime.db,
@@ -425,8 +303,8 @@ export async function importV2Bundle(
         status,
         publishedAt,
         categories: uniqueCategories,
-        photos: toPhotoItems(meta.photos),
-        videos: toVideoItems(meta.videos),
+        photos: toPhotoItems(meta.photos).map((photo) => ({ ...photo, alt: photo.alt ?? postAlt })),
+        videos: videos.length > 0 ? videos : singleVideo ? [{ url: singleVideo }] : [],
         poster: typeof meta.poster === "string" ? meta.poster : null,
         inReplyTo,
         replyTarget: replyTarget ?? undefined,
@@ -435,7 +313,6 @@ export async function importV2Bundle(
       site.urlStyle
     );
 
-    existingKeys.add(`${kind}:${slug}`);
     if (kind === "page") importedPages++;
     else importedPosts++;
   }
@@ -522,13 +399,12 @@ export async function importV2Bundle(
       knownCollections.add(colName);
     }
 
-    const { meta, body } = parseMarkdownFrontmatter(file.content);
-    const title =
-      typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : fileSlug;
+    const { meta, body } = parseFrontmatter(file.content);
+    const title = frontmatterString(meta.title) ?? fileSlug;
     const status = meta.draft === true || meta.status === "draft" ? "draft" : "published";
     const fields: Record<string, CollectionFieldValue> = {};
     for (const [k, v] of Object.entries(meta)) {
-      if (k === "title" || k === "slug" || k === "draft" || k === "status") continue;
+      if (RESERVED_COLLECTION_ITEM_KEYS.has(k)) continue;
       if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
         fields[k] = v;
       } else if (Array.isArray(v)) {
@@ -537,7 +413,7 @@ export async function importV2Bundle(
     }
 
     await upsertCollectionItem(runtime.db, colName, {
-      slug: typeof meta.slug === "string" && meta.slug.trim() ? meta.slug.trim() : fileSlug,
+      slug: frontmatterString(meta.slug) ?? fileSlug,
       title,
       fields,
       markdown: body,

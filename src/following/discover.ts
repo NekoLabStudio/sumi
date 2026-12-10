@@ -1,4 +1,5 @@
 import type { SumiRuntime } from "../ports/index.js";
+import { decodeHTML } from "entities";
 import { safeHttpUrl } from "../content/safe-html.js";
 import { readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import { fetchSignedActivityPubDocument } from "../activitypub/federation.js";
@@ -213,7 +214,18 @@ interface ParsedHead {
 function getAttr(tag: string, name: string): string | null {
   const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
   const m = re.exec(tag);
-  return m ? (m[1] ?? m[2] ?? m[3] ?? null) : null;
+  const raw = m ? (m[1] ?? m[2] ?? m[3] ?? null) : null;
+  return raw === null ? null : decodeHTML(raw);
+}
+
+/** Reads an element's text: entities decoded and CDATA sections taken literally. */
+function xmlText(raw: string): string {
+  return raw
+    .split(/(<!\[CDATA\[[\s\S]*?\]\]>)/)
+    .map((part) => (part.startsWith("<![CDATA[") ? part.slice(9, -3) : decodeHTML(part)))
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function parseHtmlHead(html: string, baseUrl: string): ParsedHead {
@@ -221,7 +233,7 @@ function parseHtmlHead(html: string, baseUrl: string): ParsedHead {
   const head = headMatch ? headMatch[1]! : html.slice(0, 16_384);
 
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(head);
-  const title = titleMatch ? titleMatch[1]!.replace(/\s+/g, " ").trim() || null : null;
+  const title = titleMatch ? xmlText(titleMatch[1]!) || null : null;
 
   const activityLinks: string[] = [];
   const feedLinks: string[] = [];
@@ -318,9 +330,9 @@ function parseFeedDocument(text: string, contentType: string, feedUrl: string): 
       };
       if (!Array.isArray(doc?.items)) return null;
       const title = typeof doc.title === "string" && doc.title.trim() ? doc.title.trim() : null;
-      const homeUrl = typeof doc.home_page_url === "string" ? doc.home_page_url : null;
+      const homeUrl = typeof doc.home_page_url === "string" ? safeHttpUrl(doc.home_page_url, feedUrl) : null;
       const postUrls = doc.items
-        .map((it) => (typeof it.url === "string" ? it.url : typeof it.id === "string" && /^https?:\/\//i.test(it.id) ? it.id : null))
+        .map((it) => safeHttpUrl(typeof it.url === "string" ? it.url : typeof it.id === "string" ? it.id : null, feedUrl))
         .filter((u): u is string => Boolean(u))
         .slice(0, 3);
       return { title, homeUrl, postUrls };
@@ -344,20 +356,19 @@ function parseFeedDocument(text: string, contentType: string, feedUrl: string): 
     const beforeItem = trimmed.split(/<item\b/i)[0] ?? "";
     const chTitle = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(beforeItem);
     if (chTitle) {
-      title = chTitle[1]!.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim() || null;
+      title = xmlText(chTitle[1]!) || null;
     }
     const chLink = /<link>([\s\S]*?)<\/link>/i.exec(beforeItem);
     if (chLink) {
-      const candidate = chLink[1]!.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim();
-      if (/^https?:\/\//i.test(candidate)) homeUrl = candidate;
+      homeUrl = safeHttpUrl(xmlText(chLink[1]!), feedUrl);
     }
     const itemRegex = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
     let m: RegExpExecArray | null;
     while ((m = itemRegex.exec(trimmed)) !== null && postUrls.length < 3) {
       const linkMatch = /<link>([\s\S]*?)<\/link>/i.exec(m[1]!);
       if (linkMatch) {
-        const u = linkMatch[1]!.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim();
-        if (/^https?:\/\//i.test(u)) postUrls.push(u);
+        const u = safeHttpUrl(xmlText(linkMatch[1]!), feedUrl);
+        if (u) postUrls.push(u);
       }
     }
   } else {
@@ -365,7 +376,7 @@ function parseFeedDocument(text: string, contentType: string, feedUrl: string): 
     const beforeEntry = trimmed.split(/<entry\b/i)[0] ?? "";
     const fTitle = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(beforeEntry);
     if (fTitle) {
-      title = fTitle[1]!.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim() || null;
+      title = xmlText(fTitle[1]!) || null;
     }
     const feedLinkRegex = /<link\b[^>]*>/gi;
     let lm: RegExpExecArray | null;

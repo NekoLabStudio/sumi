@@ -1,7 +1,7 @@
 import type { AppContext } from "../core/context.js";
-import { checkAuthRateLimit, recordAuthFailure } from "../db/auth.js";
+import { claimAuthAttempt } from "../db/auth.js";
 import { getSiteSettings } from "../db/site.js";
-import { clientIp } from "../auth/middleware.js";
+import { clientIp, isSameOriginRequest } from "../auth/middleware.js";
 import { extractMediaKeysFromCollectionItem, pruneUnusedMediaKeys } from "../media/cleanup.js";
 import {
   cancelReservationByToken,
@@ -23,18 +23,6 @@ import {
   type SaveCollectionInput,
   type SaveCollectionItemInput,
 } from "./db.js";
-
-function isSameOriginRequest(req: Request): boolean {
-  const origin = req.headers.get("origin")?.trim();
-  if (!origin) return true;
-  try {
-    const originHost = new URL(origin).hostname.toLowerCase();
-    const requestHost = new URL(req.url).hostname.toLowerCase();
-    return originHost === requestHost;
-  } catch {
-    return false;
-  }
-}
 
 // --- Owner Collection CRUD (/api/v1/collections) ---
 
@@ -193,17 +181,16 @@ export async function handlePublicCollectionStatus(c: AppContext): Promise<Respo
 }
 
 export async function handlePublicCreateReservation(c: AppContext): Promise<Response> {
-  if (!isSameOriginRequest(c.req.raw)) {
+  if (!isSameOriginRequest(c, true)) {
     return c.json({ error: "forbidden", message: "Cross-origin reservations are not allowed." }, 403);
   }
   const runtime = c.get("runtime");
   const ip = clientIp(c);
   const rateKey = `wishlist:ip:${ip}`;
-  const rate = await checkAuthRateLimit(runtime.db, rateKey);
+  const rate = await claimAuthAttempt(runtime.db, rateKey, 30);
   if (!rate.allowed) {
     return c.json({ error: "rate_limited", message: "Too many reservation requests. Try again later." }, 429);
   }
-  await recordAuthFailure(runtime.db, rateKey, Date.now(), 30);
 
   const name = c.req.param("name") ?? "";
   const col = await getCollection(runtime.db, name);
@@ -254,49 +241,50 @@ export async function handlePublicCreateReservation(c: AppContext): Promise<Resp
     return c.json({ error: "not_found", message: "Item not found." }, 404);
   }
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? new URL(c.req.url).origin);
+  let created: Awaited<ReturnType<typeof createCollectionReservation>>;
   try {
-    const created = await createCollectionReservation(runtime.db, col, item, {
+    created = await createCollectionReservation(runtime.db, col, item, {
       name: reserverName,
       email: email || undefined,
       revealAt: body.revealAt,
       timeZone: site.timezone,
     });
-    return c.json(
-      {
-        ok: true,
-        reserved: created.status.reserved,
-        id: created.reservation.id,
-        slug: created.reservation.slug,
-        cancelToken: created.cancelToken,
-        count: created.status.count,
-        reservedCount: created.status.reservedCount,
-        limit: created.status.limit,
-        available: created.status.available,
-        hidden: created.status.hidden,
-      },
-      201,
-      { "cache-control": "no-store" }
-    );
   } catch (err) {
-    return c.json(
-      { error: "already_reserved", message: err instanceof Error ? err.message : String(err) },
-      409
-    );
+    console.error(err);
+    return c.json({ error: "server_error", message: "Could not reserve this item. Please try again." }, 500);
   }
+  if (!created) {
+    return c.json({ error: "already_reserved", message: "This item is already reserved." }, 409);
+  }
+  return c.json(
+    {
+      ok: true,
+      reserved: created.status.reserved,
+      id: created.reservation.id,
+      slug: created.reservation.slug,
+      cancelToken: created.cancelToken,
+      count: created.status.count,
+      reservedCount: created.status.reservedCount,
+      limit: created.status.limit,
+      available: created.status.available,
+      hidden: created.status.hidden,
+    },
+    201,
+    { "cache-control": "no-store" }
+  );
 }
 
 export async function handlePublicCancelReservation(c: AppContext): Promise<Response> {
-  if (!isSameOriginRequest(c.req.raw)) {
+  if (!isSameOriginRequest(c, true)) {
     return c.json({ error: "forbidden", message: "Cross-origin requests are not allowed." }, 403);
   }
   const runtime = c.get("runtime");
   const ip = clientIp(c);
   const rateKey = `wishlist:ip:${ip}`;
-  const rate = await checkAuthRateLimit(runtime.db, rateKey);
+  const rate = await claimAuthAttempt(runtime.db, rateKey, 30);
   if (!rate.allowed) {
     return c.json({ error: "rate_limited", message: "Too many reservation requests. Try again later." }, 429);
   }
-  await recordAuthFailure(runtime.db, rateKey, Date.now(), 30);
 
   const name = c.req.param("name") ?? "";
   const col = await getCollection(runtime.db, name);

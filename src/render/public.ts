@@ -1,6 +1,6 @@
 import type { AppContext } from "../core/context.js";
 import { getSiteSettings, resolveActivityPubHandleDomain, resolvePdsDid, type SiteSettings } from "../db/site.js";
-import { getAdjacentPosts, getPostByUrlPath, listCategories, listPosts } from "../db/posts.js";
+import { getAdjacentPosts, getPostByUrlPath, listCategories, listPosts, listAllPosts } from "../db/posts.js";
 import { resolveTheme } from "../themes/registry.js";
 import { decodeThemeFileBody, resolveThemePublicMatch, themeFileContentType } from "../themes/files.js";
 import { loadMediaVariantMap } from "../media/variants.js";
@@ -41,6 +41,7 @@ import {
 } from "../collections/db.js";
 import { renderCollectionHtml, sortCollectionItems } from "../collections/render.js";
 import { hasBlogrollFollowing } from "../following/db.js";
+import { getActivityPubMove } from "../activitypub/moved.js";
 import type { Database } from "../ports/index.js";
 
 async function discoveryMeta(db: Database, site: SiteSettings, origin: string, postId?: string) {
@@ -62,7 +63,11 @@ async function discoveryMeta(db: Database, site: SiteSettings, origin: string, p
     activityPubHref = postId
       ? `${activityPubActorHref}/notes/${encodeURIComponent(postId)}`
       : activityPubActorHref;
-    if (handleDomain) {
+    // After a move, link previews credit the new account
+    const moved = await getActivityPubMove(db);
+    if (moved?.handle) {
+      fediverseCreator = `@${moved.handle}`;
+    } else if (handleDomain) {
       fediverseCreator = `@${handle}@${handleDomain}`;
     }
   }
@@ -407,29 +412,30 @@ export async function handleSitemap(c: AppContext): Promise<Response> {
   const origin = new URL(c.req.url).origin;
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
   const base = (site.url || origin).replace(/\/+$/, "");
-  const [postsRes, articlesRes, pagesRes, collections, theme] = await Promise.all([
-    listPosts(runtime.db, { kind: "post", status: "published", limit: 500 }),
-    listPosts(runtime.db, { kind: "post", status: "published", titledOnly: true, limit: 500 }),
-    listPosts(runtime.db, { kind: "page", status: "published", limit: 200 }),
+  // A sitemap lists every published entry, however large the site
+  const [posts, pages, collections, theme] = await Promise.all([
+    listAllPosts(runtime.db, { kind: "post", status: "published" }),
+    listAllPosts(runtime.db, { kind: "page", status: "published" }),
     listCollections(runtime.db),
     resolveTheme(runtime.db, site.themeId),
   ]);
+  const articles = posts.filter((p) => p.title && p.title.trim());
 
   const publicCollections = collections.filter((col) => col.visibility === "public");
   const customXml = await renderOptionalThemeTemplate(theme, "sitemap.xml", {
     site,
     base,
-    posts: postsRes.items.map((p) => serializePost(p, site)),
-    articles: articlesRes.items.map((p) => serializePost(p, site)),
-    pages: pagesRes.items.map((p) => serializePost(p, site)),
+    posts: posts.map((p) => serializePost(p, site)),
+    articles: articles.map((p) => serializePost(p, site)),
+    pages: pages.map((p) => serializePost(p, site)),
     collections: publicCollections,
   });
 
   const urls = [
     `${base}/`,
-    ...pagesRes.items.map((p) => `${base}${p.urlPath}`),
+    ...pages.map((p) => `${base}${p.urlPath}`),
     ...publicCollections.map((col) => `${base}${col.path}`),
-    ...postsRes.items.map((p) => `${base}${p.urlPath}`),
+    ...posts.map((p) => `${base}${p.urlPath}`),
   ];
   const xml =
     customXml ??

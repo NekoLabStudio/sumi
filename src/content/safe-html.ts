@@ -119,3 +119,27 @@ export function isExecutableUrl(raw: string, options: { allowDataImages?: boolea
   }
   return false;
 }
+
+/**
+ * Rewrites root-relative `src`, `href`, `poster` and `srcset` URLs (such as
+ * `/media/...`) to absolute ones on `siteUrl`, for HTML read away from the
+ * site: feed readers and other servers.
+ */
+export function absolutizeHtmlUrls(html: string, siteUrl: string): string {
+  const base = siteUrl.replace(/\/+$/, "");
+  if (!base) return html;
+  const absolute = (url: string) => (url.startsWith("/") && !url.startsWith("//") ? `${base}${url}` : url);
+  return html.replace(
+    /(\s(?:src|href|poster|srcset)\s*=\s*)(["'])(.*?)\2/gi,
+    (_m, prefix: string, quote: string, value: string) => {
+      const isSrcset = /srcset/i.test(prefix);
+      const next = isSrcset
+        ? value
+            .split(",")
+            .map((candidate) => candidate.replace(/^(\s*)(\S+)/, (_c, space: string, url: string) => `${space}${absolute(url)}`))
+            .join(",")
+        : absolute(value);
+      return `${prefix}${quote}${next}${quote}`;
+    }
+  );
+}

@@ -100,6 +100,48 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
     expect(locked.status).toBe(429);
   });
 
+  it("counts concurrent sign-in attempts against the limit before verifying them", async () => {
+    const setRes = await h.request("/api/v1/auth/password", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ username: "ivo", password: "correct-horse-battery" }),
+    });
+    expect(setRes.status).toBe(200);
+
+    const statuses = await Promise.all(
+      Array.from({ length: 25 }, (_, i) =>
+        h
+          .request("/auth/password/login", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ username: "ivo", password: `wrong-password-${i}` }),
+          })
+          .then((res) => res.status)
+      )
+    );
+    expect(statuses.filter((s) => s === 401)).toHaveLength(10);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(15);
+  });
+
+  it("answers malformed JSON bodies with 400 rather than a server error", async () => {
+    for (const path of ["/auth/passkey/login/verify", "/auth/token"]) {
+      const res = await h.request(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{not json",
+      });
+      expect(res.status, path).toBe(400);
+    }
+  });
+
+  it("returns to the Google Drive callback after sign-in so the connection completes", async () => {
+    const res = await h.request("/admin/settings/oauth/gdrive/callback?code=abc&state=xyz", { redirect: "manual" });
+    expect(res.status).toBe(302);
+    const location = new URL(res.headers.get("location")!, "https://example.test");
+    expect(location.pathname).toBe("/admin/login");
+    expect(location.searchParams.get("returnTo")).toBe("/admin/settings/oauth/gdrive/callback?code=abc&state=xyz");
+  });
+
   it("enables TOTP 2FA, threads IndieAuth returnTo, blocks TOTP replay and supports single-use recovery codes", async () => {
     await h.request("/api/v1/auth/password", {
       method: "POST",

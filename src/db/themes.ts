@@ -12,6 +12,7 @@ import {
   MAX_THEME_FILES,
   themeFileContentType,
 } from "../themes/files.js";
+import { readMediaBody } from "../media/body.js";
 
 const MAX_THEME_TOTAL_BYTES = 25 * 1024 * 1024;
 const SAFE_THEME_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
@@ -493,27 +494,6 @@ export async function deleteCustomTheme(
   return res.changes > 0;
 }
 
-async function readStreamToBytes(body: ReadableStream<Uint8Array> | Uint8Array): Promise<Uint8Array> {
-  if (body instanceof Uint8Array) return body;
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return merged;
-}
 
 /**
  * Collects all custom themes (manifest, `.liquid` templates and MediaStore-backed
@@ -547,7 +527,7 @@ export async function collectCustomThemeExportEntries(
         if (!obj) continue;
         entries.push({
           path: `themes/${theme.id}/${relPath}`,
-          data: await readStreamToBytes(obj.body),
+          data: await readMediaBody(obj.body),
         });
       }
     }

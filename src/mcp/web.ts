@@ -6,6 +6,7 @@ import { getSiteSettings, updateSiteSettings, type SiteSettingsPatch } from "../
 import { syncPdsProfileFromSite } from "../pds/bridge.js";
 import {
   createPost,
+  findPostBySlug,
   getPostById,
   listPosts,
   updatePost,
@@ -55,8 +56,7 @@ async function resolvePostByIdOrSlug(
 
   const kinds: PostKind[] = kind ? [kind] : ["post", "page"];
   for (const k of kinds) {
-    const listed = await listPosts(db, { kind: k, status: "all", limit: 200 });
-    const match = listed.items.find((p) => p.slug === idOrSlug);
+    const match = await findPostBySlug(db, k, idOrSlug);
     if (match) return match;
   }
   return null;
@@ -298,7 +298,7 @@ const WEB_MCP_TOOLS: McpToolDefinition<WebMcpContext>[] = [
       );
 
       if (created.status === "published") {
-        await triggerPostPublishedHooks(created, runtime);
+        await triggerPostPublishedHooks(created, runtime, { firstPublish: true });
       } else if (created.status === "scheduled") {
         await scheduleNextAlarm(runtime);
       }
@@ -363,7 +363,7 @@ const WEB_MCP_TOOLS: McpToolDefinition<WebMcpContext>[] = [
       if (!updated) return mcpText("Failed to update post.", true);
 
       if (updated.status === "published") {
-        await triggerPostPublishedHooks(updated, runtime);
+        await triggerPostPublishedHooks(updated, runtime, { firstPublish: existing.status !== "published" });
       } else if (updated.status === "scheduled") {
         await scheduleNextAlarm(runtime);
       }

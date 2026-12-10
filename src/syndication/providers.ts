@@ -8,11 +8,20 @@ import {
   parseSyndicationTarget,
   resolveBufferService,
 } from "./buffer-channels.js";
-import { canonicalPostUrl, extractBlueskyFacets, formatSyndicationText, htmlToPlainText } from "./text.js";
+import {
+  canonicalPostUrl,
+  extractBlueskyFacets,
+  formatSyndicationText,
+  htmlToPlainText,
+  truncateSyndicationText,
+} from "./text.js";
 import { resolveBskyReplyRefs } from "./reply-resolver.js";
 import { resolveProviderCredentials, resolveValidBufferAccessToken } from "./credentials.js";
 import { extractBlueskyAtUri, extractFlickrPhotoId } from "./replies-sync.js";
 import { isSafePublicUrl, readResponseBytesWithLimit, safePublicFetch } from "../core/safe-fetch.js";
+import { readMediaBody } from "../media/body.js";
+import { safeHttpUrl } from "../content/safe-html.js";
+import { create as createTid } from "@atcute/tid";
 
 const UPLOAD_TIMEOUT_MS = 120_000;
 
@@ -23,27 +32,6 @@ export interface SyndicationPublishResult {
   reason?: string;
 }
 
-async function readStreamToBytes(body: ReadableStream<Uint8Array> | Uint8Array): Promise<Uint8Array> {
-  if (body instanceof Uint8Array) return body;
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return merged;
-}
 
 async function loadMediaAsset(
   runtime: SumiRuntime,
@@ -62,7 +50,7 @@ async function loadMediaAsset(
     const stored = await runtime.media.get(key);
     if (stored) {
       return {
-        bytes: await readStreamToBytes(stored.body),
+        bytes: await readMediaBody(stored.body),
         contentType: stored.contentType,
         filename,
         absoluteUrl,
@@ -79,6 +67,94 @@ async function loadMediaAsset(
   return { bytes, contentType, filename, absoluteUrl };
 }
 
+/** Waits between polls of a remote processing job, backing off up to a few seconds. */
+function pollDelay(attempt: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, Math.min(500 * 2 ** attempt, 3000)));
+}
+
+/** Mastodon refuses images mixed with video: send one video, or up to four photos. */
+function pickMastodonMedia(post: PostRecord): Array<{ url: string; alt?: string }> {
+  const firstVideo = post.videos[0];
+  if (firstVideo) return [{ url: firstVideo.url, alt: firstVideo.alt }];
+  return post.photos.slice(0, 4).map((p) => ({ url: p.url, alt: p.alt }));
+}
+
+const MASTODON_ALT_TEXT_LIMIT = 1500;
+const MASTODON_MEDIA_READY_POLLS = 12;
+
+async function uploadMastodonMedia(
+  runtime: SumiRuntime,
+  base: string,
+  accessToken: string,
+  kind: "mastodon" | "pixelfed",
+  asset: { bytes: Uint8Array; contentType: string; filename: string },
+  alt: string | undefined
+): Promise<string> {
+  const form = new FormData();
+  form.append("file", new Blob([asset.bytes.slice().buffer], { type: asset.contentType }), asset.filename);
+  if (alt) form.append("description", truncateSyndicationText(alt, MASTODON_ALT_TEXT_LIMIT));
+
+  const upRes = await safePublicFetch(
+    runtime,
+    `${base}/api/v2/media`,
+    { method: "POST", headers: { authorization: `Bearer ${accessToken}` }, body: form },
+    { timeoutMs: UPLOAD_TIMEOUT_MS }
+  );
+  if (!upRes.ok) {
+    throw new Error(`${kind} media upload failed (${upRes.status}): ${await upRes.text()}`);
+  }
+  const uploaded = (await upRes.json()) as { id?: string; url?: string | null };
+  if (!uploaded.id) throw new Error(`${kind} media upload returned no media ID.`);
+
+  // 202 (or a null url) means the server is still processing; statuses can't attach it until it's done
+  if (upRes.status !== 202 && uploaded.url !== null) return uploaded.id;
+  for (let attempt = 0; attempt < MASTODON_MEDIA_READY_POLLS; attempt += 1) {
+    await pollDelay(attempt);
+    const check = await safePublicFetch(runtime, `${base}/api/v1/media/${encodeURIComponent(uploaded.id)}`, {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    if (check.status === 200) {
+      const ready = (await check.json()) as { url?: string | null };
+      if (ready.url !== null) return uploaded.id;
+    } else if (check.status !== 206) {
+      throw new Error(`${kind} media processing check failed (${check.status}).`);
+    }
+  }
+  throw new Error(`${kind} is still processing the media. It will be retried.`);
+}
+
+/**
+ * Finds the status a reply answers on the user's own server. When the target
+ * isn't a post that server can see, the reply is skipped rather than posted
+ * out of context.
+ */
+async function resolveMastodonReplyId(
+  runtime: SumiRuntime,
+  base: string,
+  accessToken: string,
+  kind: "mastodon" | "pixelfed",
+  post: PostRecord
+): Promise<{ id: string } | { skipReason: string }> {
+  const unreachable = { skipReason: `The post being replied to isn't reachable from ${kind}.` };
+  if (post.replyTarget?.id) return { id: post.replyTarget.id };
+  if (!post.inReplyTo) return unreachable;
+  const searchRes = await safePublicFetch(
+    runtime,
+    `${base}/api/v2/search?q=${encodeURIComponent(post.inReplyTo)}&resolve=true&type=statuses&limit=1`,
+    { headers: { authorization: `Bearer ${accessToken}` } }
+  );
+  if (searchRes.status === 401 || searchRes.status === 403) {
+    // Connections made before replies needed read:search can't look posts up
+    return { skipReason: `Reconnect ${kind} in Social & Federation so replies can find the post they answer.` };
+  }
+  if (!searchRes.ok) {
+    throw new Error(`${kind} could not look up the post being replied to (${searchRes.status}).`);
+  }
+  const searchJson = (await searchRes.json()) as { statuses?: Array<{ id?: string }> };
+  const id = searchJson.statuses?.[0]?.id;
+  return id ? { id } : unreachable;
+}
+
 async function publishMastodonLike(
   runtime: SumiRuntime,
   site: SiteSettings,
@@ -91,50 +167,26 @@ async function publishMastodonLike(
   if (!isSafePublicUrl(base)) {
     throw new Error(`Invalid ${kind} instance URL.`);
   }
-  const canonicalUrl = canonicalPostUrl(site.url, post.urlPath);
-  const statusText = formatSyndicationText(post, canonicalUrl, { maxLength: 500 });
-
-  const mediaIds: string[] = [];
-  const mediaList = [
-    ...post.photos.map((p) => ({ url: p.url, alt: p.alt })),
-    ...post.videos.map((v) => ({ url: v.url, alt: v.alt })),
-  ].slice(0, 4);
-
+  const mediaList = pickMastodonMedia(post);
   if (kind === "pixelfed" && mediaList.length === 0) {
     return { status: "skipped", reason: "Pixelfed requires at least one image or video." };
   }
 
+  let inReplyToId: string | undefined;
+  if (post.kind === "reply") {
+    const target = await resolveMastodonReplyId(runtime, base, accessToken, kind, post);
+    if ("skipReason" in target) return { status: "skipped", reason: target.skipReason };
+    inReplyToId = target.id;
+  }
+
+  const canonicalUrl = canonicalPostUrl(site.url, post.urlPath);
+  const statusText = formatSyndicationText(post, canonicalUrl, { maxLength: 500 });
+
+  const mediaIds: string[] = [];
   for (const item of mediaList) {
     const loaded = await loadMediaAsset(runtime, site.url, item.url);
     const asset = await prepareSyndicationImage(runtime, loaded, kind);
-    const form = new FormData();
-    const blob = new Blob([asset.bytes.slice().buffer], { type: asset.contentType });
-    form.append("file", blob, asset.filename);
-    if (item.alt) form.append("description", item.alt);
-
-    const upRes = await safePublicFetch(
-      runtime,
-      `${base}/api/v2/media`,
-      { method: "POST", headers: { authorization: `Bearer ${accessToken}` }, body: form },
-      { timeoutMs: UPLOAD_TIMEOUT_MS }
-    );
-    if (!upRes.ok) {
-      throw new Error(`${kind} media upload failed (${upRes.status}): ${await upRes.text()}`);
-    }
-    const upJson = (await upRes.json()) as { id?: string };
-    if (upJson.id) mediaIds.push(upJson.id);
-  }
-
-  let inReplyToId = post.replyTarget?.id ?? undefined;
-  if (!inReplyToId && post.inReplyTo) {
-    const searchRes = await safePublicFetch(runtime,
-      `${base}/api/v2/search?q=${encodeURIComponent(post.inReplyTo)}&resolve=true&type=statuses&limit=1`,
-      { headers: { authorization: `Bearer ${accessToken}` } }
-    );
-    if (searchRes.ok) {
-      const searchJson = (await searchRes.json()) as { statuses?: Array<{ id?: string }> };
-      inReplyToId = searchJson.statuses?.[0]?.id;
-    }
+    mediaIds.push(await uploadMastodonMedia(runtime, base, accessToken, kind, asset, item.alt));
   }
 
   const res = await safePublicFetch(runtime, `${base}/api/v1/statuses`, {
@@ -142,6 +194,8 @@ async function publishMastodonLike(
     headers: {
       authorization: `Bearer ${accessToken}`,
       "content-type": "application/json",
+      // A retry after a lost response returns the original status instead of posting twice
+      "idempotency-key": `sumi-${post.id}-${kind}`,
     },
     body: JSON.stringify({
       status: statusText,
@@ -149,12 +203,120 @@ async function publishMastodonLike(
       in_reply_to_id: inReplyToId,
       visibility: "public",
     }),
-  });
+  }, { timeoutMs: UPLOAD_TIMEOUT_MS });
   if (!res.ok) {
     throw new Error(`${kind} post failed (${res.status}): ${await res.text()}`);
   }
   const created = (await res.json()) as { id?: string; url?: string };
   return { status: "published", id: created.id, url: created.url };
+}
+
+interface BlueskySession {
+  did: string;
+  handle: string;
+  accessJwt: string;
+  /** The account's own PDS, which video uploads must be authorised for (not the bsky.social entryway). */
+  pdsUrl: string;
+}
+
+async function createBlueskySession(
+  runtime: SumiRuntime,
+  service: string,
+  identifier: string,
+  password: string
+): Promise<BlueskySession> {
+  const sessRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.server.createSession`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ identifier, password }),
+  });
+  if (!sessRes.ok) {
+    throw new Error(`Bluesky login failed (${sessRes.status}): ${await sessRes.text()}`);
+  }
+  const session = (await sessRes.json()) as {
+    did: string;
+    handle: string;
+    accessJwt: string;
+    didDoc?: { service?: Array<{ id?: string; type?: string; serviceEndpoint?: unknown }> };
+  };
+  const pdsEntry = session.didDoc?.service?.find(
+    (entry) => entry.id?.endsWith("#atproto_pds") || entry.type === "AtprotoPersonalDataServer"
+  );
+  const pdsUrl =
+    typeof pdsEntry?.serviceEndpoint === "string" && isSafePublicUrl(pdsEntry.serviceEndpoint)
+      ? pdsEntry.serviceEndpoint.replace(/\/+$/, "")
+      : service;
+  return { did: session.did, handle: session.handle, accessJwt: session.accessJwt, pdsUrl };
+}
+
+/**
+ * A record key fixed by the post, so a retry after a lost response rewrites
+ * the same Bluesky post instead of creating a second one.
+ */
+export function blueskyRecordKeyForPost(post: Pick<PostRecord, "id" | "publishedAt">): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < post.id.length; i += 1) {
+    hash = Math.imul(hash ^ post.id.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  const publishedMs = post.publishedAt ? Date.parse(post.publishedAt) : NaN;
+  const baseMs = Number.isFinite(publishedMs) ? publishedMs : 0;
+  return createTid(baseMs * 1000 + (hash % 1000), hash % 1024);
+}
+
+const BLUESKY_VIDEO_POLLS = 40;
+
+async function uploadBlueskyVideo(
+  runtime: SumiRuntime,
+  session: BlueskySession,
+  asset: { bytes: Uint8Array; contentType: string; filename: string }
+): Promise<unknown> {
+  const pdsHost = new URL(session.pdsUrl).hostname;
+  const exp = Math.floor(Date.now() / 1000) + 30 * 60;
+  const authRes = await safePublicFetch(
+    runtime,
+    `${session.pdsUrl}/xrpc/com.atproto.server.getServiceAuth?aud=${encodeURIComponent(`did:web:${pdsHost}`)}&lxm=com.atproto.repo.uploadBlob&exp=${exp}`,
+    { headers: { authorization: `Bearer ${session.accessJwt}` } }
+  );
+  if (!authRes.ok) {
+    throw new Error(`Bluesky service auth failed (${authRes.status}): ${await authRes.text()}`);
+  }
+  const { token: serviceJwt } = (await authRes.json()) as { token: string };
+
+  const uploadUrl = `https://video.bsky.app/xrpc/app.bsky.video.uploadVideo?did=${encodeURIComponent(session.did)}&name=${encodeURIComponent(asset.filename)}`;
+  const upRes = await runtime.fetch(uploadUrl, {
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    method: "POST",
+    headers: { authorization: `Bearer ${serviceJwt}`, "content-type": asset.contentType },
+    body: asset.bytes.slice().buffer,
+  });
+  type JobStatus = { jobId?: string; blob?: unknown; state?: string; error?: string; message?: string };
+  const uploaded = (await upRes.json().catch(() => ({}))) as JobStatus;
+  // 409 means this exact video was uploaded before (an earlier attempt); its job carries on
+  if (!upRes.ok && !(upRes.status === 409 && uploaded.jobId)) {
+    throw new Error(`Bluesky video upload failed (${upRes.status}): ${uploaded.message ?? uploaded.error ?? ""}`.trim());
+  }
+
+  let job = uploaded;
+  for (let attempt = 0; attempt < BLUESKY_VIDEO_POLLS && !job.blob; attempt += 1) {
+    if (job.state === "JOB_STATE_FAILED") break;
+    if (!job.jobId) break;
+    await pollDelay(attempt);
+    const pollRes = await runtime.fetch(
+      `https://video.bsky.app/xrpc/app.bsky.video.getJobStatus?jobId=${encodeURIComponent(job.jobId)}`,
+      { headers: { authorization: `Bearer ${serviceJwt}` }, signal: AbortSignal.timeout(15_000) }
+    );
+    if (pollRes.ok) {
+      const pollJson = (await pollRes.json()) as { jobStatus?: JobStatus };
+      if (pollJson.jobStatus) job = { ...pollJson.jobStatus, jobId: pollJson.jobStatus.jobId ?? job.jobId };
+    }
+  }
+  if (job.state === "JOB_STATE_FAILED") {
+    throw new Error(`Bluesky could not process the video: ${job.error ?? job.message ?? "unknown error"}.`);
+  }
+  if (!job.blob) {
+    throw new Error("Bluesky is still processing the video. It will be retried.");
+  }
+  return job.blob;
 }
 
 async function publishBluesky(
@@ -173,19 +335,21 @@ async function publishBluesky(
     throw new Error("Bluesky is not connected. Add your handle and app password in Social & Federation.");
   }
 
-  const sessRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.server.createSession`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ identifier, password }),
-  });
-  if (!sessRes.ok) {
-    throw new Error(`Bluesky login failed (${sessRes.status}): ${await sessRes.text()}`);
+  const session = await createBlueskySession(runtime, service, identifier, password);
+
+  let replyRef: { root: { uri: string; cid: string }; parent: { uri: string; cid: string } } | undefined;
+  if (post.kind === "reply") {
+    const resolvedRef = post.inReplyTo
+      ? await resolveBskyReplyRefs(runtime, post.inReplyTo, post.replyTarget, {
+          serviceUrl: service,
+          accessJwt: session.accessJwt,
+        })
+      : null;
+    if (!resolvedRef) {
+      return { status: "skipped", reason: "The post being replied to isn't on Bluesky." };
+    }
+    replyRef = resolvedRef;
   }
-  const session = (await sessRes.json()) as {
-    did: string;
-    handle: string;
-    accessJwt: string;
-  };
 
   const canonicalUrl = canonicalPostUrl(site.url, post.urlPath);
   const text = formatSyndicationText(post, canonicalUrl, { maxLength: 300 });
@@ -194,49 +358,12 @@ async function publishBluesky(
   let embed: Record<string, unknown> | undefined;
 
   if (!post.title && post.videos.length > 0) {
-    // Video upload via video.bsky.app with service auth + job polling
     const video = post.videos[0]!;
     const asset = await loadMediaAsset(runtime, site.url, video.url);
-    const pdsHost = new URL(service).hostname;
-    const authRes = await safePublicFetch(runtime,
-      `${service}/xrpc/com.atproto.server.getServiceAuth?aud=did:web:${encodeURIComponent(pdsHost)}&lxm=com.atproto.repo.uploadBlob`,
-      { headers: { authorization: `Bearer ${session.accessJwt}` } }
-    );
-    if (!authRes.ok) {
-      throw new Error(`Bluesky service auth failed (${authRes.status})`);
-    }
-    const { token: serviceJwt } = (await authRes.json()) as { token: string };
-
-    const uploadUrl = `https://video.bsky.app/xrpc/app.bsky.video.uploadVideo?did=${encodeURIComponent(session.did)}&name=${encodeURIComponent(asset.filename)}`;
-    const upRes = await runtime.fetch(uploadUrl, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${serviceJwt}`,
-        "content-type": asset.contentType,
-      },
-      body: asset.bytes.slice().buffer,
-    });
-    if (!upRes.ok) {
-      throw new Error(`Bluesky video upload failed (${upRes.status}): ${await upRes.text()}`);
-    }
-    let job = (await upRes.json()) as { jobId?: string; blob?: unknown; state?: string };
-    for (let i = 0; i < 10 && !job.blob && job.jobId; i++) {
-      const pollRes = await runtime.fetch(
-        `https://video.bsky.app/xrpc/app.bsky.video.getJobStatus?jobId=${encodeURIComponent(job.jobId)}`,
-        { headers: { authorization: `Bearer ${serviceJwt}` } }
-      );
-      if (pollRes.ok) {
-        const pollJson = (await pollRes.json()) as { jobStatus?: typeof job };
-        if (pollJson.jobStatus) job = pollJson.jobStatus;
-      }
-      if (job.blob || job.state === "JOB_STATE_FAILED") break;
-    }
-    if (!job.blob) {
-      throw new Error("Bluesky video processing did not return a blob.");
-    }
+    const blob = await uploadBlueskyVideo(runtime, session, asset);
     embed = {
       $type: "app.bsky.embed.video",
-      video: job.blob,
+      video: blob,
       ...(video.alt ? { alt: video.alt } : {}),
     };
   } else if (!post.title && post.photos.length > 0) {
@@ -269,25 +396,18 @@ async function publishBluesky(
     embed = { $type: "app.bsky.embed.images", images };
   }
 
-  let replyRef: { root: { uri: string; cid: string }; parent: { uri: string; cid: string } } | undefined;
-  if (post.inReplyTo) {
-    const resolved = await resolveBskyReplyRefs(runtime, post.inReplyTo, post.replyTarget, {
-      serviceUrl: service,
-      accessJwt: session.accessJwt,
-    });
-    if (resolved) replyRef = resolved;
-  }
-
   const record: Record<string, unknown> = {
     $type: "app.bsky.feed.post",
     text,
-    createdAt: post.publishedAt ?? new Date().toISOString(),
+    // When it was shared, as with Mastodon: Bluesky sorts timelines by the earlier of this and when it
+    // saw the post, so an older post shared now would otherwise land out of sight
+    createdAt: new Date().toISOString(),
     ...(facets.length > 0 ? { facets } : {}),
     ...(embed ? { embed } : {}),
     ...(replyRef ? { reply: replyRef } : {}),
   };
 
-  const createRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.repo.createRecord`, {
+  const putRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.repo.putRecord`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${session.accessJwt}`,
@@ -296,13 +416,14 @@ async function publishBluesky(
     body: JSON.stringify({
       repo: session.did,
       collection: "app.bsky.feed.post",
+      rkey: blueskyRecordKeyForPost(post),
       record,
     }),
   });
-  if (!createRes.ok) {
-    throw new Error(`Bluesky createRecord failed (${createRes.status}): ${await createRes.text()}`);
+  if (!putRes.ok) {
+    throw new Error(`Bluesky post failed (${putRes.status}): ${await putRes.text()}`);
   }
-  const created = (await createRes.json()) as { uri: string; cid: string };
+  const created = (await putRes.json()) as { uri: string; cid: string };
   const rkey = created.uri.split("/").pop() ?? "";
   return {
     status: "published",
@@ -395,6 +516,7 @@ async function publishFlickr(
         .join(", ");
 
     const res = await runtime.fetch(restUrl, {
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
       method: "POST",
       headers: {
         authorization: authHeader,
@@ -427,10 +549,10 @@ async function publishFlickr(
   const loaded = await loadMediaAsset(runtime, site.url, photo.url);
   const asset = await prepareSyndicationImage(runtime, loaded, "flickr");
   const uploadUrl = "https://up.flickr.com/services/upload/";
-  const canonicalUrl = canonicalPostUrl(site.url, post.urlPath);
   // Flickr substitutes the filename if title is omitted, so always send explicit title="" for untitled notes.
   const title = post.title?.trim() ?? "";
-  const description = `${formatSyndicationText(post, canonicalUrl, { maxLength: 1000 })}\n\n${canonicalUrl}`.trim();
+  // The description is the post's own text, with no link back (as in Sumi v2)
+  const description = htmlToPlainText(post.html);
 
   const oauthParams: Record<string, string> = {
     oauth_consumer_key: consumerKey,
@@ -459,6 +581,7 @@ async function publishFlickr(
   form.append("photo", new Blob([asset.bytes.slice().buffer], { type: asset.contentType }), asset.filename);
 
   const res = await runtime.fetch(uploadUrl, {
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     method: "POST",
     headers: { authorization: authHeader },
     body: form,
@@ -476,31 +599,14 @@ async function publishFlickr(
   };
 }
 
-async function publishBuffer(
-  runtime: SumiRuntime,
-  site: SiteSettings,
-  post: PostRecord,
-  service: string,
-  account?: string
-): Promise<SyndicationPublishResult> {
+type BufferGraphql = (query: string, variables?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+/** One Buffer GraphQL connection: refreshes the access token once on a 401, and throws on GraphQL errors. */
+async function createBufferClient(runtime: SumiRuntime, site: SiteSettings): Promise<BufferGraphql> {
   let bufferAuth = await resolveValidBufferAccessToken(runtime, site);
-
-  const info = resolveBufferService(service);
-  if (info.excluded) {
-    return { status: "skipped", reason: `Buffer channel '${service}' is excluded.` };
-  }
-
-  const hasVideos = post.videos.length > 0;
-  const hasPhotos = post.photos.length > 0;
-  if (info.requiresVideo && !hasVideos) {
-    return { status: "skipped", reason: `${info.canonical} requires a video.` };
-  }
-  if (info.requiresMedia && !hasVideos && !hasPhotos) {
-    return { status: "skipped", reason: `${info.canonical} requires an image or video.` };
-  }
-
   const graphql = async (query: string, variables?: Record<string, unknown>, retried = false): Promise<Record<string, unknown>> => {
     const res = await runtime.fetch("https://api.buffer.com", {
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
       method: "POST",
       headers: {
         authorization: `Bearer ${bufferAuth.token}`,
@@ -521,6 +627,59 @@ async function publishBuffer(
     }
     return json.data ?? {};
   };
+  return (query, variables) => graphql(query, variables);
+}
+
+export interface BufferPostOutcome {
+  status: string;
+  url?: string;
+  error?: string;
+}
+
+/**
+ * Where a Buffer post stands. Buffer answers "share now" before the network has the post, so its
+ * link (the X post, say) is only known once Buffer has sent it.
+ */
+export async function fetchBufferPostOutcome(
+  runtime: SumiRuntime,
+  site: SiteSettings,
+  bufferPostId: string
+): Promise<BufferPostOutcome> {
+  const graphql = await createBufferClient(runtime, site);
+  const data = await graphql(
+    `query Post($input: PostInput!) { post(input: $input) { status externalLink error { message } } }`,
+    { input: { id: bufferPostId } }
+  );
+  const post = data.post as { status?: string; externalLink?: string | null; error?: { message?: string } | null } | undefined;
+  return {
+    status: post?.status ?? "",
+    url: safeHttpUrl(post?.externalLink) ?? undefined,
+    error: post?.error?.message ?? undefined,
+  };
+}
+
+async function publishBuffer(
+  runtime: SumiRuntime,
+  site: SiteSettings,
+  post: PostRecord,
+  service: string,
+  account?: string
+): Promise<SyndicationPublishResult> {
+  const info = resolveBufferService(service);
+  if (info.excluded) {
+    return { status: "skipped", reason: `Buffer channel '${service}' is excluded.` };
+  }
+
+  const hasVideos = post.videos.length > 0;
+  const hasPhotos = post.photos.length > 0;
+  if (info.requiresVideo && !hasVideos) {
+    return { status: "skipped", reason: `${info.canonical} requires a video.` };
+  }
+  if (info.requiresMedia && !hasVideos && !hasPhotos) {
+    return { status: "skipped", reason: `${info.canonical} requires an image or video.` };
+  }
+
+  const graphql = await createBufferClient(runtime, site);
 
   // Resolve channel dynamically at publish time from BUFFER_API_KEY
   const channelsData = await graphql(
@@ -613,7 +772,7 @@ async function publishBuffer(
   return {
     status: "published",
     id: outcome?.post?.id,
-    url: outcome?.post?.externalLink,
+    url: safeHttpUrl(outcome?.post?.externalLink) ?? undefined,
   };
 }
 
@@ -715,15 +874,7 @@ async function deleteBluesky(
   const rkey = parts[2] || "";
   if (!rkey) return false;
 
-  const sessRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.server.createSession`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ identifier, password }),
-  });
-  if (!sessRes.ok) {
-    throw new Error(`Bluesky login failed (${sessRes.status}): ${await sessRes.text()}`);
-  }
-  const session = (await sessRes.json()) as { did: string; accessJwt: string };
+  const session = await createBlueskySession(runtime, service, identifier, password);
 
   const delRes = await safePublicFetch(runtime, `${service}/xrpc/com.atproto.repo.deleteRecord`, {
     method: "POST",
@@ -800,6 +951,7 @@ async function deleteFlickr(
       .join(", ");
 
   const res = await runtime.fetch(restUrl, {
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     method: "POST",
     headers: {
       authorization: authHeader,
@@ -824,40 +976,19 @@ async function deleteBuffer(
   entry: SyndicationDeleteEntry
 ): Promise<boolean> {
   if (!entry.id?.trim()) return false;
-  let bufferAuth: Awaited<ReturnType<typeof resolveValidBufferAccessToken>>;
   try {
-    bufferAuth = await resolveValidBufferAccessToken(runtime, site);
-  } catch {
-    return false;
-  }
-
-  const attempt = async (retried = false): Promise<boolean> => {
-    const res = await runtime.fetch("https://api.buffer.com", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${bufferAuth.token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        query: `mutation DeletePost($input: DeletePostInput!) {
-          deletePost(input: $input) {
-            ... on DeletePostSuccess { id }
-            ... on MutationError { message }
-          }
-        }`,
-        variables: { input: { id: entry.id } },
-      }),
-    });
-    if (res.status === 401 && bufferAuth.canRefresh && !retried) {
-      bufferAuth = await resolveValidBufferAccessToken(runtime, site, { forceRefresh: true });
-      return attempt(true);
-    }
-    // Buffer cannot delete posts already sent out to third-party networks; treat gracefully.
-    return res.ok;
-  };
-
-  try {
-    return await attempt();
+    const graphql = await createBufferClient(runtime, site);
+    // Buffer cannot delete posts already sent out to the network, and answers with a MutationError
+    await graphql(
+      `mutation DeletePost($input: DeletePostInput!) {
+        deletePost(input: $input) {
+          ... on DeletePostSuccess { id }
+          ... on MutationError { message }
+        }
+      }`,
+      { input: { id: entry.id } }
+    );
+    return true;
   } catch {
     return false;
   }

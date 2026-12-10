@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import type { SumiRuntime } from "./ports/index.js";
 import type { AppEnv } from "./core/context.js";
 import { ensureMigrated } from "./db/migrations.js";
@@ -153,6 +154,12 @@ import {
   registerActivityPubHooks,
 } from "./activitypub/federation.js";
 import {
+  handleFollowingCsvApi,
+  handleGetActivityPubMoveApi,
+  handleMoveActivityPubApi,
+  handleUndoActivityPubMoveApi,
+} from "./activitypub/move-out.js";
+import {
   handleMastodonMigrateOAuthCallback,
   handleMigrateMastodonApi,
   handleMigrateMastodonZipApi,
@@ -244,6 +251,16 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
   registerActivityPubHooks();
 
   const app = new Hono<AppEnv>();
+
+  // Handlers read bodies with c.req.json(); a malformed body is the client's mistake, not a server error
+  app.onError((err, c) => {
+    if (err instanceof HTTPException) return err.getResponse();
+    if (err instanceof SyntaxError && (c.req.header("content-type") ?? "").toLowerCase().includes("json")) {
+      return c.json({ error: "invalid_request", message: "The request body isn't valid JSON." }, 400);
+    }
+    console.error(err);
+    return c.text("Internal Server Error", 500);
+  });
 
   // Inject runtime, auto-apply SQLite migrations and attach baseline security headers
   app.use("*", async (c, next) => {
@@ -405,6 +422,10 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
   app.post("/api/v1/replies/sync", requireAuth("admin"), handleSyncRepliesApi);
   app.get("/api/v1/flickr/comments", requireAuth("admin"), handleListFlickrCommentsApi);
   app.get("/api/v1/activitypub/followers", requireAuth("admin"), handleListFollowersApi);
+  app.get("/api/v1/activitypub/move", requireAuth("admin"), handleGetActivityPubMoveApi);
+  app.post("/api/v1/activitypub/move", requireAuth("admin"), handleMoveActivityPubApi);
+  app.delete("/api/v1/activitypub/move", requireAuth("admin"), handleUndoActivityPubMoveApi);
+  app.get("/api/v1/activitypub/following.csv", requireAuth("admin"), handleFollowingCsvApi);
   app.get("/api/v1/following", requireAuth("admin"), handleListFollowingApi);
   app.post("/api/v1/following", requireAuth("admin"), handleCreateFollowingApi);
   app.patch("/api/v1/following/:id", requireAuth("admin"), handleUpdateFollowingApi);

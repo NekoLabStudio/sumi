@@ -236,6 +236,19 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       attachment?: { type: string; url: string; name?: string } | Array<{ type: string; url: string; name?: string }>;
     };
     expect(noteObj.content).toContain("Golden hour over the harbour.");
+
+    // Links and images inside the text point at the site, not at the reader's own server
+    const inlineRes = await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ markdown: "My [CV](/cv/) and ![map](/media/2026/11/map.png)" }),
+    });
+    const inlinePost = (await inlineRes.json()) as { id: string };
+    const inlineObj = (await (
+      await h.request(`/users/ivo/notes/${inlinePost.id}`, { headers: { accept: "application/activity+json" } })
+    ).json()) as { content: string };
+    expect(inlineObj.content).toContain('href="https://example.test/cv/"');
+    expect(inlineObj.content).toContain('src="https://example.test/media/2026/11/map.png"');
     const att = Array.isArray(noteObj.attachment) ? noteObj.attachment[0] : noteObj.attachment;
     expect(att?.type).toBe("Image");
     expect(att?.url).toBe("https://example.test/media/2026/11/harbour.jpg");
@@ -290,6 +303,141 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     const followersJson = (await followersRes.json()) as { total: number; items: { handle: string }[] };
     expect(followersJson.total).toBe(1);
     expect(followersJson.items[0]?.handle).toBe("alice");
+  });
+
+  it("federates edits to published posts as Update rather than a repeated Create", async () => {
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ features: { activitypub: true }, activitypubConfig: { handle: "ivo" } }),
+    });
+    await h.executeDb(
+      `INSERT INTO activitypub_followers (actor_uri, inbox_uri, shared_inbox_uri, handle, name, accepted_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        "https://remote.example/users/alice",
+        "https://remote.example/users/alice/inbox",
+        "https://remote.example/inbox",
+        "alice",
+        "Alice",
+        new Date().toISOString(),
+      ]
+    );
+
+    const created = (await (
+      await h.request("/api/v1/posts", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ markdown: "First thought." }),
+      })
+    ).json()) as { id: string };
+
+    const deliveries = async () => {
+      const rows = await h.queryDb<{ payload_json: string }>(
+        "SELECT payload_json FROM jobs WHERE type = 'activitypub:task'"
+      );
+      const types = rows.map((r) => r.payload_json);
+      return {
+        creates: types.filter((p) => p.includes('\\"type\\":\\"Create\\"') || p.includes('"type":"Create"')).length,
+        updates: types.filter((p) => p.includes('\\"type\\":\\"Update\\"') || p.includes('"type":"Update"')).length,
+      };
+    };
+    const afterCreate = await deliveries();
+    expect(afterCreate.creates).toBeGreaterThanOrEqual(1);
+    expect(afterCreate.updates).toBe(0);
+
+    const editRes = await h.request(`/api/v1/posts/${created.id}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ markdown: "First thought, revised." }),
+    });
+    expect(editRes.status).toBe(200);
+
+    const afterEdit = await deliveries();
+    expect(afterEdit.creates).toBe(afterCreate.creates);
+    expect(afterEdit.updates).toBeGreaterThanOrEqual(1);
+  });
+
+  it("moves the account to another server, hands Mastodon back to cross-posting and can undo the move", async () => {
+    const auth = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: auth,
+      body: JSON.stringify({ features: { activitypub: true, syndication: true }, activitypubConfig: { handle: "ivo" } }),
+    });
+    await h.executeDb(
+      `INSERT INTO activitypub_followers (actor_uri, inbox_uri, shared_inbox_uri, handle, name, accepted_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      ["https://remote.example/users/alice", "https://remote.example/users/alice/inbox", "https://remote.example/inbox", "alice", "Alice", new Date().toISOString()]
+    );
+    await h.executeDb(
+      `INSERT INTO following (id, kind, role, target_id, handle, status, source, created_at, updated_at)
+       VALUES ('f1', 'activitypub', 'standalone', 'https://friends.example/users/bob', 'bob@friends.example', 'accepted', 'api', ?, ?)`,
+      [new Date().toISOString(), new Date().toISOString()]
+    );
+
+    let aliases: string[] = [];
+    await h.setMockFetch(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("https://new.social/.well-known/webfinger")) {
+        return Response.json({ links: [{ rel: "self", type: "application/activity+json", href: "https://new.social/users/ivo" }] });
+      }
+      if (url === "https://new.social/users/ivo") {
+        return new Response(
+          JSON.stringify({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            id: "https://new.social/users/ivo",
+            type: "Person",
+            preferredUsername: "ivo",
+            inbox: "https://new.social/users/ivo/inbox",
+            alsoKnownAs: aliases,
+          }),
+          { headers: { "content-type": "application/activity+json" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    const move = (target: string) =>
+      h.request("/api/v1/activitypub/move", { method: "POST", headers: auth, body: JSON.stringify({ target }) });
+    const actor = async () =>
+      (await (await h.request("/users/ivo", { headers: { accept: "application/activity+json" } })).json()) as { movedTo?: string };
+    const queued = async (type: string) =>
+      (await h.queryDb<{ payload_json: string }>("SELECT payload_json FROM jobs WHERE type = 'activitypub:task'"))
+        .filter((r) => r.payload_json.includes(`\\"type\\":\\"${type}\\"`) || r.payload_json.includes(`"type":"${type}"`)).length;
+
+    // The new account has to list this one as an alias first
+    const refused = await move("@ivo@new.social");
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { message: string }).message).toContain("@ivo@example.test");
+    expect((await actor()).movedTo).toBeUndefined();
+
+    aliases = ["https://example.test/users/ivo"];
+    const moved = await move("@ivo@new.social");
+    expect(moved.status).toBe(200);
+    expect(((await moved.json()) as { movedTo: { handle: string } }).movedTo.handle).toBe("ivo@new.social");
+    expect((await actor()).movedTo).toBe("https://new.social/users/ivo");
+    expect(await queued("Move")).toBe(1);
+
+    // Mastodon cross-posting is no longer redundant, and link previews credit the new account
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: auth,
+      body: JSON.stringify({ syndicationConfig: { targets: ["mastodon"] } }),
+    });
+    const site = (await (await h.request("/api/v1/site", { headers: auth })).json()) as { syndicationConfig: { targets: string[] } };
+    expect(site.syndicationConfig.targets).toEqual(["mastodon"]);
+    const post = (await (await h.request("/api/v1/posts", { method: "POST", headers: auth, body: JSON.stringify({ markdown: "Hello from here." }) })).json()) as { urlPath: string };
+    expect(await (await h.request(post.urlPath)).text()).toContain('<meta name="fediverse:creator" content="@ivo@new.social">');
+
+    // The following list in Mastodon's import format
+    const csv = await h.request("/api/v1/activitypub/following.csv", { headers: auth });
+    expect(csv.headers.get("content-type")).toContain("text/csv");
+    expect(await csv.text()).toBe("Account address,Show boosts,Notify on new posts,Languages\nbob@friends.example,true,false,\n");
+
+    const undone = await h.request("/api/v1/activitypub/move", { method: "DELETE", headers: auth });
+    expect(undone.status).toBe(200);
+    expect((await actor()).movedTo).toBeUndefined();
+    expect(await queued("Update")).toBeGreaterThanOrEqual(1);
   });
 
   it("handles incoming ActivityPub Move activities on /inbox for followed accounts and rejects spoofed moves without alsoKnownAs", async () => {

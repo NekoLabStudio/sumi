@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import { join, relative, resolve, sep } from "node:path";
 import { SUMI_VERSION } from "./env.js";
@@ -20,13 +19,10 @@ import {
 import { hashPassword, validatePassword, validateUsername } from "./auth/password.js";
 import { createInterface } from "node:readline/promises";
 import { getSiteSettings } from "./db/site.js";
-import { listPosts } from "./db/posts.js";
-import { collectCustomThemeExportEntries } from "./db/themes.js";
-import { listCollectionItems, listCollections } from "./collections/db.js";
-import { buildExportBundle } from "./content/export.js";
-import { buildZipArchive, type ZipEntryInput } from "./content/zip.js";
+import { buildSiteExportZip } from "./content/site-export.js";
 import { importV2Bundle, type ImportFileEntry } from "./content/import-v2.js";
 import { cmdMcp } from "./cli/mcp.js";
+import { writeDeployConfigWithoutR2 } from "./cli/deploy.js";
 import { cmdMigrate, cmdUpdate } from "./cli/update.js";
 import { cmdThemeCheck, cmdThemeDev, cmdThemeInit, cmdThemeRemote } from "./cli/theme-dev.js";
 import {
@@ -233,11 +229,7 @@ async function cmdDeploy(flags: Record<string, string | boolean>): Promise<void>
   if (r2Available) {
     deployCode = await runSubprocess("npx", ["wrangler", "deploy"]);
   } else {
-    const rawConfig = await readFile(resolve(process.cwd(), "wrangler.jsonc"), "utf8");
-    const parsed = JSON.parse(rawConfig.replace(/^\s*\/\/.*$/gm, "")) as Record<string, unknown>;
-    delete parsed.r2_buckets;
-    const tmpConfig = join(tmpdir(), `sumi-wrangler-${Date.now()}.json`);
-    await writeFile(tmpConfig, JSON.stringify(parsed, null, 2), "utf8");
+    const tmpConfig = await writeDeployConfigWithoutR2(process.cwd());
     try {
       deployCode = await runSubprocess("npx", ["wrangler", "deploy", "--config", tmpConfig]);
     } finally {
@@ -339,44 +331,10 @@ async function cmdExport(outPath: string, flags: Record<string, string | boolean
   });
   try {
     await runMigrations(handle.runtime.db);
-    const [site, postsRes, pagesRes, repliesRes, collections] = await Promise.all([
-      getSiteSettings(handle.runtime.db, "http://localhost:3000"),
-      listPosts(handle.runtime.db, { kind: "post", status: "all", limit: 2000 }),
-      listPosts(handle.runtime.db, { kind: "page", status: "all", limit: 2000 }),
-      listPosts(handle.runtime.db, { kind: "reply", status: "all", limit: 2000 }),
-      listCollections(handle.runtime.db),
-    ]);
-    const collectionsWithItems = await Promise.all(
-      collections.map(async (collection) => ({
-        collection,
-        items: await listCollectionItems(handle.runtime.db, collection.name, { includeDrafts: true }),
-      }))
-    );
-
-    const bundle = buildExportBundle(site, postsRes.items, pagesRes.items, repliesRes.items, collectionsWithItems);
-    const entries: ZipEntryInput[] = bundle.files.map((f) => ({ path: f.path, data: f.content }));
-
-    if (handle.runtime.media?.list) {
-      for (const obj of await handle.runtime.media.list("media/")) {
-        const loaded = await handle.runtime.media.get(obj.key);
-        if (!loaded) continue;
-        const data =
-          loaded.body instanceof Uint8Array
-            ? loaded.body
-            : new Uint8Array(await new Response(loaded.body).arrayBuffer());
-        const zipPath = obj.key.startsWith("media/") ? `content/${obj.key}` : `content/media/${obj.key}`;
-        entries.push({ path: zipPath, data });
-      }
-    }
-
-    const themeEntries = await collectCustomThemeExportEntries(handle.runtime.db, handle.runtime.media);
-    for (const entry of themeEntries) {
-      entries.push(entry);
-    }
-
-    const zipBytes = buildZipArchive(entries);
+    const site = await getSiteSettings(handle.runtime.db, "http://localhost:3000");
+    const { bytes: zipBytes, fileCount } = await buildSiteExportZip(handle.runtime, site);
     await writeFile(resolve(outPath), zipBytes);
-    console.log(`Exported ${entries.length} files to ${resolve(outPath)}.`);
+    console.log(`Exported ${fileCount} files to ${resolve(outPath)}.`);
   } finally {
     await handle.close();
   }

@@ -10,7 +10,7 @@ import {
 import type { AppContext } from "../core/context.js";
 import { effectiveSiteAuthor, getSiteSettings } from "../db/site.js";
 import {
-  checkAuthRateLimit,
+  claimAuthAttempt,
   clearAuthRateLimit,
   consumeAuthCode,
   consumeChallenge,
@@ -20,7 +20,6 @@ import {
   deleteSession,
   hasAnyOwnerLoginMethod,
   listPasskeys,
-  recordAuthFailure,
   revokeToken,
   saveChallenge,
   savePasskey,
@@ -213,14 +212,13 @@ export async function handleOAuthRegisterPost(c: AppContext): Promise<Response> 
   c.header("access-control-allow-origin", "*");
 
   const ipKey = `oauth_reg:${clientIp(c)}`;
-  const regLimit = await checkAuthRateLimit(runtime.db, ipKey);
+  const regLimit = await claimAuthAttempt(runtime.db, ipKey, 20);
   if (!regLimit.allowed) {
     return c.json(
       { error: "too_many_requests", error_description: "Too many client registrations. Try again later." },
       429
     );
   }
-  await recordAuthFailure(runtime.db, ipKey, Date.now(), 20);
 
   let body: Record<string, unknown>;
   try {
@@ -526,7 +524,7 @@ export async function handleBootstrapSession(c: AppContext): Promise<Response> {
     return c.json({ error: "forbidden", error_description: "Cross-origin session login rejected." }, 403);
   }
   const ipKey = `session:${clientIp(c)}`;
-  const rate = await checkAuthRateLimit(runtime.db, ipKey);
+  const rate = await claimAuthAttempt(runtime.db, ipKey, 10);
   if (!rate.allowed) {
     return c.json({ error: "rate_limited", error_description: "Too many failed attempts." }, 429);
   }
@@ -552,7 +550,6 @@ export async function handleBootstrapSession(c: AppContext): Promise<Response> {
   const matchesBootstrap = await matchesActiveBootstrapToken(runtime, rawToken);
   const verifiedToken = matchesBootstrap ? null : await verifyBearerToken(runtime.db, rawToken);
   if (!matchesBootstrap && (!verifiedToken || !verifiedToken.scopes.includes("admin"))) {
-    await recordAuthFailure(runtime.db, ipKey);
     return c.json({ error: "unauthorized", error_description: "Invalid or insufficient token." }, 401);
   }
 

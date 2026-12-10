@@ -22,7 +22,7 @@ import { getSiteSettings, type SiteSettings } from "../db/site.js";
 import { enqueueJob } from "../db/jobs.js";
 import { registerJobHandler } from "../jobs/runner.js";
 import { safePublicFetch } from "../core/safe-fetch.js";
-import { ensurePdsAccount, importP256SigningKey, type PdsAccount } from "./keys.js";
+import { ensurePdsAccount, importP256SigningKey, isEmbeddedPdsActive, type PdsAccount } from "./keys.js";
 
 const ATPROTO_COLLECTION_RE = /^[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 const ATPROTO_RKEY_RE = /^[A-Za-z0-9._:~-]{1,512}$/;
@@ -36,6 +36,37 @@ function isValidCollection(collection: string): boolean {
 
 function isValidRkey(rkey: string): boolean {
   return ATPROTO_RKEY_RE.test(rkey) && rkey !== "." && rkey !== "..";
+}
+
+/**
+ * Every write to the repository builds on the current head, then awaits signing
+ * (which yields), so concurrent writers would build on the same head. Writes are
+ * queued per database, and each one reloads the head before it starts.
+ */
+const repoLocks = new WeakMap<Database, Promise<unknown>>();
+
+async function withRepoLock<T>(db: Database, account: PdsAccount, fn: () => Promise<T>): Promise<T> {
+  const previous = repoLocks.get(db) ?? Promise.resolve();
+  const run = previous
+    .catch(() => {})
+    .then(async () => {
+      const head = await db.first<{ rev: string | null; commit_cid: string | null; head_seq: number; signing_key_jwk: string }>(
+        "SELECT rev, commit_cid, head_seq, signing_key_jwk FROM pds_account WHERE id = 1"
+      );
+      if (head) {
+        account.rev = head.rev;
+        account.commitCid = head.commit_cid;
+        account.headSeq = head.head_seq;
+        account.signingKeyJwk = JSON.parse(head.signing_key_jwk) as JsonWebKey;
+      }
+      return fn();
+    });
+  repoLocks.set(db, run);
+  try {
+    return await run;
+  } finally {
+    if (repoLocks.get(db) === run) repoLocks.delete(db);
+  }
 }
 
 export const PDS_NOTIFY_RELAY_JOB = "pds:notify_relay";
@@ -205,7 +236,16 @@ interface StoredCommitBlock {
   sig?: unknown;
 }
 
-export async function applyRepoWrites(
+export function applyRepoWrites(
+  runtime: SumiRuntime,
+  account: PdsAccount,
+  writes: RepoWriteOp[],
+  site?: SiteSettings
+): Promise<CommitResult> {
+  return withRepoLock(runtime.db, account, () => applyRepoWritesUnlocked(runtime, account, writes, site));
+}
+
+async function applyRepoWritesUnlocked(
   runtime: SumiRuntime,
   account: PdsAccount,
   writes: RepoWriteOp[],
@@ -442,7 +482,15 @@ export async function exportRepoCar(db: Database, account: PdsAccount): Promise<
   );
 }
 
-export async function importRepoCar(
+export function importRepoCar(
+  runtime: SumiRuntime,
+  account: PdsAccount,
+  carBytes: Uint8Array
+): Promise<{ importedBlocks: number; importedRecords: number; commitCid: string | null }> {
+  return withRepoLock(runtime.db, account, () => importRepoCarUnlocked(runtime, account, carBytes));
+}
+
+async function importRepoCarUnlocked(
   runtime: SumiRuntime,
   account: PdsAccount,
   carBytes: Uint8Array
@@ -572,10 +620,18 @@ export async function importRepoCar(
  * new `#atproto` verification method published in `plc.directory`.
  * Optionally emits `#identity`, `#account` (active=true) and `#sync` firehose frames.
  */
-export async function resignRepoHead(
+export function resignRepoHead(
   runtime: SumiRuntime,
   account: PdsAccount,
   options: { emitActivationEvents?: boolean } = {}
+): Promise<{ commitCid: string; rev: string }> {
+  return withRepoLock(runtime.db, account, () => resignRepoHeadUnlocked(runtime, account, options));
+}
+
+async function resignRepoHeadUnlocked(
+  runtime: SumiRuntime,
+  account: PdsAccount,
+  options: { emitActivationEvents?: boolean }
 ): Promise<{ commitCid: string; rev: string }> {
   const baseStore = new SqliteBlockStore(runtime.db);
 
@@ -706,7 +762,16 @@ export async function resignRepoHead(
   return { commitCid, rev };
 }
 
-export async function emitPdsAccountEvent(
+export function emitPdsAccountEvent(
+  runtime: SumiRuntime,
+  account: PdsAccount,
+  active: boolean,
+  status?: string
+): Promise<number> {
+  return withRepoLock(runtime.db, account, () => emitPdsAccountEventUnlocked(runtime, account, active, status));
+}
+
+async function emitPdsAccountEventUnlocked(
   runtime: SumiRuntime,
   account: PdsAccount,
   active: boolean,
@@ -868,10 +933,7 @@ export function registerPdsRelayJob(): void {
         : runtime.config.siteUrl ?? "https://example.test";
     const site = await getSiteSettings(runtime.db, fallbackOrigin);
     if (!site.features.atprotoPds) return;
-    const activeRow = await runtime.db.first<{ value: string }>(
-      "SELECT value FROM kv_store WHERE key = 'pds:active'"
-    );
-    if (activeRow?.value === "false") return;
+    if (!(await isEmbeddedPdsActive(runtime.db))) return;
     const account = await ensurePdsAccount(runtime.db, site, fallbackOrigin);
     await announcePdsAccountToRelay(runtime, site, account, { scheduleFollowUp: false });
   });

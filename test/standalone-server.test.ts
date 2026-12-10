@@ -158,6 +158,16 @@ describe("Standalone HTTP + WebSocket firehose server", () => {
     });
     expect(bigRes.status).toBe(413);
 
+    // Both media upload paths take large files (the auth check answers instead of a 413)
+    for (const path of ["/media", "/api/v1/media"]) {
+      const uploadRes = await fetch(`${server.url}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: new Uint8Array(3 * 1024 * 1024),
+      });
+      expect(uploadRes.status).not.toBe(413);
+    }
+
     // 3. Firehose WS rejects upgrade when atprotoPds feature is disabled (default)
     const wsUrl = server.url.replace("http://", "ws://") + "/xrpc/com.atproto.sync.subscribeRepos";
     const wsRejected = await new Promise<boolean>((resolve) => {

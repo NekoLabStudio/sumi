@@ -346,7 +346,7 @@ export class GoogleDriveBackupAdapter implements BackupStorageAdapter {
     const results: BackupObjectEntry[] = [];
     const walk = async (folderId: string, relPrefix: string): Promise<void> => {
       let pageToken: string | null = null;
-      for (let page = 0; page < 50; page += 1) {
+      for (;;) {
         const q = `'${escapeDriveQuery(folderId)}' in parents and trashed = false`;
         const url = new URL(`${GOOGLE_DRIVE_API}/files`);
         url.searchParams.set("q", q);
@@ -374,7 +374,7 @@ export class GoogleDriveBackupAdapter implements BackupStorageAdapter {
             });
           }
         }
-        if (!data.nextPageToken) break;
+        if (!data.nextPageToken || data.nextPageToken === pageToken) break;
         pageToken = data.nextPageToken;
       }
     };

@@ -149,7 +149,7 @@ async function syncBlueskyThread(
   const endpoint = `https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?depth=10&uri=${encodeURIComponent(postAtUri)}`;
   let res: Response;
   try {
-    res = await runtime.fetch(endpoint, { headers: { accept: "application/json" } });
+    res = await runtime.fetch(endpoint, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
   } catch {
     return { ok: false, synced: 0, sourceUrls: new Set() };
   }
@@ -288,7 +288,7 @@ async function fetchFlickrPhotoCommentsResult(
     `&format=json&nojsoncallback=1`;
   let res: Response;
   try {
-    res = await runtime.fetch(endpoint, { headers: { accept: "application/json" } });
+    res = await runtime.fetch(endpoint, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
   } catch {
     return { ok: false, comments: [] };
   }

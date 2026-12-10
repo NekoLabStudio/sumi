@@ -82,22 +82,27 @@ function makeMockGoogleDrive() {
   const nodes = new Map<string, DriveNode>();
   let seq = 1;
 
-  function parseMultipart(body: Uint8Array, contentType: string): { meta: Record<string, unknown>; payload: Uint8Array } {
-    const boundaryMatch = /boundary=([^\s;]+)/.exec(contentType);
-    const boundary = boundaryMatch?.[1] ?? "";
-    const raw = new TextDecoder("latin1").decode(body);
-    const parts = raw.split(`--${boundary}`);
-    const metaPart = parts[1] ?? "";
-    const dataPart = parts[2] ?? "";
-    const metaJson = metaPart.slice(metaPart.indexOf("\r\n\r\n") + 4).trim();
-    const dataHeaderEnd = dataPart.indexOf("\r\n\r\n") + 4;
-    // Strip trailing \r\n before closing boundary
-    const dataBodyLatin1 = dataPart.slice(dataHeaderEnd).replace(/\r\n$/, "");
-    const payload = new Uint8Array(dataBodyLatin1.length);
-    for (let i = 0; i < dataBodyLatin1.length; i += 1) {
-      payload[i] = dataBodyLatin1.charCodeAt(i) & 0xff;
+  function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from = 0): number {
+    outer: for (let i = from; i <= haystack.length - needle.length; i += 1) {
+      for (let j = 0; j < needle.length; j += 1) {
+        if (haystack[i + j] !== needle[j]) continue outer;
+      }
+      return i;
     }
-    return { meta: JSON.parse(metaJson) as Record<string, unknown>, payload };
+    return -1;
+  }
+
+  // Splits a multipart/related upload on byte positions so binary payloads survive intact
+  function parseMultipart(body: Uint8Array, contentType: string): { meta: Record<string, unknown>; payload: Uint8Array } {
+    const boundary = /boundary=([^\s;]+)/.exec(contentType)?.[1] ?? "";
+    const enc = new TextEncoder();
+    const headerGap = enc.encode("\r\n\r\n");
+    const metaStart = indexOfBytes(body, headerGap) + headerGap.length;
+    const metaEnd = indexOfBytes(body, enc.encode(`\r\n--${boundary}`), metaStart);
+    const dataStart = indexOfBytes(body, headerGap, metaEnd) + headerGap.length;
+    const dataEnd = indexOfBytes(body, enc.encode(`\r\n--${boundary}--`), dataStart);
+    const meta = JSON.parse(new TextDecoder().decode(body.subarray(metaStart, metaEnd))) as Record<string, unknown>;
+    return { meta, payload: body.slice(dataStart, dataEnd) };
   }
 
   const handler = async (url: URL, init?: RequestInit): Promise<Response> => {
@@ -583,6 +588,18 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     const run1Body = (await run1.json()) as { snapshotId: string; uploadedMedia: number };
     expect(run1Body.uploadedMedia).toBeGreaterThanOrEqual(1);
 
+    // Media is stored encrypted, and the readable manifest names no files
+    const mediaKey = mediaJson.path.replace(/^\/+/, "");
+    const storedKeys = Array.from(s3.objects.keys());
+    const encryptedMediaKey = storedKeys.find((k) => k.endsWith(`${mediaKey}.enc`));
+    expect(encryptedMediaKey).toBeDefined();
+    expect(storedKeys.some((k) => k.endsWith(mediaKey))).toBe(false);
+    const storedMedia = s3.objects.get(encryptedMediaKey!)!.bytes;
+    expect(new TextDecoder().decode(storedMedia.subarray(0, 15))).toBe("sumi-backup-v2\n");
+    const manifestKey = storedKeys.find((k) => k.endsWith(`${run1Body.snapshotId}/manifest.json`))!;
+    const manifestText = new TextDecoder().decode(s3.objects.get(manifestKey)!.bytes);
+    expect(manifestText).not.toContain(mediaKey);
+
     await new Promise((r) => setTimeout(r, 15));
     const run2 = await h.request("/api/v1/backups/targets/s3/run", {
       method: "POST",
@@ -606,7 +623,9 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     expect(snapsBody.items).toHaveLength(2);
     expect(snapsBody.items[0]?.snapshotId).toBe(run3Body.snapshotId);
 
-    // 5. Simulate disaster: wipe posts, AP keys and PDS blocks
+    // 5. Simulate disaster: lose the unreferenced upload to the cleanup sweep, then wipe posts, AP keys and PDS blocks
+    await h.runScheduled(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString());
+    expect((await h.request(mediaJson.path)).status).toBe(404);
     await h.executeDb("DELETE FROM posts");
     await h.executeDb("DELETE FROM activitypub_keys");
     await h.executeDb("DELETE FROM pds_blocks");
@@ -644,6 +663,8 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
 
     const mediaCheck = await h.request(mediaJson.path);
     expect(mediaCheck.status).toBe(200);
+    expect(mediaCheck.headers.get("content-type")).toContain("image/png");
+    expect(Array.from(new Uint8Array(await mediaCheck.arrayBuffer()))).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
   it("backs up and restores via Google Drive and proactively refreshes the Google OAuth token at 30 days without client_secret", async () => {

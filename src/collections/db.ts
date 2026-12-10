@@ -681,7 +681,7 @@ export async function createCollectionReservation(
   reservation: CollectionReservationRecord;
   cancelToken: string;
   status: PublicReservationItemStatus;
-}> {
+} | null> {
   const limit = parseItemQuantityLimit(item.fields);
   const effectiveCap = limit !== null ? Math.min(limit, MAX_RESERVATIONS_PER_ITEM) : MAX_RESERVATIONS_PER_ITEM;
 
@@ -719,9 +719,8 @@ export async function createCollectionReservation(
       effectiveCap,
     ]
   );
-  if (insertRes.changes !== 1) {
-    throw new Error("This item is already reserved.");
-  }
+  // Null means the item is fully reserved
+  if (insertRes.changes !== 1) return null;
 
   const status = await getPublicReservationItemStatus(db, collection.name, item, Date.now(), input.timeZone);
 

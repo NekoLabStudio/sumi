@@ -4,7 +4,7 @@ import { effectiveSiteAuthor, getSiteSettings, type SiteSettings } from "../db/s
 import { stripHtml } from "../content/markdown.js";
 import { inferMimeType } from "../media/dimensions.js";
 import { normalizeHexColor } from "../themes/accent.js";
-import { jsonForHtmlScript } from "../content/safe-html.js";
+import { absolutizeHtmlUrls, jsonForHtmlScript } from "../content/safe-html.js";
 
 function escapeXml(value: string): string {
   return value
@@ -50,7 +50,7 @@ export function renderRssFeed(
       const enclosureTag = firstVideo
         ? `\n      <enclosure url="${escapeXml(absoluteUrl(site.url, firstVideo.url))}" length="${firstVideo.sizeBytes ?? 0}" type="${escapeXml(firstVideo.contentType ?? inferMimeType(firstVideo.url))}"/>`
         : "";
-      const safeHtml = post.html.replace(/]]>/g, "]]]]><![CDATA[>");
+      const safeHtml = absolutizeHtmlUrls(post.html, site.url).replace(/]]>/g, "]]]]><![CDATA[>");
 
       return `    <item>${titleTag}
       <link>${escapeXml(link)}</link>
@@ -210,7 +210,7 @@ export function renderJsonFeed(
         id: url,
         url,
         title: post.title ?? undefined,
-        content_html: post.html,
+        content_html: absolutizeHtmlUrls(post.html, site.url),
         content_text: stripHtml(post.html),
         date_published: post.publishedAt ?? post.updatedAt,
         date_modified: post.updatedAt,

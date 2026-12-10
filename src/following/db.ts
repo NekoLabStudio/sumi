@@ -1,5 +1,6 @@
 import type { Database } from "../ports/index.js";
 import { randomId } from "../auth/crypto.js";
+import { safeHttpUrl } from "../content/safe-html.js";
 
 export type FollowingKind = "activitypub" | "atproto" | "rss";
 export type FollowingRole = "standalone" | "lens_only";
@@ -100,10 +101,28 @@ export interface UpsertFollowingInput {
   createdAt?: string;
 }
 
+/**
+ * Profile, site, feed and inbox addresses come from remote documents and are
+ * shown as links, so anything that isn't a plain web address is dropped.
+ */
+function withWebUrlsOnly<T extends { profileUrl?: string | null; siteUrl?: string | null; feedUrl?: string | null; inboxUri?: string | null }>(
+  input: T
+): T {
+  const clean = (value: string | null | undefined) => (value === undefined ? undefined : safeHttpUrl(value));
+  return {
+    ...input,
+    profileUrl: clean(input.profileUrl),
+    siteUrl: clean(input.siteUrl),
+    feedUrl: clean(input.feedUrl),
+    inboxUri: clean(input.inboxUri),
+  };
+}
+
 export async function upsertFollowing(
   db: Database,
-  input: UpsertFollowingInput
+  rawInput: UpsertFollowingInput
 ): Promise<{ record: FollowingRecord; created: boolean }> {
+  const input = withWebUrlsOnly(rawInput);
   const existing = await getFollowingByTarget(db, input.kind, input.targetId);
   const now = new Date().toISOString();
 
@@ -336,6 +355,7 @@ export async function updateFollowingMovedTarget(
     status: FollowingStatus;
   }
 ): Promise<FollowingRecord | null> {
+  next = withWebUrlsOnly(next);
   const now = new Date().toISOString();
   await db.execute(
     `UPDATE following SET

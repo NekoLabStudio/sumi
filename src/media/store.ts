@@ -65,6 +65,7 @@ export interface StoreSiteMediaOptions {
   bytes: Uint8Array;
   filename: string;
   contentType?: string | null;
+  /** When the media was originally published (imports); sets its storage path, not its age. */
   createdAtIso?: string;
   alt?: string | null;
   sha256?: string;
@@ -141,7 +142,9 @@ export async function storeSiteMedia(
 
   const createdAt = options.createdAtIso ? new Date(options.createdAtIso) : new Date();
   const validDate = Number.isNaN(createdAt.getTime()) ? new Date() : createdAt;
-  const createdAtIso = validDate.toISOString();
+  // The row records when Sumi received the file: the cleanup sweep's grace period counts from
+  // here, so an import's old dates can't make media look abandoned before its post exists
+  const addedAtIso = new Date().toISOString();
   const year = String(validDate.getUTCFullYear());
   const month = String(validDate.getUTCMonth() + 1).padStart(2, "0");
 
@@ -175,6 +178,8 @@ export async function storeSiteMedia(
       [initialKey]
     );
     if (existing) {
+      // Restart the sweep's grace period: the post about to use this file may not exist yet
+      await runtime.db.execute("UPDATE media SET created_at = ? WHERE id = ?", [new Date().toISOString(), existing.id]);
       let existingVariants: Record<string, string> = {};
       if (existing.variants_json) {
         try {
@@ -270,7 +275,7 @@ export async function storeSiteMedia(
       options.alt ?? null,
       variantsJson,
       hash,
-      createdAtIso,
+      addedAtIso,
     ]
   );
 

@@ -2,6 +2,7 @@ import type { SumiRuntime } from "../ports/index.js";
 import { sha256Hex } from "../auth/crypto.js";
 import { extractImageDimensions, isResizableImageMime, isVideoMime } from "../media/dimensions.js";
 import { extractMediaKeyFromUrl } from "../media/variants.js";
+import { readMediaBody } from "../media/body.js";
 
 export type SyndicationImageTarget = "bluesky" | "mastodon" | "pixelfed" | "flickr" | "buffer";
 
@@ -103,27 +104,6 @@ function replaceFilenameExtension(filename: string, mime: string): string {
   return `${base}${ext}`;
 }
 
-async function readStreamToBytes(body: ReadableStream<Uint8Array> | Uint8Array): Promise<Uint8Array> {
-  if (body instanceof Uint8Array) return body;
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return merged;
-}
 
 async function tryLoadStoredFittingVariant(
   runtime: SumiRuntime,
@@ -157,7 +137,7 @@ async function tryLoadStoredFittingVariant(
     const variantKey = entry.path.replace(/^\/+/, "");
     const obj = await runtime.media.get(variantKey);
     if (!obj || obj.size > limits.maxBytes) continue;
-    const bytes = await readStreamToBytes(obj.body);
+    const bytes = await readMediaBody(obj.body);
     if (bytes.byteLength > limits.maxBytes) continue;
     const contentType = obj.contentType || "image/webp";
     if (!limits.allowedMimes.has(contentType.toLowerCase())) continue;

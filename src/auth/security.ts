@@ -1,6 +1,7 @@
 import type { AppContext } from "../core/context.js";
+import type { Database } from "../ports/index.js";
 import {
-  checkAuthRateLimit,
+  claimAuthAttempt,
   clearAuthRateLimit,
   consumeChallenge,
   consumeRecoveryCode,
@@ -17,7 +18,6 @@ import {
   getOwnerAuth,
   listPasskeys,
   peekChallenge,
-  recordAuthFailure,
   removeOwnerPassword,
   replaceRecoveryCodes,
   saveChallenge,
@@ -41,6 +41,21 @@ import { escapeHtml } from "../admin/shell.js";
 
 function sanitizeReturnTo(raw: string | undefined): string {
   return sanitizeRelativeReturnTo(raw, "/admin");
+}
+
+/**
+ * Counts a sign-in attempt against the caller's address (10 per window) and
+ * then the owner account (50 per window). A blocked address stops before it
+ * can spend the owner-wide allowance.
+ */
+async function claimOwnerAndIpAttempt(
+  db: Database,
+  ownerKey: string,
+  ipKey: string
+): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
+  const ipLimit = await claimAuthAttempt(db, ipKey, 10);
+  if (!ipLimit.allowed) return ipLimit;
+  return claimAuthAttempt(db, ownerKey, 50);
 }
 
 
@@ -71,12 +86,9 @@ export async function handlePasswordLoginPost(c: AppContext): Promise<Response> 
   }
 
   const rateKey = `login:${clientIp(c)}`;
-  const [ownerLimit, ipLimit] = await Promise.all([
-    checkAuthRateLimit(runtime.db, "login:owner"),
-    checkAuthRateLimit(runtime.db, rateKey),
-  ]);
-  if (!ownerLimit.allowed || !ipLimit.allowed) {
-    const retryAfter = Math.max(ownerLimit.retryAfterSeconds ?? 0, ipLimit.retryAfterSeconds ?? 0);
+  const limit = await claimOwnerAndIpAttempt(runtime.db, "login:owner", rateKey);
+  if (!limit.allowed) {
+    const retryAfter = limit.retryAfterSeconds ?? 0;
     const msg = "Too many failed sign-in attempts. Please wait a few minutes and try again.";
     if (isJson) {
       return c.json({ error: "rate_limited", message: msg, retryAfterSeconds: retryAfter }, 429);
@@ -94,10 +106,6 @@ export async function handlePasswordLoginPost(c: AppContext): Promise<Response> 
   }
 
   if (!ok) {
-    await Promise.all([
-      recordAuthFailure(runtime.db, "login:owner", Date.now(), 50),
-      recordAuthFailure(runtime.db, rateKey, Date.now(), 10),
-    ]);
     const msg = "Invalid username or password.";
     if (isJson) {
       return c.json({ error: "unauthorized", message: msg }, 401);
@@ -158,12 +166,9 @@ export async function handlePasswordTotpPost(c: AppContext): Promise<Response> {
   }
 
   const ipKey = `totp:${clientIp(c)}`;
-  const [ownerLimit, ipLimit] = await Promise.all([
-    checkAuthRateLimit(runtime.db, "totp:owner"),
-    checkAuthRateLimit(runtime.db, ipKey),
-  ]);
-  if (!ownerLimit.allowed || !ipLimit.allowed) {
-    const retryAfter = Math.max(ownerLimit.retryAfterSeconds ?? 0, ipLimit.retryAfterSeconds ?? 0);
+  const limit = await claimOwnerAndIpAttempt(runtime.db, "totp:owner", ipKey);
+  if (!limit.allowed) {
+    const retryAfter = limit.retryAfterSeconds ?? 0;
     const msg = "Too many failed verification codes. Please wait a few minutes and try again.";
     if (isJson) {
       return c.json({ error: "rate_limited", message: msg, retryAfterSeconds: retryAfter }, 429);
@@ -211,10 +216,6 @@ export async function handlePasswordTotpPost(c: AppContext): Promise<Response> {
   }
 
   if (!verified) {
-    await Promise.all([
-      recordAuthFailure(runtime.db, "totp:owner", Date.now(), 50),
-      recordAuthFailure(runtime.db, ipKey, Date.now(), 10),
-    ]);
     const msg = "Invalid authenticator or recovery code.";
     if (isJson) {
       return c.json({ error: "invalid_code", message: msg }, 401);
@@ -507,7 +508,7 @@ export async function handleAdminRecoverPost(c: AppContext): Promise<Response> {
     return c.json({ error: "forbidden" }, 403);
   }
   const ipKey = `recover:${clientIp(c)}`;
-  const rate = await checkAuthRateLimit(runtime.db, ipKey);
+  const rate = await claimAuthAttempt(runtime.db, ipKey, 10);
   if (!rate.allowed) {
     const msg = "Too many recovery attempts. Please wait a few minutes and try again.";
     return c.redirect(`/admin/recover?error=${encodeURIComponent(msg)}`);
@@ -519,7 +520,6 @@ export async function handleAdminRecoverPost(c: AppContext): Promise<Response> {
 
   const ok = await consumeRecoveryToken(runtime.db, token, runtime.config.recoveryToken);
   if (!ok) {
-    await recordAuthFailure(runtime.db, ipKey, Date.now(), 10);
     const msg = "This recovery token is invalid, expired or has already been used.";
     return c.redirect(`/admin/recover?error=${encodeURIComponent(msg)}`);
   }
@@ -538,7 +538,7 @@ export async function handleAdminRecoverPost(c: AppContext): Promise<Response> {
 export async function handleRecoveryClaimApi(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
   const ipKey = `recover_api:${clientIp(c)}`;
-  const rate = await checkAuthRateLimit(runtime.db, ipKey);
+  const rate = await claimAuthAttempt(runtime.db, ipKey, 10);
   if (!rate.allowed) {
     return c.json(
       { error: "rate_limited", message: "Too many recovery attempts. Please wait a few minutes." },
@@ -561,7 +561,6 @@ export async function handleRecoveryClaimApi(c: AppContext): Promise<Response> {
 
   const ok = await consumeRecoveryToken(runtime.db, rawToken, runtime.config.recoveryToken);
   if (!ok) {
-    await recordAuthFailure(runtime.db, ipKey, Date.now(), 10);
     return c.json(
       { error: "invalid_recovery_token", message: "Recovery token is invalid, expired or already used." },
       401
@@ -744,7 +743,7 @@ export async function handleAdminPasskeySetupStart(c: AppContext): Promise<Respo
 
   if (!auth) {
     const ipKey = `passkey_setup:${clientIp(c)}`;
-    const rate = await checkAuthRateLimit(runtime.db, ipKey);
+    const rate = await claimAuthAttempt(runtime.db, ipKey, 10);
     if (!rate.allowed) {
       return c.json({ error: "rate_limited", message: "Too many attempts. Try again later." }, 429);
     }
@@ -752,7 +751,6 @@ export async function handleAdminPasskeySetupStart(c: AppContext): Promise<Respo
     const token = body.token?.trim() ?? "";
     const ok = await consumeRecoveryToken(runtime.db, token, runtime.config.recoveryToken);
     if (!ok) {
-      await recordAuthFailure(runtime.db, ipKey, Date.now(), 10);
       return c.json(
         { error: "invalid_token", message: "This setup link has expired. Return to the app and try again." },
         401

@@ -34,7 +34,7 @@ Each category gets its own archive page at `/categories/<slug>/` along with dedi
 
 Use **Save draft** to keep a post private while you work on it. Drafts appear under the **Drafts** tab in **Posts** and are never exposed publicly or in feeds.
 
-To schedule a post for a future time, tick **Schedule for later** in the sidebar, pick a date and time, and click **Schedule**. Sumi wakes up on its alarm or hourly cron and publishes the post automatically, triggering any configured federation and cross-posting at publish time.
+To schedule a post for a future time, tick **Schedule for later** in the sidebar, pick a date and time, and click **Schedule**. Sumi wakes up on its alarm or regular cron and publishes the post automatically, triggering any configured federation and cross-posting at publish time.
 
 ## Custom web addresses
 

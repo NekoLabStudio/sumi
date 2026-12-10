@@ -1,6 +1,7 @@
 import type { Database } from "../ports/index.js";
 import { randomId } from "../auth/crypto.js";
 import { renderMarkdown } from "../content/markdown.js";
+import { safeHttpUrl } from "../content/safe-html.js";
 import { buildUrlPath, categorySlug, generatePostSlug, slugify, type UrlStyle } from "../content/slug.js";
 
 export type PostKind = "post" | "page" | "reply";
@@ -38,6 +39,18 @@ export interface SyndicationEntry {
   url?: string;
   publishedAt?: string;
   error?: string;
+}
+
+/** Share links come from other servers (or imports); only web addresses are ever linked to. */
+function withWebSyndicationUrls(entries: Record<string, SyndicationEntry>): Record<string, SyndicationEntry> {
+  const out: Record<string, SyndicationEntry> = {};
+  for (const [target, entry] of Object.entries(entries)) {
+    if (!entry || typeof entry !== "object") continue;
+    const { url, ...rest } = entry;
+    const safeUrl = safeHttpUrl(url);
+    out[target] = safeUrl ? { ...rest, url: safeUrl } : rest;
+  }
+  return out;
 }
 
 export interface PostRecord {
@@ -125,7 +138,7 @@ function rowToPost(row: PostRow): PostRecord {
     poster: row.poster ?? null,
     inReplyTo,
     replyTarget,
-    syndication: parseJson<Record<string, SyndicationEntry>>(row.syndication_json, {}),
+    syndication: withWebSyndicationUrls(parseJson<Record<string, SyndicationEntry>>(row.syndication_json, {})),
     meta,
   };
 }
@@ -579,18 +592,28 @@ export async function createPost(
   };
 }
 
+/**
+ * Sets cross-post entries in one statement, so concurrent jobs never overwrite each other's
+ * targets. Returns false when the post is gone or deleted (nothing is written).
+ */
 export async function mergePostSyndication(
   db: Database,
   id: string,
   patch: Record<string, SyndicationEntry>
-): Promise<void> {
-  const current = await getPostById(db, id);
-  if (!current) return;
-  const merged = { ...current.syndication, ...patch };
-  await db.execute(
-    "UPDATE posts SET syndication_json = ?, updated_at = ? WHERE id = ?",
-    [JSON.stringify(merged), new Date().toISOString(), id]
+): Promise<boolean> {
+  const entries = Object.entries(patch);
+  if (entries.length === 0) return false;
+  let expr = "COALESCE(syndication_json, '{}')";
+  const params: unknown[] = [];
+  for (const [target, entry] of entries) {
+    expr = `json_set(${expr}, ?, json(?))`;
+    params.push(`$.${JSON.stringify(target)}`, JSON.stringify(entry));
+  }
+  const res = await db.execute(
+    `UPDATE posts SET syndication_json = ${expr}, updated_at = ? WHERE id = ? AND status != 'deleted'`,
+    [...params, new Date().toISOString(), id]
   );
+  return res.changes > 0;
 }
 
 export async function updatePost(
@@ -749,17 +772,18 @@ export async function updatePost(
   };
 }
 
-export async function deletePost(db: Database, id: string, hard = false): Promise<boolean> {
-  if (hard) {
-    const res = await db.execute("DELETE FROM posts WHERE id = ?", [id]);
-    return res.changes > 0;
-  }
-  const now = new Date().toISOString();
-  const res = await db.execute(
-    "UPDATE posts SET status = 'deleted', updated_at = ? WHERE id = ? AND status != 'deleted'",
-    [now, id]
+/**
+ * Soft-deletes a post and returns it for the delete hooks: the status it had before, with the
+ * cross-posts saved right up to the delete. Null when it doesn't exist or was already deleted.
+ */
+export async function deletePost(db: Database, id: string): Promise<PostRecord | null> {
+  const previous = await getPostById(db, id);
+  if (!previous || previous.status === "deleted") return null;
+  const row = await db.first<PostRow>(
+    "UPDATE posts SET status = 'deleted', updated_at = ? WHERE id = ? AND status != 'deleted' RETURNING *",
+    [new Date().toISOString(), id]
   );
-  return res.changes > 0;
+  return row ? { ...rowToPost(row), status: previous.status } : null;
 }
 
 export async function getPostById(db: Database, id: string): Promise<PostRecord | null> {
@@ -822,12 +846,12 @@ export interface PostListResult {
   total: number;
 }
 
-export async function listPosts(db: Database, options: ListPostsOptions = {}): Promise<PostListResult> {
+function postListFilter(options: Pick<ListPostsOptions, "kind" | "status" | "titledOnly">): {
+  where: string;
+  params: unknown[];
+} {
   const kind = options.kind ?? "post";
   const status = options.status ?? "published";
-  const limit = Math.max(1, Math.min(500, options.limit ?? 20));
-  const offset = Math.max(0, options.offset ?? 0);
-
   const conditions: string[] = ["kind = ?"];
   const params: unknown[] = [kind];
 
@@ -842,7 +866,14 @@ export async function listPosts(db: Database, options: ListPostsOptions = {}): P
     conditions.push("title IS NOT NULL AND TRIM(title) != ''");
   }
 
-  const where = conditions.join(" AND ");
+  return { where: conditions.join(" AND "), params };
+}
+
+/** One page of entries (at most 500), newest first. Use `listAllPosts` when every entry is needed. */
+export async function listPosts(db: Database, options: ListPostsOptions = {}): Promise<PostListResult> {
+  const limit = Math.max(1, Math.min(500, options.limit ?? 20));
+  const offset = Math.max(0, options.offset ?? 0);
+  const { where, params } = postListFilter(options);
 
   if (options.category) {
     const targetSlug = categorySlug(options.category);
@@ -873,6 +904,28 @@ export async function listPosts(db: Database, options: ListPostsOptions = {}): P
     items: rows.map(rowToPost),
     total: Number(countRow?.count ?? 0),
   };
+}
+
+/** Every matching entry, newest first, for exports, sitemaps and other whole-site work. */
+export async function listAllPosts(
+  db: Database,
+  options: Pick<ListPostsOptions, "kind" | "status" | "titledOnly"> = {}
+): Promise<PostRecord[]> {
+  const { where, params } = postListFilter(options);
+  const rows = await db.query<PostRow>(
+    `SELECT * FROM posts WHERE ${where} ORDER BY published_at DESC, updated_at DESC`,
+    params
+  );
+  return rows.map(rowToPost);
+}
+
+/** The live (not deleted) entry of `kind` with this slug, if any. */
+export async function findPostBySlug(db: Database, kind: PostKind, slug: string): Promise<PostRecord | null> {
+  const row = await db.first<PostRow>(
+    "SELECT * FROM posts WHERE kind = ? AND slug = ? AND status != 'deleted' ORDER BY published_at DESC LIMIT 1",
+    [kind, slug]
+  );
+  return row ? rowToPost(row) : null;
 }
 
 export interface CategorySummary {

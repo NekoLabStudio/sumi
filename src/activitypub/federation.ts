@@ -1,3 +1,4 @@
+import { absolutizeHtmlUrls } from "../content/safe-html.js";
 import {
   createFederationBuilder,
   getDocumentLoader,
@@ -22,6 +23,7 @@ import {
   Reject,
   Tombstone,
   Undo,
+  Update,
   type Recipient,
 } from "@fedify/fedify/vocab";
 import { Temporal } from "temporal-polyfill";
@@ -41,6 +43,7 @@ import { canonicalPostUrl, htmlToPlainText } from "../syndication/text.js";
 import { isBskyTargetUrl } from "../syndication/reply-resolver.js";
 import { upsertWebmention } from "../webmentions/db.js";
 import { ensureActorKeyPairs } from "./keys.js";
+import { getActivityPubMove } from "./moved.js";
 import { countFollowers, listFollowers, removeFollower, saveFollower } from "./followers.js";
 import { SqliteKvStore } from "./kv-store.js";
 import { ACTIVITYPUB_TASK_JOB, SqliteAlarmQueue } from "./queue.js";
@@ -81,7 +84,8 @@ export function buildNoteForPost(
   ctx: Context<SumiRuntime>,
   site: SiteSettings,
   handle: string,
-  post: PostRecord
+  post: PostRecord,
+  options: { updatedAt?: string } = {}
 ): Note {
   const canonicalUrl = canonicalPostUrl(site.url, post.urlPath);
   const noteUri = ctx.getObjectUri(Note, { identifier: handle, id: post.id });
@@ -96,7 +100,7 @@ export function buildNoteForPost(
     const safeUrl = escapeHtml(canonicalUrl);
     contentHtml = `<p>${safeTitle}</p><p><a href="${safeUrl}">${safeUrl}</a></p>`;
   } else {
-    contentHtml = post.html || `<p><a href="${escapeHtml(canonicalUrl)}">${escapeHtml(canonicalUrl)}</a></p>`;
+    contentHtml = (post.html && absolutizeHtmlUrls(post.html, site.url)) || `<p><a href="${escapeHtml(canonicalUrl)}">${escapeHtml(canonicalUrl)}</a></p>`;
     for (const photo of post.photos) {
       const url = canonicalPostUrl(site.url, photo.url);
       attachments.push(
@@ -137,6 +141,8 @@ export function buildNoteForPost(
     replyTarget: replyTargetUrl,
     content: contentHtml,
     published: toInstant(post.publishedAt ?? post.updatedAt),
+    // Only edits carry `updated`: servers such as Mastodon mark any note that has one as edited
+    updated: options.updatedAt ? toInstant(options.updatedAt) : undefined,
     attachments,
   });
 }
@@ -234,6 +240,8 @@ function createSharedBuilder() {
         })
         .filter((u): u is URL => u !== null);
 
+      const movedTo = await getActivityPubMove(runtime.db);
+
       const siteHomeUrl = `${site.url.replace(/\/+$/, "")}/`;
       const websiteDisplay = siteHomeUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
       const websiteAttachment = new PropertyValue({
@@ -248,6 +256,7 @@ function createSharedBuilder() {
         summary: site.activitypubConfig.summary ?? site.description ?? undefined,
         url: new URL(siteHomeUrl),
         aliases: alsoKnownAs.length > 0 ? alsoKnownAs : undefined,
+        successor: movedTo ? new URL(movedTo.actorUri) : undefined,
         attachments: [websiteAttachment],
         inbox: ctx.getInboxUri(handle),
         outbox: ctx.getOutboxUri(handle),
@@ -724,33 +733,53 @@ export function registerActivityPubHooks(): void {
     const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
     const federation = await buildFederationForSite(runtime, site, site.url);
     const ctx = federation.createContext(new URL(site.url), runtime);
-    const note = buildNoteForPost(ctx, site, handle, post);
-    const create = new Create({
-      id: new URL(`${note.id!.href}#create`),
-      actor: ctx.getActorUri(handle),
-      to: PUBLIC_COLLECTION,
-      cc: ctx.getFollowersUri(handle),
-      object: note,
-      published: toInstant(post.publishedAt ?? post.updatedAt),
-    });
-
-    await runtime.db.execute(
-      `INSERT OR REPLACE INTO activitypub_objects (post_id, object_uri, published_at)
-       VALUES (?, ?, ?)`,
-      [post.id, note.id!.href, new Date().toISOString()]
+    // A post that already federated gets an Update: servers ignore a repeated Create for a known object
+    const existing = await runtime.db.first<{ object_uri: string }>(
+      "SELECT object_uri FROM activitypub_objects WHERE post_id = ?",
+      [post.id]
     );
+    let activity: Create | Update;
+    if (existing) {
+      const built = buildNoteForPost(ctx, site, handle, post, { updatedAt: post.updatedAt });
+      const note = existing.object_uri === built.id?.href ? built : built.clone({ id: new URL(existing.object_uri) });
+      activity = new Update({
+        id: new URL(`${note.id!.href}#update-${Date.parse(post.updatedAt) || Date.now()}`),
+        actor: ctx.getActorUri(handle),
+        to: PUBLIC_COLLECTION,
+        cc: ctx.getFollowersUri(handle),
+        object: note,
+        updated: toInstant(post.updatedAt),
+      });
+    } else {
+      const note = buildNoteForPost(ctx, site, handle, post);
+      activity = new Create({
+        id: new URL(`${note.id!.href}#create`),
+        actor: ctx.getActorUri(handle),
+        to: PUBLIC_COLLECTION,
+        cc: ctx.getFollowersUri(handle),
+        object: note,
+        published: toInstant(post.publishedAt ?? post.updatedAt),
+      });
+      await runtime.db.execute(
+        `INSERT OR REPLACE INTO activitypub_objects (post_id, object_uri, published_at)
+         VALUES (?, ?, ?)`,
+        [post.id, note.id!.href, new Date().toISOString()]
+      );
+    }
 
     if (post.kind === "reply") {
       if (!post.inReplyTo || !/^https?:\/\//i.test(post.inReplyTo) || isBskyTargetUrl(post.inReplyTo)) {
         return;
       }
+      // Once moved, replies come from the new account (through cross-posting), not this one
+      if (await getActivityPubMove(runtime.db)) return;
       try {
         const documentLoader = await ctx.getDocumentLoader({ identifier: handle });
         const remoteObj = await ctx.lookupObject(new URL(post.inReplyTo), { documentLoader });
         if (remoteObj && "getAttribution" in remoteObj && typeof remoteObj.getAttribution === "function") {
           const author = await remoteObj.getAttribution({ documentLoader });
           if (author && "inboxId" in author && author.inboxId) {
-            await ctx.sendActivity({ identifier: handle }, author as Recipient, create);
+            await ctx.sendActivity({ identifier: handle }, author as Recipient, activity);
           }
         }
       } catch {
@@ -762,7 +791,7 @@ export function registerActivityPubHooks(): void {
     const followerCount = await countFollowers(runtime.db);
     if (followerCount === 0) return;
 
-    await ctx.sendActivity({ identifier: handle }, "followers", create, {
+    await ctx.sendActivity({ identifier: handle }, "followers", activity, {
       preferSharedInbox: true,
     });
   });
@@ -806,6 +835,8 @@ export function registerActivityPubHooks(): void {
       if (!post.inReplyTo || !/^https?:\/\//i.test(post.inReplyTo) || isBskyTargetUrl(post.inReplyTo)) {
         return;
       }
+      // Once moved, replies come from the new account (through cross-posting), not this one
+      if (await getActivityPubMove(runtime.db)) return;
       try {
         const documentLoader = await ctx.getDocumentLoader({ identifier: handle });
         const remoteObj = await ctx.lookupObject(new URL(post.inReplyTo), { documentLoader });
@@ -946,11 +977,11 @@ export async function sendActivityPubUndoFollow(
   );
 }
 
-function normalizeActorUriForCompare(uri: string): string {
+export function normalizeActorUriForCompare(uri: string): string {
   return uri.trim().replace(/\/+$/, "");
 }
 
-function extractActorAliases(raw: Record<string, unknown>): string[] {
+export function extractActorAliases(raw: Record<string, unknown>): string[] {
   const aka = raw.alsoKnownAs;
   if (typeof aka === "string") return [aka];
   if (Array.isArray(aka)) {

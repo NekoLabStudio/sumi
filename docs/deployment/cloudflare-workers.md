@@ -30,7 +30,7 @@ Sumi uses one required Cloudflare binding and two optional ones in `wrangler.jso
 
 > **Note:** Cloudflare R2 includes 10 GB of free storage every month, but Cloudflare requires activating R2 once in your dashboard (with a payment card on file) before buckets can be created. If R2 is not activated yet, both Inkstead and `sumi deploy` deploy your site cleanly without `MEDIA` so writing, feeds and federation work immediately. The first time you upload a photo or video, Sumi and Inkstead guide you through enabling R2 without affecting existing posts.
 
-An hourly cron trigger (`0 * * * *`) publishes scheduled posts and prunes abandoned media uploads automatically.
+A cron trigger every five minutes (`*/5 * * * *`) publishes scheduled posts and prunes abandoned media uploads automatically.
 
 ## Adding a custom domain
 

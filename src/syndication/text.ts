@@ -1,15 +1,25 @@
+import { decodeHTML } from "entities";
 import type { PostRecord } from "../db/posts.js";
 
+/**
+ * Plain text for networks that don't take HTML. Links keep their address, as
+ * "text (url)" unless the text already is the address, a #hashtag or an @mention.
+ */
 export function htmlToPlainText(html: string): string {
-  return html
-    .replace(/<\/(p|div|li|blockquote|h[1-6])>/gi, "\n\n")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+  return decodeHTML(
+    html
+      .replace(/<a\b[^>]*\bhref\s*=\s*(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi, (_m, _q: string, rawHref: string, inner: string) => {
+        const href = decodeHTML(rawHref).trim();
+        const text = inner.replace(/<[^>]+>/g, "").trim();
+        // Hashtags and @mentions are links in Mastodon's HTML but read as themselves
+        if (!/^https?:\/\//i.test(href) || /^[#@]/.test(decodeHTML(text))) return inner;
+        const bare = (value: string) => decodeHTML(value).replace(/^https?:\/\//i, "").replace(/\/$/, "");
+        return !text || bare(text) === bare(href) ? href : `${inner} (${href})`;
+      })
+      .replace(/<\/(p|div|li|blockquote|h[1-6])>/gi, "\n\n")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+  )
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -23,44 +33,56 @@ export function canonicalPostUrl(siteUrl: string, urlPath: string): string {
 }
 
 /**
+ * Length as networks count it. Mastodon counts code points and Bluesky counts
+ * graphemes; code points are never fewer than graphemes, so one measure is
+ * safe for both.
+ */
+export function syndicationTextLength(text: string): number {
+  let count = 0;
+  for (const _ of text) count += 1;
+  return count;
+}
+
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Cuts text to at most `max` code points without splitting an emoji or accented letter, adding an ellipsis. */
+export function truncateSyndicationText(text: string, max: number): string {
+  if (syndicationTextLength(text) <= max) return text;
+  let out = "";
+  let used = 0;
+  for (const { segment } of graphemeSegmenter.segment(text)) {
+    const size = syndicationTextLength(segment);
+    if (used + size > max - 1) break;
+    out += segment;
+    used += size;
+  }
+  return `${out.trimEnd()}…`;
+}
+
+/**
  * Formats a Sumi post for syndication, ActivityPub, and Bluesky/ATProto feed posts.
  * For titled long-form articles: just the title and canonical link.
- * For untitled notes/photos/videos: plain body text (trimmed to limit if needed).
+ * For untitled notes/photos/videos: plain body text, trimmed with a link back when it doesn't fit.
  */
 export function formatSyndicationText(
   post: PostRecord,
   canonicalUrl: string,
-  options: { maxLength?: number; includeUrlForNotes?: boolean } = {}
+  options: { maxLength?: number } = {}
 ): string {
   const maxLength = options.maxLength ?? 500;
+  const withLink = (text: string): string => {
+    const combined = `${text}\n\n${canonicalUrl}`;
+    if (syndicationTextLength(combined) <= maxLength) return combined;
+    const budget = Math.max(10, maxLength - syndicationTextLength(canonicalUrl) - 2);
+    return `${truncateSyndicationText(text, budget)}\n\n${canonicalUrl}`;
+  };
 
-  if (post.title && post.title.trim()) {
-    const title = post.title.trim();
-    const combined = `${title}\n\n${canonicalUrl}`;
-    if (combined.length <= maxLength) {
-      return combined;
-    }
-    const budget = Math.max(10, maxLength - canonicalUrl.length - 4);
-    return `${title.slice(0, budget - 1).trimEnd()}…\n\n${canonicalUrl}`;
-  }
+  const title = post.title?.trim();
+  if (title) return withLink(title);
 
   const body = htmlToPlainText(post.html);
-  if (!body) {
-    return options.includeUrlForNotes ? canonicalUrl : "";
-  }
-
-  if (options.includeUrlForNotes) {
-    const combined = `${body}\n\n${canonicalUrl}`;
-    if (combined.length <= maxLength) return combined;
-    const budget = Math.max(10, maxLength - canonicalUrl.length - 4);
-    return `${body.slice(0, budget - 1).trimEnd()}…\n\n${canonicalUrl}`;
-  }
-
-  if (body.length <= maxLength) {
-    return body;
-  }
-  const budget = Math.max(10, maxLength - canonicalUrl.length - 4);
-  return `${body.slice(0, budget - 1).trimEnd()}…\n\n${canonicalUrl}`;
+  if (!body) return "";
+  return syndicationTextLength(body) <= maxLength ? body : withLink(body);
 }
 
 export interface BlueskyFacet {

@@ -1,7 +1,8 @@
 import type { SumiRuntime } from "../ports/index.js";
-import type { PostRecord } from "../db/posts.js";
+import { getPostById, type PostRecord } from "../db/posts.js";
 import { effectiveSiteAuthor, getSiteSettings, type SiteSettings } from "../db/site.js";
-import { registerPostDeletedHook, registerPostPublishedHook } from "../jobs/runner.js";
+import { registerJobHandler, registerPostDeletedHook, registerPostPublishedHook } from "../jobs/runner.js";
+import { enqueueJob } from "../db/jobs.js";
 import { inferMimeType } from "../media/dimensions.js";
 import {
   canonicalPostUrl,
@@ -315,13 +316,15 @@ export async function publishPostToEmbeddedPds(
     }
 
     let replyRef: { root: { uri: string; cid: string }; parent: { uri: string; cid: string } } | undefined;
-    if (post.inReplyTo || post.replyTarget?.uri) {
+    if (isBskyTargetUrl(post.inReplyTo) || post.replyTarget?.uri) {
       const resolved = await resolveBskyReplyRefs(
         runtime,
         post.inReplyTo ?? post.replyTarget?.uri ?? "",
         post.replyTarget
       );
-      if (resolved) replyRef = resolved;
+      // A reply whose parent is gone would read as a standalone post, so it isn't published
+      if (!resolved) return;
+      replyRef = resolved;
     }
 
     const existingRkey = existingByCollection.get("app.bsky.feed.post");
@@ -398,14 +401,28 @@ export async function deletePostFromEmbeddedPds(
 
 let pdsHooksRegistered = false;
 
+export const PDS_PUBLISH_POST_JOB = "pds:publish_post";
+
 export function registerPdsHooks(): void {
   if (pdsHooksRegistered) return;
   pdsHooksRegistered = true;
 
   registerPdsRelayJob();
 
+  // Publish straight away so the post shows on Bluesky at once; a failure (such as a reply's
+  // parent not loading) is retried as a job instead of being lost
   registerPostPublishedHook(async (post, runtime) => {
-    await publishPostToEmbeddedPds(runtime, post);
+    try {
+      await publishPostToEmbeddedPds(runtime, post);
+    } catch {
+      await enqueueJob(runtime.db, PDS_PUBLISH_POST_JOB, { postId: post.id }, { maxAttempts: 4, alarms: runtime.alarms });
+    }
+  });
+
+  registerJobHandler(PDS_PUBLISH_POST_JOB, async (job, runtime) => {
+    const postId = typeof job.payload.postId === "string" ? job.payload.postId : "";
+    const post = postId ? await getPostById(runtime.db, postId) : null;
+    if (post) await publishPostToEmbeddedPds(runtime, post);
   });
 
   registerPostDeletedHook(async (post, runtime) => {

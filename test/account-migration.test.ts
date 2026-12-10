@@ -258,6 +258,62 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
     expect(relayCrawled).toBe(true);
   });
 
+  it("never requests the account transfer while the old PDS's media list is incomplete", async () => {
+    const carBytes = await buildSampleOldPdsCar("did:plc:oldivo", [
+      { collection: "app.bsky.feed.post", rkey: "3a", record: { text: "Hi", createdAt: "2026-11-12T18:00:00.000Z" } },
+    ]);
+    const blobs = await Promise.all(
+      Array.from({ length: 25 }, async (_, i) => {
+        const bytes = new TextEncoder().encode(`blob-${i}`);
+        return { cid: cidToString(await createCid(CODEC_RAW, bytes)), bytes };
+      })
+    );
+    let listingFails = true;
+    let plcRequested = false;
+    await h.setMockFetch(async (input) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+      if (url.pathname === "/xrpc/com.atproto.server.createSession") {
+        return Response.json({ did: "did:plc:oldivo", handle: "ivo.uk", accessJwt: "old-jwt" });
+      }
+      if (url.pathname === "/xrpc/com.atproto.sync.getRepo") {
+        return new Response(carBytes.slice().buffer, { headers: { "content-type": "application/vnd.ipld.car" } });
+      }
+      if (url.pathname === "/xrpc/com.atproto.sync.listBlobs") {
+        // One blob per page, so 25 pages in all
+        const page = Number(url.searchParams.get("cursor") ?? "0");
+        if (listingFails && page === 1) return new Response("busy", { status: 503 });
+        return Response.json({ cids: [blobs[page]!.cid], ...(page + 1 < blobs.length ? { cursor: String(page + 1) } : {}) });
+      }
+      if (url.pathname === "/xrpc/com.atproto.sync.getBlob") {
+        const blob = blobs.find((b) => b.cid === url.searchParams.get("cid"))!;
+        return new Response(blob.bytes.slice().buffer, { headers: { "content-type": "image/jpeg" } });
+      }
+      if (url.pathname === "/xrpc/com.atproto.identity.requestPlcOperationSignature") {
+        plcRequested = true;
+        return new Response(null, { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    const migrate = () =>
+      h.request("/api/v1/migrate/bluesky/import", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ oldPdsUrl: "https://old.pds.example", identifier: "ivo.uk", password: "secret", requestPlc: true }),
+      });
+
+    const failed = await migrate();
+    expect(failed.status).toBe(400);
+    expect(plcRequested).toBe(false);
+
+    listingFails = false;
+    const done = await migrate();
+    expect(done.status).toBe(200);
+    const summary = (await done.json()) as { totalBlobs: number; importedBlobs: number; plcTokenSent: boolean };
+    expect(summary.totalBlobs).toBe(25);
+    expect(summary.importedBlobs).toBe(25);
+    expect(summary.plcTokenSent).toBe(true);
+  });
+
   it("migrates a Mastodon archive (sets alsoKnownAs for follower move, skips boosts, deduplicates and preserves self-reply links)", async () => {
     await h.request("/api/v1/site", {
       method: "PATCH",

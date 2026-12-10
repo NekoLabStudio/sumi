@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { crc32, readStoredZipArchive } from "../src/content/zip.js";
+import { S3MediaStore } from "../src/storage/s3.js";
 import { createTestHarness, type TestHarness } from "./setup.js";
 
 /**
@@ -376,5 +377,146 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     const futureSummary = await h.runScheduled(futureIso);
     expect(futureSummary.prunedMedia).toBe(1);
     expect((await h.request(abandoned.path)).status).toBe(404);
+  });
+  it("imports hand-written v2 front matter the way v2 read it", async () => {
+    const res = await h.request("/api/v1/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        files: [
+          {
+            path: "content/posts/2025-07-01-colon.md",
+            content: "---\ntitle: Note: a thing\ndate: 2025-07-01\ncategory: Music\nvideo: /media/clip.mp4\n---\n\nBody.",
+          },
+          {
+            path: "content/posts/2025-07-02-bracket.md",
+            content: "---\ntitle: [Draft] ideas, mostly\ndate: 2025-07-02\nalt: A red guitar\nphotos:\n  - /media/guitar.jpg\n---\n\nBody.",
+          },
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const rows = await h.queryDb<{ title: string; categories_json: string; videos_json: string; photos_json: string }>(
+      "SELECT title, categories_json, videos_json, photos_json FROM posts ORDER BY published_at"
+    );
+    expect(rows.map((r) => r.title)).toEqual(["Note: a thing", "[Draft] ideas, mostly"]);
+    expect(JSON.parse(rows[0]!.categories_json)).toEqual(["Music"]);
+    expect(JSON.parse(rows[0]!.videos_json)).toEqual([expect.objectContaining({ url: "/media/clip.mp4" })]);
+    expect(JSON.parse(rows[1]!.photos_json)).toEqual([expect.objectContaining({ url: "/media/guitar.jpg", alt: "A red guitar" })]);
+  });
+
+  it("round-trips awkward titles, replies and list items through export and re-import without duplicates", async () => {
+    const auth = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const awkward = [
+      { title: "1984", categories: ["007", "1.0"] },
+      { title: "true", categories: ["null"] },
+      { title: "Note: a colon, then # a hash", categories: ["Hello, world"] },
+      { title: 'She said "hi" --- twice', categories: [] },
+    ];
+    for (const [i, post] of awkward.entries()) {
+      const res = await h.request("/api/v1/posts", {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ ...post, markdown: `Body ${i}.`, publishedAt: `2026-01-0${i + 1}T10:00:00.000Z` }),
+      });
+      expect(res.status).toBe(201);
+    }
+    await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ kind: "reply", markdown: "Agreed.", inReplyTo: "https://example.org/a-post" }),
+    });
+    await h.request("/api/v1/collections", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "gear", title: "Gear" }),
+    });
+    await h.request("/api/v1/collections/gear/items", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ slug: "amp", title: "2112", fields: { price: "42" } }),
+    });
+
+    const bundle = (await (await h.request("/api/v1/export", { headers: auth })).json()) as {
+      files: Array<{ path: string; content: string }>;
+    };
+
+    const target = await createTestHarness();
+    try {
+      const targetToken = await target.createAdminToken();
+      const targetAuth = { authorization: `Bearer ${targetToken}`, "content-type": "application/json" };
+      const importBody = JSON.stringify({ files: bundle.files });
+      const first = await target.request("/api/v1/import", { method: "POST", headers: targetAuth, body: importBody });
+      expect(first.status).toBe(200);
+      const again = await target.request("/api/v1/import", { method: "POST", headers: targetAuth, body: importBody });
+      expect(again.status).toBe(200);
+
+      const posts = await target.queryDb<{ kind: string; title: string | null; categories_json: string }>(
+        "SELECT kind, title, categories_json FROM posts ORDER BY published_at ASC"
+      );
+      expect(posts.filter((p) => p.kind === "reply")).toHaveLength(1);
+      const byTitle = new Map(posts.filter((p) => p.kind === "post").map((p) => [p.title, JSON.parse(p.categories_json)]));
+      expect(byTitle.size).toBe(awkward.length);
+      for (const post of awkward) {
+        expect(byTitle.get(post.title)).toEqual(post.categories);
+      }
+
+      const items = await target.queryDb<{ title: string; fields_json: string }>(
+        "SELECT title, fields_json FROM collection_items WHERE collection_name = 'gear'"
+      );
+      expect(items).toHaveLength(1);
+      expect(items[0]!.title).toBe("2112");
+      expect(JSON.parse(items[0]!.fields_json)).toEqual({ price: "42" });
+    } finally {
+      await target.cleanup();
+    }
+  });
+
+  it("exports and maps every entry on sites with more than 500 posts", async () => {
+    const now = new Date().toISOString();
+    await h.executeDb(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 520)
+       INSERT INTO posts (id, kind, slug, url_path, markdown, html, status, published_at, updated_at)
+       SELECT 'bulk-' || i, 'post', 'bulk-' || i, '/bulk-' || i || '/', 'x', '<p>x</p>', 'published', ?, ? FROM n`,
+      [now, now]
+    );
+    const bundle = (await (
+      await h.request("/api/v1/export", { headers: { authorization: `Bearer ${token}` } })
+    ).json()) as { files: Array<{ path: string }> };
+    expect(bundle.files.filter((f) => f.path.startsWith("content/posts/"))).toHaveLength(520);
+
+    const sitemap = await (await h.request("/sitemap.xml")).text();
+    expect(sitemap.match(/\/bulk-\d+\//g)).toHaveLength(520);
+  });
+});
+
+describe("S3 media storage", () => {
+  it("accepts self-hosted endpoints on private networks", async () => {
+    const seen: string[] = [];
+    const store = new S3MediaStore(
+      { endpoint: "http://192.168.1.20:9000", bucket: "media", region: "auto", accessKeyId: "a", secretAccessKey: "b" },
+      (async (input: RequestInfo | URL) => {
+        seen.push(String(input));
+        return new Response(null, { status: 200 });
+      }) as typeof fetch
+    );
+    await store.put("media/2026/12/a.jpg", new Uint8Array([1]), { contentType: "image/jpeg" });
+    expect(seen).toEqual(["http://192.168.1.20:9000/media/media/2026/12/a.jpg"]);
+  });
+
+  it("lists every object, however many pages the bucket returns", async () => {
+    const pages = 60;
+    const store = new S3MediaStore(
+      { endpoint: "https://s3.example.com", bucket: "media", region: "auto", accessKeyId: "a", secretAccessKey: "b" },
+      (async (input: RequestInfo | URL) => {
+        const page = Number(new URL(String(input)).searchParams.get("continuation-token") ?? "0");
+        const more = page + 1 < pages;
+        return new Response(
+          `<ListBucketResult><Contents><Key>media/${page}.jpg</Key><Size>1</Size></Contents>` +
+            `<IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${page + 1}</NextContinuationToken>` : ""}</ListBucketResult>`
+        );
+      }) as typeof fetch
+    );
+    expect(await store.list("media/")).toHaveLength(pages);
   });
 });

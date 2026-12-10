@@ -62,6 +62,22 @@ export function extractMediaKeysFromCollectionItem(
   return keys;
 }
 
+/** Every string anywhere inside a JSON document; malformed JSON yields none. */
+function jsonStringValues(json: string | null | undefined): string[] {
+  const out: string[] = [];
+  const walk = (value: unknown): void => {
+    if (typeof value === "string") out.push(value);
+    else if (Array.isArray(value)) value.forEach(walk);
+    else if (value && typeof value === "object") Object.values(value).forEach(walk);
+  };
+  try {
+    walk(JSON.parse(json || "null"));
+  } catch {
+    // ignore malformed JSON
+  }
+  return out;
+}
+
 async function collectAllReferencedMediaKeys(db: Database): Promise<Set<string>> {
   const referenced = new Set<string>();
 
@@ -98,11 +114,22 @@ async function collectAllReferencedMediaKeys(db: Database): Promise<Set<string>>
     if (posterKey) referenced.add(posterKey);
   }
 
-  const siteRow = await db.first<{ avatar: string | null }>(
-    "SELECT avatar FROM site_settings WHERE id = 1"
-  );
+  const siteRow = await db.first<{
+    avatar: string | null;
+    navigation_json: string | null;
+    social_json: string | null;
+    theme_settings_json: string | null;
+  }>("SELECT avatar, navigation_json, social_json, theme_settings_json FROM site_settings WHERE id = 1");
   const avatarKey = normalizeMediaKey(siteRow?.avatar);
   if (avatarKey) referenced.add(avatarKey);
+  // Navigation links, social icons and theme settings (a header image, say) can point at uploads
+  for (const json of [siteRow?.navigation_json, siteRow?.social_json, siteRow?.theme_settings_json]) {
+    for (const value of jsonStringValues(json)) {
+      const direct = normalizeMediaKey(value);
+      if (direct) referenced.add(direct);
+      for (const k of extractMediaKeysFromText(value)) referenced.add(k);
+    }
+  }
 
   try {
     const itemRows = await db.query<{

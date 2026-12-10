@@ -63,7 +63,7 @@ describe("Public site rendering, themes and feeds", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         title: "Feed Entry",
-        markdown: "Checking feeds.",
+        markdown: "Checking feeds. See [the archive](/archive/) and ![chart](/media/2026/11/chart.png).",
         categories: ["Updates"],
         publishedAt: "2026-11-21T12:00:00.000Z",
       }),
@@ -75,16 +75,57 @@ describe("Public site rendering, themes and feeds", () => {
     expect(rss).toContain("<rss version=\"2.0\"");
     expect(rss).toContain("<title>Feed Entry</title>");
     expect(rss).toContain("https://example.test/2026/11/feed-entry/");
+    // Feed readers have no page to resolve site-relative links against
+    expect(rss).toContain('href="https://example.test/archive/"');
+    expect(rss).toContain('src="https://example.test/media/2026/11/chart.png"');
 
     const jsonRes = await h.request("/feed.json");
     expect(jsonRes.status).toBe(200);
-    const feed = (await jsonRes.json()) as { version: string; items: { title: string }[] };
+    const feed = (await jsonRes.json()) as { version: string; items: { title: string; content_html: string }[] };
     expect(feed.version).toBe("https://jsonfeed.org/version/1.1");
     expect(feed.items[0]?.title).toBe("Feed Entry");
+    expect(feed.items[0]?.content_html).toContain('src="https://example.test/media/2026/11/chart.png"');
 
     const sitemapRes = await h.request("/sitemap.xml");
     expect(sitemapRes.status).toBe(200);
     expect(await sitemapRes.text()).toContain("https://example.test/2026/11/feed-entry/");
+  });
+
+  it("shows a post's photos and videos in feed items after its text, once each", async () => {
+    const post = async (body: Record<string, unknown>) =>
+      h.request("/api/v1/posts", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    await post({
+      markdown: "📍 Kos, Greece",
+      photos: [{ url: "/media/2026/06/kos.jpg", alt: "The harbour" }],
+      publishedAt: "2026-06-15T16:55:00.000Z",
+    });
+    await post({
+      markdown: "A clip",
+      videos: [{ url: "/media/2026/06/clip.mp4" }],
+      poster: "/media/2026/06/clip.jpg",
+      publishedAt: "2026-06-14T10:00:00.000Z",
+    });
+    // A v2 import keeps the photo inline in its Markdown and in `photos`
+    await post({
+      markdown: "Imported\n\n![Image](/media/img-4581.jpg)",
+      photos: [{ url: "/media/img-4581.jpg" }],
+      publishedAt: "2026-06-13T10:00:00.000Z",
+    });
+
+    const rss = await (await h.request("/feed.xml")).text();
+    expect(rss).toContain('<img src="https://example.test/media/2026/06/kos.jpg" alt="The harbour">');
+    expect(rss.split('src="https://example.test/media/2026/06/clip.mp4"').length - 1).toBe(2);
+    // Once in <description> and once in <content:encoded>
+    expect(rss.split("https://example.test/media/2026/06/kos.jpg").length - 1).toBe(2);
+    expect(rss.split("https://example.test/media/img-4581.jpg").length - 1).toBe(2);
+
+    const feed = (await (await h.request("/feed.json")).json()) as { items: { content_html: string }[] };
+    expect(feed.items[0]?.content_html).toBe('<p>📍 Kos, Greece</p>\n<p><img src="https://example.test/media/2026/06/kos.jpg" alt="The harbour"></p>');
+    expect((feed.items[2]?.content_html ?? "").split("/media/img-4581.jpg").length - 1).toBe(1);
   });
 
   it("switches between built-in and custom Liquid themes", async () => {

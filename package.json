@@ -35,6 +35,7 @@
     "@cf-wasm/photon": "^0.4.0",
     "@fedify/fedify": "^2.4.6",
     "@simplewebauthn/server": "^14.1.0",
+    "entities": "^9.0.0",
     "hono": "^4.13.23",
     "liquidjs": "^10.31.0",
     "marked": "^18.4.0",
