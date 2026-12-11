@@ -156,7 +156,8 @@ export async function handleDownloadEncryptedSnapshotApi(c: AppContext): Promise
   const runtime = c.get("runtime");
   try {
     const includeCredentials = c.req.query("includeCredentials") === "1" || c.req.query("includeCredentials") === "true";
-    if (includeCredentials) {
+    const includeOwnerCredentials = ["1", "true"].includes(c.req.query("includeOwnerCredentials") ?? "");
+    if (includeCredentials || includeOwnerCredentials) {
       const auth = await resolveAuth(c);
       if (!auth || (auth.kind !== "session" && auth.kind !== "bootstrap")) {
         return c.json(
@@ -166,7 +167,7 @@ export async function handleDownloadEncryptedSnapshotApi(c: AppContext): Promise
       }
     }
     const origin = new URL(c.req.url).origin;
-    const { snapshotId, bytes } = await exportEncryptedSnapshotBytes(runtime, { includeCredentials, origin });
+    const { snapshotId, bytes } = await exportEncryptedSnapshotBytes(runtime, { includeCredentials, includeOwnerCredentials, origin });
     const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     return new Response(buf, {
       status: 200,

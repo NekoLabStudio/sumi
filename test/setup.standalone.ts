@@ -83,6 +83,9 @@ export async function createTestHarness(): Promise<TestHarness> {
     async setReleasePublicKey(spkiB64: string | undefined): Promise<void> {
       handle.runtime.config.releasePublicKeySpkiB64 = spkiB64;
     },
+    async deleteMedia(key: string) {
+      await handle.runtime.media!.delete(key);
+    },
     async setMediaEnabled(enabled: boolean): Promise<void> {
       handle.runtime.media = enabled ? originalMedia : null;
     },

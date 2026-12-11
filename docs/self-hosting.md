@@ -111,7 +111,21 @@ export SUMI_S3_REGION=auto
 All state lives in `<data-dir>/sumi.db` plus `<data-dir>/media/` (or your S3 bucket). You have two backup options under **Settings** -> **Backups & migration**:
 
 - **Manual portable export:** Download a Markdown and media ZIP backup from the admin UI at any time, or run `sumi export backup.zip --data-dir /var/lib/sumi`.
-- **Automated encrypted full backups:** Generate a recovery key (Sumi keeps only the public key and never stores the decryption key), then configure **S3-compatible storage**, **Google Drive** or both with your preferred schedule and retention policy. Encrypted snapshots include every post, page, list, theme, media file, ActivityPub key and ATProto PDS block so you can restore your whole site onto a new server or Cloudflare Worker cleanly.
+- **Automated encrypted backups** store your database, uploaded media and ATProto blobs in S3-compatible storage, Google Drive or both. Generate a recovery key, save it in your password manager and choose a schedule and retention period. Sumi stores only the public key.
+
+### Choosing what to back up
+
+Encrypted snapshots always include your ActivityPub and ATProto private identity keys. For each destination you can also include service credentials for syndication, GitHub and self-updates. A separate option includes your owner password hash, two-factor secret, passkey records and recovery code hashes. Restoring these records replaces your current sign-in details with those from the snapshot.
+
+If you previously enabled the combined credentials option, both options remain selected after upgrading. Review them under **Settings** > **Backups & migration**.
+
+### Restoring a backup
+
+For a full restore, configure media storage and choose a snapshot from your backup destination. Enter the recovery key you used when you made that backup. Sumi restores missing files before replacing the database. The encrypted snapshot you can download separately contains only the database. Keep a separate copy of your media if you use that download.
+
+> **Tip:** Run a fresh backup after upgrading. Older backups may lack ATProto blobs. The first backup after upgrading or rotating your key uploads a new encrypted copy of your files. Keep older recovery keys for as long as you keep the corresponding snapshots.
+
+### Upgrading Sumi
 
 To upgrade a standalone binary, run `sumi update` (add `--data-dir /var/lib/sumi` to apply pending database migrations right away, then restart your `sumi serve` service). For Docker, run `docker compose pull && docker compose up -d`. Database migrations also run automatically on startup.
 

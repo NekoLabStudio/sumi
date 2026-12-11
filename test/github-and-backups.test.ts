@@ -245,6 +245,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
       retentionMode: "count",
       retentionValue: 30,
       includeCredentials: false,
+      includeOwnerCredentials: false,
       lastBackupAt: "2026-12-05T03:05:00.000Z",
       lastSnapshotId: "s1",
       lastStatus: "ok",
@@ -504,6 +505,93 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     expect(appearanceHtml).not.toContain("Install a custom LiquidJS theme");
   });
 
+  it("keeps rotated backups independent and rolls back incomplete media and PDS restores", async () => {
+    const s3 = makeMockS3Store();
+    await h.setMockFetch(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      return url.hostname === "s3.mock.test" ? s3.handler(url, init) : new Response(null, { status: 404 });
+    });
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const send = (path: string, body: unknown, method = "POST") =>
+      h.request(path, { method, headers, body: JSON.stringify(body) });
+    const generate = async (confirmRotate: boolean) => {
+      const res = await send("/api/v1/backups/encryption/generate", { confirmRotate });
+      expect(res.status).toBe(201);
+      return (await res.json() as { recoveryKey: string }).recoveryKey;
+    };
+    const target = "/api/v1/backups/targets/s3";
+    const run = async () => {
+      const res = await send(target + "/run", {});
+      expect(res.status).toBe(200);
+      return await res.json() as { snapshotId: string; uploadedMedia: number };
+    };
+    const restore = (snapshotId: string, recoveryKey: string) =>
+      send(target + "/restore", { snapshotId, recoveryKey });
+
+    const firstKey = await generate(false);
+    expect((await send(target, {
+      enabled: true, endpoint: "https://s3.mock.test", bucket: "backup", region: "auto",
+      accessKeyId: "test", secretAccessKey: "test", includeCredentials: true,
+    }, "PUT")).status).toBe(200);
+    await send("/api/v1/site", { features: { atprotoPds: true }, pdsConfig: { handle: "example.test", relayUrl: "" } }, "PATCH");
+    const session = await send("/xrpc/com.atproto.server.createSession", { identifier: "example.test", password: token });
+    const { accessJwt, did } = await session.json() as { accessJwt: string; did: string };
+    const upload = await h.request("/xrpc/com.atproto.repo.uploadBlob", {
+      method: "POST", headers: { authorization: `Bearer ${accessJwt}`, "content-type": "text/plain" },
+      body: "PDS backup sample",
+    });
+    expect(upload.status).toBe(200);
+    const { blob } = await upload.json() as { blob: { ref: { $link: string } } };
+    const cid = blob.ref.$link;
+    const fd = new FormData();
+    fd.append("file", new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }), "test.png");
+    const photo = await h.request("/media", { method: "POST", headers: { authorization: headers.authorization }, body: fd });
+    expect(photo.status).toBe(201);
+    const path = new URL(photo.headers.get("location")!, "https://example.test").pathname;
+    const first = await run();
+    expect(first.uploadedMedia).toBeGreaterThanOrEqual(2);
+    const secondKey = await generate(true);
+    await send(target, { includeCredentials: false, includeOwnerCredentials: true }, "PUT");
+    const second = await run();
+    expect(second.uploadedMedia).toBe(first.uploadedMedia);
+    const readSnapshot = async (id: string, key: string) => {
+      const bytes = s3.objects.get(`snapshots/${id}/database.enc`)!.bytes;
+      return JSON.parse(new TextDecoder().decode(await decryptBackupPayload(bytes, key)));
+    };
+    const old = await readSnapshot(first.snapshotId, firstKey);
+    const current = await readSnapshot(second.snapshotId, secondKey);
+    expect(old.tables).toHaveProperty("syndication_credentials");
+    expect(old.tables).not.toHaveProperty("owner_auth");
+    expect(current.tables).toHaveProperty("owner_auth");
+    expect(current.tables).not.toHaveProperty("syndication_credentials");
+    expect(old.mediaKeyId).not.toEqual(current.mediaKeyId);
+
+    const clear = async () => {
+      await h.deleteMedia(path.slice(1));
+      await h.deleteMedia("pds-blobs/" + cid);
+      await h.executeDb("DELETE FROM pds_blobs");
+    };
+    await clear();
+    const remote = `objects/${current.mediaKeyId}/pds-blobs/${cid}.enc`;
+    const saved = s3.objects.get(remote)!;
+    s3.objects.delete(remote);
+    expect((await restore(second.snapshotId, secondKey)).status).toBe(409);
+    expect(await h.firstDb("SELECT cid FROM pds_blobs")).toBeNull();
+    expect((await h.request(path)).status).toBe(404);
+    s3.objects.set(remote, { ...saved, bytes: saved.bytes.slice(0, -1) });
+    expect((await restore(second.snapshotId, secondKey)).status).toBe(400);
+    expect(await h.firstDb("SELECT cid FROM pds_blobs")).toBeNull();
+    expect((await h.request(path)).status).toBe(404);
+    s3.objects.set(remote, saved);
+    for (const [id, key] of [[second.snapshotId, secondKey], [first.snapshotId, firstKey]] as const) {
+      await clear();
+      expect((await restore(id, key)).status).toBe(200);
+      expect((await h.request(path)).status).toBe(200);
+      const fetched = await h.request(`/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${cid}`);
+      expect(await fetched.text()).toBe("PDS backup sample");
+    }
+  });
+
   it("runs encrypted S3 backups with incremental media, retention pruning, and full restore including PDS binary blocks and ActivityPub keys", async () => {
     const s3 = makeMockS3Store();
     await h.setMockFetch(async (input, init) => {
@@ -665,6 +753,22 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     expect(mediaCheck.status).toBe(200);
     expect(mediaCheck.headers.get("content-type")).toContain("image/png");
     expect(Array.from(new Uint8Array(await mediaCheck.arrayBuffer()))).toEqual([1, 2, 3, 4, 5, 6]);
+
+    // Legacy snapshots used the original media path without an encryption key directory.
+    const database = s3.objects.get(`prod/snapshots/${run3Body.snapshotId}/database.enc`)!;
+    const legacy = JSON.parse(new TextDecoder().decode(await decryptBackupPayload(database.bytes, recoveryKey)));
+    delete legacy.mediaKeyId;
+    const keyRow = await h.firstDb<{ public_key_jwk: string }>("SELECT public_key_jwk FROM backup_encryption");
+    database.bytes = await encryptBackupPayload(new TextEncoder().encode(JSON.stringify(legacy)), JSON.parse(keyRow!.public_key_jwk));
+    s3.objects.set(`prod/${mediaKey}.enc`, s3.objects.get(encryptedMediaKey!)!);
+    await h.deleteMedia(mediaKey);
+    const legacyRestore = await h.request("/api/v1/backups/targets/s3/restore", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ snapshotId: run3Body.snapshotId, recoveryKey }),
+    });
+    expect(legacyRestore.status).toBe(200);
+    expect((await h.request(mediaJson.path)).status).toBe(200);
   });
 
   it("backs up and restores via Google Drive and proactively refreshes the Google OAuth token at 30 days without client_secret", async () => {

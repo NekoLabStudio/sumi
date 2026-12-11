@@ -2322,7 +2322,10 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
         </div>
       </div>
       <label style="display:inline-flex;align-items:center;gap:6px;margin:4px 0 12px;cursor:pointer;font-size:13px">
-        <input type="checkbox" id="${prefix}-include-creds"${target.includeCredentials ? " checked" : ""}> Include connected service credentials (syndication &amp; GitHub tokens)
+        <input type="checkbox" id="${prefix}-include-creds"${target.includeCredentials ? " checked" : ""}> Include service credentials (syndication, GitHub and self-update tokens)
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;margin:4px 0 12px;cursor:pointer;font-size:13px">
+        <input type="checkbox" id="${prefix}-include-owner"${target.includeOwnerCredentials ? " checked" : ""}> Include owner sign-in data (password hash, two-factor secret, passkey records and recovery code hashes)
       </label>
     `;
   };
@@ -2613,14 +2616,14 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
         <a class="btn btn-ghost" href="/api/v1/export" download="sumi-export.json">Download JSON export</a>
         ${
           backupsStatus.encryption.configured
-            ? `<a class="btn btn-ghost" href="/api/v1/backups/snapshot.enc" download>Download encrypted snapshot</a>`
+            ? `<a class="btn btn-ghost" href="/api/v1/backups/snapshot.enc" download>Download encrypted database snapshot</a>`
             : ""
         }
       </div>
 
       <div style="border-top:1px solid var(--line);padding-top:16px;margin-bottom:18px">
         <h3 style="margin:0 0 6px;font-size:15px">Automated encrypted backups</h3>
-        <p class="muted" style="margin-top:0">Back up your entire site (including Fediverse keys, Atmosphere data, themes, lists and media) to S3-compatible storage, Google Drive or both. Snapshots are encrypted with a public key so Sumi never stores your decryption key.</p>
+        <p class="muted" style="margin-top:0">Back up your entire site (including ActivityPub and ATProto private identity keys, themes, lists, media and ATProto blobs) to S3-compatible storage, Google Drive or both. Snapshots are encrypted with a public key so Sumi never stores your decryption key.</p>
         ${gdriveConnectedFlash ? `<div class="hint" style="color:var(--ok);margin-bottom:10px">Google Drive connected.</div>` : ""}
         ${gdriveErrorFlash ? `<div class="hint" style="color:var(--danger);margin-bottom:10px">${escapeHtml(gdriveErrorFlash)}</div>` : ""}
 
@@ -2631,8 +2634,8 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
                 <strong style="font-size:13.5px">Recovery key</strong>
                 ${
                   backupsStatus.encryption.configured
-                    ? `<span class="muted" style="margin-left:8px;font-size:13px">${escapeHtml(backupsStatus.encryption.keyFingerprint || "Active")}</span>`
-                    : `<span class="muted" style="margin-left:8px;font-size:13px">Not generated yet</span>`
+                    ? `<span id="bk-fingerprint" class="muted" style="margin-left:8px;font-size:13px">${escapeHtml(backupsStatus.encryption.keyFingerprint || "Active")}</span>`
+                    : `<span id="bk-fingerprint" class="muted" style="margin-left:8px;font-size:13px">Not generated yet</span>`
                 }
               </div>
               <button type="button" class="btn btn-sm" id="bk-gen-key">${backupsStatus.encryption.configured ? "Rotate recovery key" : "Generate recovery key"}</button>
@@ -3225,18 +3228,35 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
         scheduleDay: scheduleDay,
         retentionMode: document.getElementById(prefix + '-ret-mode').value,
         retentionValue: Number(document.getElementById(prefix + '-ret-val').value) || 30,
-        includeCredentials: Boolean(document.getElementById(prefix + '-include-creds').checked)
+        includeCredentials: Boolean(document.getElementById(prefix + '-include-creds').checked),
+        includeOwnerCredentials: Boolean(document.getElementById(prefix + '-include-owner').checked)
       };
     }
 
     var bkGenKeyBtn = document.getElementById('bk-gen-key');
     if (bkGenKeyBtn) {
+      var isRotate = ${backupsStatus.encryption.configured ? "true" : "false"};
       bkGenKeyBtn.addEventListener('click', async function() {
-        var isRotate = ${backupsStatus.encryption.configured ? "true" : "false"};
         if (isRotate && !confirm('Generate a new recovery key? Future snapshots will use the new key; keep your old key to restore older snapshots.')) return;
-        var res = await fetch('/api/v1/backups/encryption/generate', { method: 'POST' });
-        var data = await res.json().catch(function() { return {}; });
+        bkGenKeyBtn.disabled = true;
+        var res;
+        try {
+          res = await fetch('/api/v1/backups/encryption/generate', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ confirmRotate: isRotate })
+          });
+          var data = await res.json().catch(function() { return {}; });
+        } catch {
+          window.sumiToast('Could not confirm key generation. Reload settings to check your recovery key.');
+          return;
+        } finally {
+          bkGenKeyBtn.disabled = false;
+        }
         if (res.ok && data.recoveryKey) {
+          isRotate = true;
+          document.getElementById('bk-fingerprint').textContent = data.keyFingerprint;
+          bkGenKeyBtn.textContent = 'Rotate recovery key';
           document.getElementById('bk-new-key-val').textContent = data.recoveryKey;
           document.getElementById('bk-new-key-box').style.display = 'block';
           document.getElementById('bk-copy-key').onclick = function() {

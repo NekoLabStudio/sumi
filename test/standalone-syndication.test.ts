@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStandaloneRuntime, type StandaloneRuntimeHandle } from "../src/adapters/standalone/runtime.js";
 import { runMigrations } from "../src/db/migrations.js";
-import { createPost, getPostById } from "../src/db/posts.js";
+import { createPost, getPostById, mergePostSyndication, updatePost } from "../src/db/posts.js";
 import { getSiteSettings, updateSiteSettings } from "../src/db/site.js";
 import { triggerPostPublishedHooks } from "../src/jobs/runner.js";
 import { upsertProviderCredential } from "../src/syndication/credentials.js";
@@ -35,6 +35,20 @@ describe("Standalone cross-posting", () => {
     });
     return handle;
   }
+
+  it("keeps a share completed between an edit's read and write", async () => {
+    const { db } = (await runtime()).runtime;
+    const post = await createPost(db, { markdown: "Hello" }, "dated");
+    const share = { mastodon: { id: "123", status: "published" } };
+    const [edited, merged] = await Promise.all([
+      updatePost(db, post.id, { title: "Edited" }, "dated"),
+      mergePostSyndication(db, post.id, share),
+    ]);
+    expect(merged).toBe(true);
+    expect(edited?.syndication).toEqual(share);
+    expect((await getPostById(db, post.id))?.syndication).toEqual(share);
+    expect((await updatePost(db, post.id, { syndication: {} }, "dated"))?.syndication).toEqual({});
+  });
 
   it("takes down a cross-post whose post was deleted while it was being shared", async () => {
     registerSyndicationHooks();

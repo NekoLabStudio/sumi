@@ -26,6 +26,7 @@ export interface TestHarness {
   setSecret(key: string, value: string | undefined): Promise<void>;
   setReleasePublicKey(spkiB64: string | undefined): Promise<void>;
   setMediaEnabled(enabled: boolean): Promise<void>;
+  deleteMedia(key: string): Promise<void>;
   cleanup(): Promise<void>;
 }
 
@@ -120,6 +121,11 @@ export async function createTestHarness(): Promise<TestHarness> {
     async setReleasePublicKey(spkiB64: string | undefined): Promise<void> {
       await runInDurableObject(stub, async (instance: SumiSiteObject) => {
         instance.runtime.config.releasePublicKeySpkiB64 = spkiB64;
+      });
+    },
+    async deleteMedia(key: string) {
+      await runInDurableObject(stub, async (instance: SumiSiteObject) => {
+        await instance.runtime.media!.delete(key);
       });
     },
     async setMediaEnabled(enabled: boolean): Promise<void> {

@@ -491,6 +491,7 @@ export async function createPost(
   const publishedAt = Number.isFinite(parsedPublished) ? new Date(parsedPublished).toISOString() : nowIso;
 
   let status: PostStatus = input.status ?? "published";
+  if (status === "scheduled" && !Number.isFinite(parsedPublished)) status = "draft";
   if (status === "published" && new Date(publishedAt).getTime() > now.getTime() + 1000) {
     status = "scheduled";
   }
@@ -691,6 +692,10 @@ export async function updatePost(
   }
 
   let status: PostStatus = input.status ?? current.status;
+  if (status === "scheduled" && (!publishedAt || (input.publishedAt && !Number.isFinite(Date.parse(input.publishedAt))))) {
+    status = "draft";
+    publishedAt = null;
+  }
   if (status === "published" && publishedAt && new Date(publishedAt).getTime() > now.getTime() + 1000) {
     status = "scheduled";
   }
@@ -712,16 +717,16 @@ export async function updatePost(
 
   const categories = input.categories !== undefined ? normalizeCategories(input.categories) : current.categories;
   const poster = effectivePoster || videos[0]?.poster || null;
-  const syndication = input.syndication !== undefined ? input.syndication : current.syndication;
   const meta = input.meta !== undefined ? { ...current.meta, ...input.meta } : current.meta;
 
-  await db.execute(
+  // A share job may have saved its result since we read the post.
+  const row = await db.first<PostRow>(
     `UPDATE posts SET
       slug = ?, url_path = ?, title = ?, markdown = ?, html = ?, excerpt_html = ?,
       has_more = ?, status = ?, published_at = ?, updated_at = ?,
       categories_json = ?, photos_json = ?, videos_json = ?, poster = ?,
-      syndication_json = ?, meta_json = ?
-    WHERE id = ?`,
+      syndication_json = COALESCE(?, syndication_json), meta_json = ?
+    WHERE id = ? RETURNING *`,
     [
       slug,
       urlPath,
@@ -737,39 +742,13 @@ export async function updatePost(
       JSON.stringify(photos),
       JSON.stringify(videos),
       poster,
-      JSON.stringify(syndication),
+      input.syndication === undefined ? null : JSON.stringify(input.syndication),
       JSON.stringify(meta),
       id,
     ]
   );
 
-  return {
-    ...current,
-    slug,
-    urlPath,
-    title,
-    markdown,
-    html: rendered.html,
-    excerptHtml: rendered.excerptHtml,
-    hasMore: rendered.hasMore,
-    status,
-    publishedAt,
-    updatedAt: nowIso,
-    categories,
-    photos,
-    videos,
-    poster,
-    inReplyTo:
-      typeof meta.inReplyTo === "string" && meta.inReplyTo.trim()
-        ? meta.inReplyTo.trim()
-        : current.inReplyTo,
-    replyTarget:
-      meta.replyTarget && typeof meta.replyTarget === "object"
-        ? (meta.replyTarget as ReplyTargetMeta)
-        : current.replyTarget,
-    syndication,
-    meta,
-  };
+  return row ? rowToPost(row) : null;
 }
 
 /**

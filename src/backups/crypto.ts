@@ -42,12 +42,16 @@ function fromBase64Url(input: string): Uint8Array {
   return decodeBase64ToBytes(normalized + "=".repeat(padLen));
 }
 
-export async function computeBackupKeyFingerprint(pub: BackupPublicKeyJwk): Promise<string> {
+export async function backupKeyId(pub: BackupPublicKeyJwk): Promise<string> {
   const input = new TextEncoder().encode(`${pub.crv}:${pub.x}:${pub.y}`);
   const digest = await crypto.subtle.digest("SHA-256", input);
-  const hex = Array.from(new Uint8Array(digest).slice(0, 4), (b) => b.toString(16).padStart(2, "0"))
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0"))
     .join("")
     .toUpperCase();
+}
+
+export async function computeBackupKeyFingerprint(pub: BackupPublicKeyJwk): Promise<string> {
+  const hex = await backupKeyId(pub);
   return `${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
 }
 

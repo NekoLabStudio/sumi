@@ -517,6 +517,15 @@ describe("Security hardening regressions (C-01..C-06, H-01..H-10, M-01..M-09)", 
       headers: { authorization: `Bearer ${adminToken}` },
     });
     expect(credDownload.status).toBe(403);
+    const ownerDownload = await h.request("/api/v1/backups/snapshot.enc?includeOwnerCredentials=1", {
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(ownerDownload.status).toBe(403);
+    const settings = await h.request("/admin/settings", { headers: { authorization: `Bearer ${adminToken}` } });
+    const html = await settings.text();
+    expect(html).toContain("var isRotate = true");
+    expect(html).toContain("JSON.stringify({ confirmRotate: isRotate })");
+    expect(html).toContain("Include owner sign-in data");
   });
 
   it("M-03: allows owner raw HTML while sanitising untrusted raw HTML for non-admin create tokens", async () => {

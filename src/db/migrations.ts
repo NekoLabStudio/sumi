@@ -490,6 +490,15 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_webmentions_remote_object_uri ON webmentions (remote_object_uri)`,
     ],
   },
+  {
+    id: "0011_backup_owner_credentials_and_schedule_repair",
+    statements: [
+      `ALTER TABLE backup_targets ADD COLUMN include_owner_credentials INTEGER NOT NULL DEFAULT 0`,
+      // Preserve the scope of previously configured backups.
+      `UPDATE backup_targets SET include_owner_credentials = include_credentials`,
+      `UPDATE posts SET status = 'draft' WHERE status = 'scheduled' AND published_at IS NULL`,
+    ],
+  },
 ];
 
 export interface MigrationResult {

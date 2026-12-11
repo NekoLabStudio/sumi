@@ -5,6 +5,7 @@ import { decodeBase64ToBytes, encodeBase64Bytes } from "../github/client.js";
 import { inferMimeType } from "../media/dimensions.js";
 import { BackupError, type BackupProvider, type BackupStorageAdapter } from "./adapter.js";
 import {
+  backupKeyId,
   decryptBackupPayload,
   encryptBackupPayload,
   generateBackupKeypair,
@@ -40,6 +41,7 @@ export interface BackupTargetSummary {
   retentionMode: BackupRetentionMode;
   retentionValue: number;
   includeCredentials: boolean;
+  includeOwnerCredentials: boolean;
   lastBackupAt: string | null;
   lastSnapshotId: string | null;
   lastStatus: BackupRunStatus | null;
@@ -91,6 +93,7 @@ interface BackupTargetRow {
   retention_mode: string;
   retention_value: number;
   include_credentials: number;
+  include_owner_credentials: number;
   config_json: string;
   last_backup_at: string | null;
   last_snapshot_id: string | null;
@@ -136,15 +139,18 @@ const CORE_BACKUP_TABLES = [
   "kv_store",
 ] as const;
 
-const CREDENTIAL_BACKUP_TABLES = [
+const OWNER_BACKUP_TABLES = [
   "owner_auth",
   "passkeys",
   "recovery_codes",
+] as const;
+
+const SERVICE_BACKUP_TABLES = [
   "syndication_credentials",
   "github_connection",
 ] as const;
 
-const RESTORABLE_TABLES = new Set<string>([...CORE_BACKUP_TABLES, ...CREDENTIAL_BACKUP_TABLES]);
+const RESTORABLE_TABLES = new Set<string>([...CORE_BACKUP_TABLES, ...SERVICE_BACKUP_TABLES, ...OWNER_BACKUP_TABLES]);
 const SAFE_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9._-]+$/;
 
@@ -226,6 +232,7 @@ function defaultTargetSummary(provider: BackupProvider): BackupTargetSummary {
     retentionMode: "count",
     retentionValue: 30,
     includeCredentials: false,
+    includeOwnerCredentials: false,
     lastBackupAt: null,
     lastSnapshotId: null,
     lastStatus: null,
@@ -275,6 +282,7 @@ function parseRowToSummary(provider: BackupProvider, row: BackupTargetRow | null
     retentionMode: normalizeRetentionMode(row.retention_mode),
     retentionValue: clampInt(row.retention_value, 1, 3650, 30),
     includeCredentials: Boolean(row.include_credentials),
+    includeOwnerCredentials: Boolean(row.include_owner_credentials),
     lastBackupAt: row.last_backup_at,
     lastSnapshotId: row.last_snapshot_id,
     lastStatus: row.last_status === "ok" || row.last_status === "error" ? row.last_status : null,
@@ -341,6 +349,7 @@ export interface SaveBackupTargetInput {
   retentionMode?: BackupRetentionMode;
   retentionValue?: number;
   includeCredentials?: boolean;
+  includeOwnerCredentials?: boolean;
   skipTest?: boolean;
   // S3 fields
   endpoint?: string;
@@ -393,6 +402,9 @@ export async function saveBackupTarget(
   const nextRetentionValue = clampInt(input.retentionValue, 1, 3650, existingRow?.retention_value ?? 30);
   const nextIncludeCreds =
     input.includeCredentials !== undefined ? Boolean(input.includeCredentials) : Boolean(existingRow?.include_credentials);
+  const nextIncludeOwner = input.includeOwnerCredentials === undefined
+    ? Boolean(existingRow?.include_owner_credentials)
+    : input.includeOwnerCredentials === true;
   const nextEnabled = input.enabled !== undefined ? Boolean(input.enabled) : Boolean(existingRow?.enabled);
 
   let nextCfg: Record<string, unknown>;
@@ -500,9 +512,9 @@ export async function saveBackupTarget(
   await runtime.db.execute(
     `INSERT OR REPLACE INTO backup_targets (
       provider, enabled, cadence, interval_hours, schedule_hour, schedule_day,
-      retention_mode, retention_value, include_credentials, config_json,
+      retention_mode, retention_value, include_credentials, include_owner_credentials, config_json,
       last_backup_at, last_snapshot_id, last_status, last_error, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       provider,
       nextEnabled ? 1 : 0,
@@ -513,6 +525,7 @@ export async function saveBackupTarget(
       nextRetentionMode,
       nextRetentionValue,
       nextIncludeCreds ? 1 : 0,
+      nextIncludeOwner ? 1 : 0,
       JSON.stringify(nextCfg),
       existingRow?.last_backup_at ?? null,
       existingRow?.last_snapshot_id ?? null,
@@ -598,14 +611,15 @@ interface SerializedDatabaseSnapshot {
   siteTitle: string;
   includesCredentials: boolean;
   tables: Record<string, Array<Record<string, unknown>>>;
-  /** Media files in the site's store when the snapshot was taken; each is stored encrypted as `<key>.enc`. */
+  /** Absent on legacy snapshots that stored files directly at <key>.enc. */
+  mediaKeyId?: string;
   mediaMeta: Array<{ key: string; size: number }>;
 }
 
 
 async function buildSnapshotPayload(
   runtime: SumiRuntime,
-  options: { snapshotId: string; nowIso: string; includeCredentials: boolean; origin?: string }
+  options: { snapshotId: string; nowIso: string; includeCredentials: boolean; includeOwnerCredentials: boolean; origin?: string }
 ): Promise<{
   payload: SerializedDatabaseSnapshot;
   tableCounts: Record<string, number>;
@@ -613,7 +627,8 @@ async function buildSnapshotPayload(
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? options.origin);
   const tablesToDump: string[] = [
     ...CORE_BACKUP_TABLES,
-    ...(options.includeCredentials ? [...CREDENTIAL_BACKUP_TABLES] : []),
+    ...(options.includeCredentials ? SERVICE_BACKUP_TABLES : []),
+    ...(options.includeOwnerCredentials ? OWNER_BACKUP_TABLES : []),
   ];
 
   const tables: Record<string, Array<Record<string, unknown>>> = {};
@@ -637,9 +652,7 @@ async function buildSnapshotPayload(
     tableCounts[table] = rows.length;
   }
 
-  const mediaMeta = runtime.media?.list
-    ? (await runtime.media.list("media/")).map((item) => ({ key: item.key.replace(/^\/+/, ""), size: item.size }))
-    : [];
+  const mediaMeta = await listBackupMedia(runtime);
 
   return {
     payload: {
@@ -648,7 +661,7 @@ async function buildSnapshotPayload(
       createdAt: options.nowIso,
       siteUrl: site.url,
       siteTitle: site.title,
-      includesCredentials: options.includeCredentials,
+      includesCredentials: options.includeCredentials || options.includeOwnerCredentials,
       tables,
       mediaMeta,
     },
@@ -656,9 +669,33 @@ async function buildSnapshotPayload(
   };
 }
 
-/** Where a media file lives in the backup target: its own key plus `.enc`. */
-function encryptedMediaKey(key: string): string {
-  return `${key.replace(/^\/+/, "")}.enc`;
+async function listBackupMedia(runtime: SumiRuntime): Promise<SerializedDatabaseSnapshot["mediaMeta"]> {
+  if (!runtime.media) return [];
+  if (!runtime.media.list) throw new BackupError("Cannot list site media.", 500, "media_list_unavailable");
+  const entries = await runtime.media.list("media/");
+  const blobs = await runtime.media.list("pds-blobs/");
+  return entries.concat(blobs).map(({ key, size }) => ({ key: key.replace(/^\/+/, ""), size }));
+}
+
+function mediaPrefix(keyId?: string): string {
+  if (keyId === undefined) return "";
+  if (!/^[A-F0-9]{64}$/.test(keyId)) throw new BackupError("Invalid media key ID.", 400, "invalid_snapshot");
+  return `objects/${keyId}/`;
+}
+
+function snapshotContentTypes(snapshot: SerializedDatabaseSnapshot): Map<string, string> {
+  const types = new Map<string, string>();
+  for (const row of snapshot.tables.media ?? []) {
+    types.set(String(row.r2_key).replace(/^\/+/, ""), String(row.content_type));
+  }
+  for (const row of snapshot.tables.pds_blobs ?? []) {
+    types.set(String(row.media_key), String(row.mime_type));
+  }
+  return types;
+}
+
+function missingMedia(key: string): BackupError {
+  return new BackupError(`Required backup file '${key}' is missing.`, 409, "media_missing");
 }
 
 function makeSnapshotId(nowIso: string): string {
@@ -826,18 +863,25 @@ export async function runBackupForProvider(
       snapshotId,
       nowIso,
       includeCredentials: Boolean(row.include_credentials),
+      includeOwnerCredentials: Boolean(row.include_owner_credentials),
       origin: options.origin,
     });
 
-    // 1. Sync media incrementally: each file is encrypted once and skipped on later runs
+    // Deduplicate only within this encryption key. The short display fingerprint can collide.
+    payload.mediaKeyId = await backupKeyId(encryption.publicKeyJwk);
+    const prefix = mediaPrefix(payload.mediaKeyId);
+    const listed = new Set(payload.mediaMeta.map((item) => item.key));
+    for (const key of snapshotContentTypes(payload).keys()) {
+      if (!listed.has(key)) throw missingMedia(key);
+    }
     let uploadedMedia = 0;
     if (runtime.media && payload.mediaMeta.length > 0) {
-      const existingKeys = new Set((await adapter.listObjects("media/")).map((e) => e.key));
+      const existingKeys = new Set((await adapter.listObjects(prefix)).map((e) => e.key));
       for (const item of payload.mediaMeta) {
-        const remoteKey = encryptedMediaKey(item.key);
+        const remoteKey = `${prefix}${item.key}.enc`;
         if (existingKeys.has(remoteKey)) continue;
         const loaded = await runtime.media.get(item.key);
-        if (!loaded) continue;
+        if (!loaded) throw missingMedia(item.key);
         const encryptedMedia = await encryptBackupPayload(
           await readMediaBody(loaded.body),
           encryption.publicKeyJwk,
@@ -953,6 +997,8 @@ async function applyDecryptedSnapshot(
           }
         }
       }
+      // A pre-migration snapshot may still contain an undated schedule.
+      if (table === "posts" && row.status === "scheduled" && !row.published_at) row.status = "draft";
       const cols = Object.keys(row).filter((c) => SAFE_IDENTIFIER_RE.test(c));
       if (cols.length === 0) continue;
       const placeholders = cols.map(() => "?").join(", ");
@@ -966,41 +1012,55 @@ async function applyDecryptedSnapshot(
     restoredTables += 1;
   }
 
-  if (statements.length > 0) {
-    await runtime.db.batch(statements);
-    invalidateThemeCache(runtime.db);
-  }
-
-  let restoredMedia = 0;
-  if (adapter && recoveryKey && runtime.media && Array.isArray(snapshot.mediaMeta)) {
-    // Media keys are unique per upload, so a file already in the store is the same file
-    const localKeys = new Set(runtime.media.list ? (await runtime.media.list("media/")).map((o) => o.key) : []);
-    const contentTypes = new Map(
-      (await runtime.db.query<{ r2_key: string; content_type: string }>("SELECT r2_key, content_type FROM media")).map(
-        (row) => [row.r2_key.replace(/^\/+/, ""), row.content_type]
-      )
-    );
-    for (const item of snapshot.mediaMeta) {
-      const key = typeof item.key === "string" ? item.key.replace(/^\/+/, "") : "";
-      if (!key.startsWith("media/") || key.includes("..") || localKeys.has(key)) continue;
-      const encryptedMedia = await adapter.getObject(encryptedMediaKey(key));
-      if (!encryptedMedia) continue;
-      let bytes: Uint8Array;
-      try {
-        bytes = await decryptBackupPayload(encryptedMedia, recoveryKey);
-      } catch {
-        throw new BackupError(`Backup media '${key}' could not be decrypted. Restore aborted.`, 400, "media_decrypt_failed");
+  // Stage only absent immutable files. Never overwrite live objects or commit the
+  // database until every required file is available. Keep only one file in memory.
+  const added: string[] = [];
+  const store = runtime.media;
+  try {
+    if (adapter && recoveryKey) {
+      const prefix = mediaPrefix(snapshot.mediaKeyId);
+      const types = snapshotContentTypes(snapshot);
+      const local = new Map((await listBackupMedia(runtime)).map(({ key, size }) => [key, size]));
+      const required = new Map(snapshot.mediaMeta.map(({ key, size }) => [key, size]));
+      for (const key of types.keys()) {
+        // Older backups did not copy PDS blobs. They can still be restored in place.
+        if (!required.has(key) && !local.has(key)) throw missingMedia(key);
       }
-      await runtime.media.put(key, bytes, { contentType: contentTypes.get(key) ?? inferMimeType(key) });
-      restoredMedia += 1;
+      for (const [key, size] of required) {
+        if (typeof key !== "string" || !/^(media|pds-blobs)\//.test(key) ||
+            key.includes("\\") || key.split("/").some((part) => !part || part === "." || part === "..")) {
+          throw new BackupError("Invalid backup media path.", 400, "invalid_snapshot");
+        }
+        if (local.has(key)) {
+          if (local.get(key) !== size) throw new BackupError(`Local file '${key}' has a different size.`, 409, "media_conflict");
+          continue;
+        }
+        if (!store) throw new BackupError("Configure media storage before restoring.", 409, "media_unavailable");
+        const encrypted = await adapter.getObject(`${prefix}${key}.enc`);
+        if (!encrypted) throw missingMedia(key);
+        let bytes: Uint8Array;
+        try {
+          bytes = await decryptBackupPayload(encrypted, recoveryKey);
+        } catch {
+          throw new BackupError(`Backup media '${key}' could not be decrypted. Restore aborted.`, 400, "media_decrypt_failed");
+        }
+        if (bytes.byteLength !== size) throw new BackupError(`Invalid size for '${key}'.`, 400, "media_size_mismatch");
+        added.push(key);
+        await store.put(key, bytes, { contentType: types.get(key) ?? inferMimeType(key) });
+      }
     }
+    if (statements.length > 0) await runtime.db.batch(statements);
+  } catch (error) {
+    for (const key of added) await store?.delete(key).catch(() => {});
+    throw error;
   }
+  invalidateThemeCache(runtime.db);
 
   return {
     snapshotId: snapshot.snapshotId,
     restoredTables,
     restoredRows,
-    restoredMedia,
+    restoredMedia: added.length,
   };
 }
 
@@ -1030,7 +1090,7 @@ export async function restoreBackupFromProvider(
 
 export async function exportEncryptedSnapshotBytes(
   runtime: SumiRuntime,
-  options: { includeCredentials?: boolean; nowIso?: string; origin?: string } = {}
+  options: { includeCredentials?: boolean; includeOwnerCredentials?: boolean; nowIso?: string; origin?: string } = {}
 ): Promise<{ snapshotId: string; bytes: Uint8Array }> {
   const nowIso = options.nowIso ?? new Date().toISOString();
   const encryption = await getBackupEncryptionRecord(runtime.db);
@@ -1042,6 +1102,7 @@ export async function exportEncryptedSnapshotBytes(
     snapshotId,
     nowIso,
     includeCredentials: Boolean(options.includeCredentials),
+    includeOwnerCredentials: Boolean(options.includeOwnerCredentials),
     origin: options.origin,
   });
   const plaintext = new TextEncoder().encode(JSON.stringify(payload));

@@ -41,6 +41,24 @@ describe("Scheduled posts and SQLite background job runner", () => {
     expect(await liveRes.text()).toContain("Future Essay");
   });
 
+  it("returns undated schedules to draft and keeps them out of the publisher", async () => {
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const create = async (publishedAt?: string) => {
+      const res = await h.request("/api/v1/posts", {
+        method: "POST", headers, body: JSON.stringify({ markdown: "Later", status: "scheduled", publishedAt }),
+      });
+      return await res.json() as { id: string; status: string };
+    };
+    expect((await create()).status).toBe("draft");
+    expect((await create("invalid")).status).toBe("draft");
+    const post = await create(new Date(Date.now() + 3600000).toISOString());
+    const res = await h.request("/api/v1/posts/" + post.id, {
+      method: "PATCH", headers, body: JSON.stringify({ publishedAt: null }),
+    });
+    expect(await res.json()).toMatchObject({ status: "draft", publishedAt: null });
+    expect((await h.runScheduled(new Date(Date.now() + 7200000).toISOString())).publishedScheduledPosts).toBe(0);
+  });
+
   it("processes queued jobs and backs off on failure", async () => {
     const processed: string[] = [];
     registerJobHandler("test:ping", async (job) => {
