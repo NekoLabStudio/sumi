@@ -425,7 +425,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       headers: { authorization: `Bearer ${token}` },
     })).json()) as { items: { inReplyTo: string; markdown: string }[] };
     expect(repliesList.items.length).toBe(1);
-    expect(repliesList.items[0]?.inReplyTo).toMatch(/^https:\/\/example\.test\/2026\/11\/morning-coffee-walk\/$/);
+    expect(repliesList.items[0]?.inReplyTo).toMatch(/^https:\/\/example\.test\/2026\/11\/14\/morning-coffee-walk\/$/);
 
     // Re-running migration creates zero duplicates
     const migRes2 = await h.request("/api/v1/migrate/mastodon", {

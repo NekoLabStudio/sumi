@@ -294,7 +294,8 @@ const WEB_MCP_TOOLS: McpToolDefinition<WebMcpContext>[] = [
           publishedAt: asString(args.publishedAt),
           categories: asStringArray(args.categories) ?? [],
         },
-        site.urlStyle
+        site.urlStyle,
+        site.timezone
       );
 
       if (created.status === "published") {
@@ -358,7 +359,8 @@ const WEB_MCP_TOOLS: McpToolDefinition<WebMcpContext>[] = [
           ...(asString(args.publishedAt) ? { publishedAt: asString(args.publishedAt) } : {}),
           ...(asStringArray(args.categories) !== undefined ? { categories: asStringArray(args.categories) } : {}),
         },
-        site.urlStyle
+        site.urlStyle,
+        site.timezone
       );
       if (!updated) return mcpText("Failed to update post.", true);
 

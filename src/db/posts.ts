@@ -36,6 +36,8 @@ export interface PostVideo {
 export interface SyndicationEntry {
   status: string;
   id?: string;
+  uri?: string;
+  cid?: string;
   url?: string;
   publishedAt?: string;
   error?: string;
@@ -458,12 +460,13 @@ async function resolveUniqueUrlPath(
   baseSlug: string,
   publishedAt: string,
   urlStyle: UrlStyle,
+  timezone: string,
   excludeId?: string
 ): Promise<{ slug: string; urlPath: string }> {
   let attempt = 0;
   while (attempt < 100) {
     const candidateSlug = attempt === 0 ? baseSlug : `${baseSlug}-${attempt + 1}`;
-    const candidatePath = buildUrlPath(kind, candidateSlug, publishedAt, urlStyle);
+    const candidatePath = buildUrlPath(kind, candidateSlug, publishedAt, urlStyle, timezone);
     const existing = excludeId
       ? await db.first<{ id: string }>("SELECT id FROM posts WHERE url_path = ? AND id != ?", [candidatePath, excludeId])
       : await db.first<{ id: string }>("SELECT id FROM posts WHERE url_path = ?", [candidatePath]);
@@ -475,14 +478,16 @@ async function resolveUniqueUrlPath(
   const fallbackSlug = `${baseSlug}-${Date.now().toString(36)}`;
   return {
     slug: fallbackSlug,
-    urlPath: buildUrlPath(kind, fallbackSlug, publishedAt, urlStyle),
+    urlPath: buildUrlPath(kind, fallbackSlug, publishedAt, urlStyle, timezone),
   };
 }
 
 export async function createPost(
   db: Database,
   input: CreatePostInput,
-  urlStyle: UrlStyle
+  urlStyle: UrlStyle,
+  timezone = "UTC",
+  importedUpdatedAt?: string
 ): Promise<PostRecord> {
   const now = new Date();
   const nowIso = now.toISOString();
@@ -507,7 +512,7 @@ export async function createPost(
     urlPath = normalized.endsWith("/") ? normalized : `${normalized}/`;
     if (!urlPath.startsWith("/")) urlPath = `/${urlPath}`;
   } else {
-    const resolved = await resolveUniqueUrlPath(db, kind, baseSlug, publishedAt, urlStyle);
+    const resolved = await resolveUniqueUrlPath(db, kind, baseSlug, publishedAt, urlStyle, timezone);
     slug = resolved.slug;
     urlPath = resolved.urlPath;
   }
@@ -559,7 +564,7 @@ export async function createPost(
       rendered.hasMore ? 1 : 0,
       status,
       publishedAt,
-      nowIso,
+      importedUpdatedAt ?? nowIso,
       JSON.stringify(categories),
       JSON.stringify(photos),
       JSON.stringify(videos),
@@ -621,7 +626,8 @@ export async function updatePost(
   db: Database,
   id: string,
   input: UpdatePostInput,
-  urlStyle: UrlStyle
+  urlStyle: UrlStyle,
+  timezone = "UTC"
 ): Promise<PostRecord | null> {
   const current = await getPostById(db, id);
   if (!current) return null;
@@ -709,6 +715,7 @@ export async function updatePost(
       slugify(input.slug) || current.slug,
       publishedAt ?? nowIso,
       urlStyle,
+      timezone,
       current.id
     );
     slug = resolved.slug;

@@ -685,7 +685,8 @@ async function listBackupMedia(runtime: SumiRuntime): Promise<SerializedDatabase
   if (!runtime.media.list) throw new BackupError("Cannot list site media.", 500, "media_list_unavailable");
   const entries = await runtime.media.list("media/");
   const blobs = await runtime.media.list("pds-blobs/");
-  return entries.concat(blobs).map(({ key, size }) => ({ key: key.replace(/^\/+/, ""), size }));
+  const themes = await runtime.media.list("themes/");
+  return entries.concat(blobs, themes).map(({ key, size }) => ({ key: key.replace(/^\/+/, ""), size }));
 }
 
 function mediaPrefix(keyId?: string): string {
@@ -701,6 +702,9 @@ function snapshotContentTypes(snapshot: SerializedDatabaseSnapshot): Map<string,
   }
   for (const row of snapshot.tables.pds_blobs ?? []) {
     types.set(String(row.media_key), String(row.mime_type));
+  }
+  for (const row of snapshot.tables.theme_files ?? []) {
+    if (row.storage_key) types.set(String(row.storage_key), String(row.content_type));
   }
   return types;
 }
@@ -1036,11 +1040,11 @@ export async function applyDecryptedSnapshot(
       const local = new Map((await listBackupMedia(runtime)).map(({ key, size }) => [key, size]));
       const required = new Map(snapshot.mediaMeta.map(({ key, size }) => [key, size]));
       for (const key of types.keys()) {
-        // Older backups did not copy PDS blobs. They can still be restored in place.
+        // Older backups did not copy PDS blobs or static theme files. They can still be restored in place.
         if (!required.has(key) && !local.has(key)) throw missingMedia(key);
       }
       for (const [key, size] of required) {
-        if (typeof key !== "string" || !/^(media|pds-blobs)\//.test(key) ||
+        if (typeof key !== "string" || !/^(media|pds-blobs|themes)\//.test(key) ||
             key.includes("\\") || key.split("/").some((part) => !part || part === "." || part === "..")) {
           throw new BackupError("Invalid backup media path.", 400, "invalid_snapshot");
         }

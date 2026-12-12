@@ -499,6 +499,13 @@ export const MIGRATIONS: Migration[] = [
       `UPDATE posts SET status = 'draft' WHERE status = 'scheduled' AND published_at IS NULL`,
     ],
   },
+  {
+    id: "0012_v2_import",
+    statements: [
+      `ALTER TABLE site_settings ADD COLUMN feed_limit INTEGER NOT NULL DEFAULT 30`,
+      `ALTER TABLE media ADD COLUMN imported INTEGER NOT NULL DEFAULT 0`,
+    ],
+  },
 ];
 
 export interface MigrationResult {

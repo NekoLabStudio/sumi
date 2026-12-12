@@ -152,7 +152,7 @@ export async function handleCreatePostApi(c: AppContext): Promise<Response> {
     : limitUntrustedCreateInput(body as unknown as Record<string, unknown>);
   const origin = new URL(c.req.url).origin;
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
-  const created = await createPost(runtime.db, sanitizedInput, site.urlStyle);
+  const created = await createPost(runtime.db, sanitizedInput, site.urlStyle, site.timezone);
   if (created.status === "published") {
     await triggerPostPublishedHooks(created, runtime, { firstPublish: true });
   } else if (created.status === "scheduled") {
@@ -180,7 +180,7 @@ export async function handleUpdatePostApi(c: AppContext): Promise<Response> {
     : limitUntrustedUpdateInput(body as unknown as Record<string, unknown>, previous.markdown);
   const origin = new URL(c.req.url).origin;
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
-  const updated = await updatePost(runtime.db, id, sanitizedPatch, site.urlStyle);
+  const updated = await updatePost(runtime.db, id, sanitizedPatch, site.urlStyle, site.timezone);
   if (!updated) return c.json({ error: "not_found" }, 404);
 
   const nextKeys = extractMediaKeysFromPost(updated);

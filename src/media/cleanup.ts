@@ -196,7 +196,7 @@ export async function pruneUnusedMediaKeys(
   for (const key of candidates) {
     if (referenced.has(key)) continue;
     const row = await runtime.db.first<MediaDeleteRow>(
-      "SELECT id, r2_key, variants_json FROM media WHERE r2_key = ?",
+      "SELECT id, r2_key, variants_json FROM media WHERE imported = 0 AND r2_key = ?",
       [key]
     );
     if (!row) continue;
@@ -217,8 +217,9 @@ export async function sweepAbandonedMedia(
   graceMs = 24 * 60 * 60 * 1000
 ): Promise<number> {
   const cutoffIso = new Date(Date.parse(nowIso) - graceMs).toISOString();
+  // An imported archive can include files linked only from external sites.
   const oldRows = await runtime.db.query<MediaDeleteRow>(
-    "SELECT id, r2_key, variants_json FROM media WHERE created_at <= ?",
+    "SELECT id, r2_key, variants_json FROM media WHERE imported = 0 AND created_at <= ?",
     [cutoffIso]
   );
   if (oldRows.length === 0) return 0;

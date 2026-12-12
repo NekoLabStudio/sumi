@@ -768,7 +768,8 @@ export async function syncAtprotoRepoToSite(
             bluesky: { status: "published", id: atUri, url: webUrl, publishedAt: createdAt },
           },
         },
-        site.urlStyle
+        site.urlStyle,
+        site.timezone
       );
       await runtime.db.execute(
         "UPDATE pds_records SET post_id = ? WHERE collection = 'app.bsky.feed.post' AND rkey = ?",
@@ -793,7 +794,8 @@ export async function syncAtprotoRepoToSite(
             bluesky: { status: "published", id: atUri, url: webUrl, publishedAt: createdAt },
           },
         },
-        site.urlStyle
+        site.urlStyle,
+        site.timezone
       );
       await runtime.db.execute(
         "UPDATE pds_records SET post_id = ? WHERE collection = 'app.bsky.feed.post' AND rkey = ?",

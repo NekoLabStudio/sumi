@@ -43,7 +43,7 @@ describe("Micropub, media and v1 extension API", () => {
     });
     expect(createRes.status).toBe(201);
     const location = createRes.headers.get("location");
-    expect(location).toMatch(/^https:\/\/example\.test\/\d{4}\/\d{2}\/micropub-note\/$/);
+    expect(location).toMatch(/^https:\/\/example\.test\/\d{4}\/\d{2}\/\d{2}\/micropub-note\/$/);
 
     const sourceRes = await h.request(`/micropub?q=source&url=${encodeURIComponent(location!)}`, {
       headers: { authorization: `Bearer ${token}` },

@@ -24,7 +24,27 @@ export function generatePostSlug(title: string | null | undefined, markdown: str
   return `note-${stamp || Date.now().toString(36)}`;
 }
 
-export function buildUrlPath(kind: "post" | "page" | "reply", slug: string, publishedAt: string, urlStyle: UrlStyle): string {
+export function formatDateYMD(iso: string | null, timezone: string): string {
+  const date = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(date.getTime())) return "";
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone || "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(date);
+    const year = parts.find((p) => p.type === "year")?.value;
+    const month = parts.find((p) => p.type === "month")?.value;
+    const day = parts.find((p) => p.type === "day")?.value;
+    if (year && month && day) return `${year}-${month}-${day}`;
+  } catch {
+    // Fall back to UTC ISO date
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+export function buildUrlPath(kind: "post" | "page" | "reply", slug: string, publishedAt: string, urlStyle: UrlStyle, timezone = "UTC"): string {
   const cleanSlug = slugify(slug) || "untitled";
   if (kind === "page") {
     return `/${cleanSlug}/`;
@@ -35,10 +55,9 @@ export function buildUrlPath(kind: "post" | "page" | "reply", slug: string, publ
   if (urlStyle === "slug") {
     return `/${cleanSlug}/`;
   }
-  const date = new Date(publishedAt);
-  const year = String(date.getUTCFullYear());
-  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-  return `/${year}/${month}/${cleanSlug}/`;
+  // v2 used the site's calendar day, even when UTC had a different date.
+  const day = formatDateYMD(publishedAt, timezone);
+  return `/${day.replaceAll("-", "/")}/${cleanSlug}/`;
 }
 
 export function categorySlug(name: string): string {

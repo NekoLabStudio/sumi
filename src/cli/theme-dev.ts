@@ -289,7 +289,7 @@ export async function seedThemeDevSite(runtime: SumiRuntime, origin: string): Pr
   }
 
   // Incoming approved comments/webmentions on the essay
-  const essayUrlPath = "/2026/12/small-websites-built-to-last/";
+  const essayUrlPath = essay.urlPath;
   await upsertWebmention(runtime.db, {
     postId: essay.id,
     targetUrl: `${origin}${essayUrlPath}`,

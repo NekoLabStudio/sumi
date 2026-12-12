@@ -35,6 +35,24 @@ describe("Portable encrypted backups", () => {
   });
   afterEach(async () => { await h.cleanup(); });
 
+  it("includes custom theme assets in the encrypted object inventory", async () => {
+    const imported = await h.request("/api/v1/import", {
+      method: "POST", headers: { authorization: auth, "content-type": "application/json" },
+      body: JSON.stringify({ files: [
+        { path: "themes/journal/home.liquid", content: "Hello" },
+        { path: "themes/journal/styles.css", content: "body { color: navy }" },
+      ] }),
+    });
+    expect(imported.status).toBe(200);
+    const plan = await snapshot();
+    const css = plan.objects.find(item => item.key.startsWith("themes/journal/") && item.key.endsWith("/styles.css"));
+    expect(css).toBeDefined();
+    const response = await send("object", { key: css!.key, keyId: plan.manifest.keyId });
+    expect(response.status).toBe(200);
+    const decrypted = await decryptBackupPayload(new Uint8Array(await response.arrayBuffer()), key);
+    expect(new TextDecoder().decode(decrypted)).toBe("body { color: navy }");
+  });
+
   it("requires admin, interactive credential consent per key and one automatic writer", async () => {
     const anonymous = await h.request(base + "portable/snapshot", { method: "POST", body: "{}" });
     expect([401, 403]).toContain(anonymous.status);

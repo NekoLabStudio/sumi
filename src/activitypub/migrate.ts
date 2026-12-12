@@ -853,7 +853,8 @@ export async function migrateMastodonAccount(
             mastodon: { status: "published", id: item.id, url: item.url, publishedAt },
           },
         },
-        site.urlStyle
+        site.urlStyle,
+        site.timezone
       );
       const canonical = `${site.url.replace(/\/+$/, "")}${created.urlPath}`;
       externalToSumiUrl.set(item.url, canonical);
@@ -876,7 +877,8 @@ export async function migrateMastodonAccount(
             mastodon: { status: "published", id: item.id, url: item.url, publishedAt },
           },
         },
-        site.urlStyle
+        site.urlStyle,
+        site.timezone
       );
       const canonical = `${site.url.replace(/\/+$/, "")}${created.urlPath}`;
       externalToSumiUrl.set(item.url, canonical);

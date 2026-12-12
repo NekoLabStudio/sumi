@@ -205,6 +205,44 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     });
   });
 
+  it("imports repeated slugs by local calendar day and preserves edit dates on retries", async () => {
+    const token = await h.createAdminToken();
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const files = [
+      { path: "sumi.json", content: JSON.stringify({
+        site: { timezone: "Europe/London", avatar: "/assets/avatar.jpg" },
+        pagination: { postsPerPage: 10 }, feeds: { limit: 1 }, inkstead: { categories: ["Trips"] },
+      }) },
+      ...["2025-06-01", "2025-06-02"].map((date) => ({
+        path: `content/posts/${date}-trip.md`,
+        content: [
+          "---", `date: ${date}T23:30:00+0000`, "lastmod: 2025-07-04T10:30:00+0100",
+          "syndication:", "  bluesky:", "    uri: at://did:plc:test/app.bsky.feed.post/key",
+          "    cid: testcid", "    url: javascript:invalid", "---", "A trip",
+        ].join("\n"),
+      })),
+      { path: "content/posts/2024-01-01-old.md", content: "---\nurl_path: /2024/01/old/\n---\nOld" },
+    ];
+    const load = async () => (await h.request("/api/v1/import", {
+      method: "POST", headers, body: JSON.stringify({ files }),
+    })).json();
+    expect(await load()).toMatchObject({ importedPosts: 3, skippedPosts: 0 });
+    expect(await load()).toMatchObject({ importedPosts: 0, skippedPosts: 3 });
+    expect(await (await h.request("/api/v1/site", { headers })).json()).toMatchObject({
+      postsPerPage: 10, feedLimit: 1, timezone: "Europe/London", avatar: "/assets/avatar.jpg", categories: ["Trips"],
+    });
+    const posts = await (await h.request("/api/v1/posts", { headers })).json() as { items: { urlPath: string }[] };
+    expect(posts.items.map((p) => p.urlPath)).toEqual(["/2025/06/03/trip/", "/2025/06/02/trip/", "/2024/01/01/old/"]);
+    expect(posts.items[0]).toMatchObject({
+      updatedAt: "2025-07-04T09:30:00.000Z",
+      syndication: { bluesky: { uri: "at://did:plc:test/app.bsky.feed.post/key", cid: "testcid" } },
+    });
+    expect(JSON.stringify(posts)).not.toContain("javascript:");
+    expect((await h.request("/2024/01/01/old/")).status).toBe(200);
+    const feed = await (await h.request("/feed.json")).json() as { items: unknown[] };
+    expect(feed.items).toHaveLength(1);
+  });
+
   it("exports a full ZIP backup with sumi.json, Markdown and media files, and imports a Sumi v2 site", async () => {
     const form = new FormData();
     form.append("file", new File(["sample-binary"], "note.txt", { type: "text/plain" }));
@@ -293,7 +331,7 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     expect(summary.importedPages).toBe(1);
     expect(summary.importedMedia).toBe(1);
 
-    const v2PostRes = await h.request("/2025/06/first-v2-post/");
+    const v2PostRes = await h.request("/2025/06/15/first-v2-post/");
     expect(v2PostRes.status).toBe(200);
     expect(await v2PostRes.text()).toContain("Written in <strong>Sumi v2</strong>.");
 
@@ -304,6 +342,8 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     const v2MediaRes = await h.request("/media/2025/06/cover.txt");
     expect(v2MediaRes.status).toBe(200);
     expect(await v2MediaRes.text()).toBe("v2-media-content");
+    await h.runScheduled(new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString());
+    expect((await h.request("/media/2025/06/cover.txt")).status).toBe(200);
   });
 
   it("automatically deletes media when no longer referenced by any post and sweeps abandoned uploads", async () => {

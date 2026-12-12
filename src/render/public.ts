@@ -320,7 +320,7 @@ export async function handleRssFeed(c: AppContext, category?: string): Promise<R
     kind: "post",
     status: "published",
     category,
-    limit: 30,
+    limit: site.feedLimit ?? 30,
   });
 
   const slug = category ? categorySlug(category) : undefined;
@@ -368,7 +368,7 @@ export async function handleJsonFeed(c: AppContext, category?: string): Promise<
     kind: "post",
     status: "published",
     category,
-    limit: 30,
+    limit: site.feedLimit ?? 30,
   });
 
   const slug = category ? categorySlug(category) : undefined;

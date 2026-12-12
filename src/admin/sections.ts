@@ -2462,7 +2462,7 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
               <div class="field">
                 <label for="st-url-style">Post URLs</label>
                 <select id="st-url-style">
-                  <option value="dated"${ctx.site.urlStyle === "dated" ? " selected" : ""}>/year/month/slug/</option>
+                  <option value="dated"${ctx.site.urlStyle === "dated" ? " selected" : ""}>/year/month/day/slug/</option>
                   <option value="slug"${ctx.site.urlStyle === "slug" ? " selected" : ""}>/slug/</option>
                 </select>
               </div>

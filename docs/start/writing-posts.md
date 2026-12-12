@@ -38,7 +38,7 @@ To schedule a post for a future time, tick **Schedule for later** in the sidebar
 
 ## Custom web addresses
 
-By default, Sumi generates a clean slug from the title (or timestamp for untitled notes) and places posts at `/year/month/slug/` (or `/slug/` if you change **Post URLs** under **Settings** -> **Advanced site settings**). You can override an individual post's slug under **More options** in the editor sidebar.
+By default, Sumi generates a clean slug from the title (or timestamp for untitled notes) and places posts at `/year/month/day/slug/` (or `/slug/` if you change **Post URLs** under **Settings** -> **Advanced site settings**). You can override an individual post's slug under **More options** in the editor sidebar.
 
 ## Replies
 

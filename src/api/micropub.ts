@@ -203,7 +203,8 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
           videos: "video" in replace ? normalizeVideos(replace.video) : undefined,
           status: safeStatus,
         },
-        site.urlStyle
+        site.urlStyle,
+        site.timezone
       );
       if (!updated) return c.json({ error: "not_found" }, 404);
       const nextKeys = extractMediaKeysFromPost(updated);
@@ -250,7 +251,8 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
         photos: normalizePhotos(props.photo),
         videos: normalizeVideos(props.video),
       },
-      site.urlStyle
+      site.urlStyle,
+      site.timezone
     );
 
     if (created.status === "published") {
@@ -305,7 +307,8 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
   const created = await createPost(
     runtime.db,
     { kind, title, markdown, slug, publishedAt, status, inReplyTo, syndicateTo, categories, photos, videos },
-    site.urlStyle
+    site.urlStyle,
+    site.timezone
   );
 
   if (created.status === "published") {

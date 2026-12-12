@@ -1,12 +1,13 @@
 import type { SumiRuntime } from "../ports/index.js";
-import { createPost, findPostBySlug, type PostPhoto, type PostVideo, type SyndicationEntry } from "../db/posts.js";
+import { createPost, type PostPhoto, type PostVideo, type SyndicationEntry } from "../db/posts.js";
 import { getSiteSettings, updateSiteSettings } from "../db/site.js";
 import { inferMimeType, isAllowedMediaMime, isBlockedMediaFilename, looksLikeActiveMarkup } from "../media/dimensions.js";
 import { randomId, sha256Hex } from "../auth/crypto.js";
 import { saveCustomTheme, type ThemeManifest } from "../db/themes.js";
 import { isBuiltinThemeId } from "../themes/registry.js";
 import { encodeThemeBinaryFromBase64, isAllowedThemeFile, isBinaryThemeFile } from "../themes/files.js";
-import { slugify } from "./slug.js";
+import { safeHttpUrl, sanitizeReturnTo } from "./safe-html.js";
+import { buildUrlPath, slugify } from "./slug.js";
 import { frontmatterString, parseFrontmatter, RESERVED_COLLECTION_ITEM_KEYS } from "./frontmatter.js";
 import {
   getCollection,
@@ -110,7 +111,10 @@ function parseSyndicationMap(val: unknown): Record<string, SyndicationEntry> {
           : "published";
       result[key] = {
         status,
-        url: typeof obj.url === "string" ? obj.url : undefined,
+        id: frontmatterString(obj.id) ?? undefined,
+        uri: typeof obj.uri === "string" && obj.uri.startsWith("at://") ? obj.uri : undefined,
+        cid: frontmatterString(obj.cid) ?? undefined,
+        url: safeHttpUrl(frontmatterString(obj.url)) ?? undefined,
         error: typeof obj.error === "string" ? obj.error : undefined,
         publishedAt:
           typeof obj.publishedAt === "string"
@@ -122,6 +126,15 @@ function parseSyndicationMap(val: unknown): Record<string, SyndicationEntry> {
     }
   }
   return result;
+}
+
+function importDate(value: unknown): string | null {
+  const raw = frontmatterString(value);
+  if (!raw) return null;
+  // v2 interpreted timestamps without an offset as UTC, independent of the host.
+  const iso = raw.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+  const date = new Date(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(iso) ? iso + "Z" : iso);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
 export async function importV2Bundle(
@@ -147,6 +160,10 @@ export async function importV2Bundle(
         rawCollectionsConfig = raw.collections as Record<string, unknown>;
       }
       const siteBlock = (raw.site && typeof raw.site === "object" ? raw.site : raw) as Record<string, unknown>;
+      const perPage = (raw.pagination as { postsPerPage?: unknown })?.postsPerPage ?? siteBlock.postsPerPage;
+      const feedLimit = (raw.feeds as { limit?: unknown })?.limit ?? siteBlock.feedLimit;
+      const categories = (raw.inkstead as { categories?: unknown })?.categories ?? siteBlock.categories;
+      const avatar = frontmatterString(siteBlock.avatar);
       await updateSiteSettings(
         runtime.db,
         {
@@ -160,6 +177,11 @@ export async function importV2Bundle(
                 ? siteBlock.bio
                 : undefined,
           lang: typeof siteBlock.lang === "string" ? siteBlock.lang : undefined,
+          timezone: typeof siteBlock.timezone === "string" ? siteBlock.timezone : undefined,
+          avatar: avatar ? safeHttpUrl(avatar) ?? (sanitizeReturnTo(avatar, "") || undefined) : undefined,
+          postsPerPage: typeof perPage === "number" && Number.isInteger(perPage) ? perPage : undefined,
+          feedLimit: typeof feedLimit === "number" ? feedLimit : undefined,
+          categories: Array.isArray(categories) ? normalizeStringArray(categories) : undefined,
           urlStyle:
             siteBlock.urlStyle === "slug" || siteBlock.urlStyle === "dated"
               ? siteBlock.urlStyle
@@ -183,7 +205,7 @@ export async function importV2Bundle(
   if (runtime.media) {
     for (const file of payload.files) {
       const clean = file.path.replace(/^\/+/, "");
-      const mediaMatch = /^(?:content\/)?media\/(.+)$/.exec(clean);
+      const mediaMatch = /^(?:(?:content|static)\/)?media\/(.+)$/.exec(clean);
       if (!mediaMatch) continue;
       const subKey = mediaMatch[1]!;
       const segments = subKey.split("/");
@@ -207,8 +229,8 @@ export async function importV2Bundle(
       );
       await runtime.media.put(key, bytes, { contentType: mimeType });
       await runtime.db.execute(
-        `INSERT OR REPLACE INTO media (id, r2_key, filename, content_type, size_bytes, sha256, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO media (id, r2_key, filename, content_type, size_bytes, sha256, created_at, imported)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
         [
           randomId(),
           key,
@@ -244,12 +266,6 @@ export async function importV2Bundle(
           : filename);
 
     const kind = isPage ? "page" : isReply ? "reply" : "post";
-    // Re-importing is idempotent: an entry whose kind and slug already exist is skipped
-    if (await findPostBySlug(runtime.db, kind, slug)) {
-      skippedPosts++;
-      continue;
-    }
-
     const rawInReplyTo = meta.in_reply_to;
     let inReplyTo: string | null = null;
     let replyTarget: Record<string, string> | null = null;
@@ -270,9 +286,15 @@ export async function importV2Bundle(
       (datePrefixMatch
           ? `${datePrefixMatch[1]}T12:00:00.000Z`
           : new Date().toISOString());
-    const publishedAt = !Number.isNaN(Date.parse(rawDate))
-      ? new Date(rawDate).toISOString()
-      : new Date().toISOString();
+    const publishedAt = importDate(rawDate) ?? new Date().toISOString();
+
+    // A slug can recur on different days. Include drafts and tombstones in the check.
+    const urlPath = buildUrlPath(kind, slug, publishedAt, site.urlStyle, site.timezone);
+    if (await runtime.db.first("SELECT id FROM posts WHERE url_path = ?", [urlPath])) {
+      skippedPosts++;
+      continue;
+    }
+    const updated = importDate(meta.lastmod ?? meta.updated_at ?? meta.updated) ?? publishedAt;
 
     const status =
       meta.draft === true || meta.status === "draft"
@@ -299,6 +321,7 @@ export async function importV2Bundle(
         kind,
         title,
         slug,
+        urlPath,
         markdown: body,
         status,
         publishedAt,
@@ -310,7 +333,9 @@ export async function importV2Bundle(
         replyTarget: replyTarget ?? undefined,
         syndication: parseSyndicationMap(meta.syndication),
       },
-      site.urlStyle
+      site.urlStyle,
+      site.timezone,
+      updated
     );
 
     if (kind === "page") importedPages++;

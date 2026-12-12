@@ -29,7 +29,7 @@ describe("Public site rendering, themes and feeds", () => {
     });
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as { urlPath: string };
-    expect(created.urlPath).toBe("/2026/11/hello-sumi/");
+    expect(created.urlPath).toBe("/2026/11/20/hello-sumi/");
 
     const homeRes = await h.request("/");
     expect(homeRes.status).toBe(200);
@@ -74,7 +74,7 @@ describe("Public site rendering, themes and feeds", () => {
     const rss = await rssRes.text();
     expect(rss).toContain("<rss version=\"2.0\"");
     expect(rss).toContain("<title>Feed Entry</title>");
-    expect(rss).toContain("https://example.test/2026/11/feed-entry/");
+    expect(rss).toContain("https://example.test/2026/11/21/feed-entry/");
     // Feed readers have no page to resolve site-relative links against
     expect(rss).toContain('href="https://example.test/archive/"');
     expect(rss).toContain('src="https://example.test/media/2026/11/chart.png"');
@@ -88,7 +88,7 @@ describe("Public site rendering, themes and feeds", () => {
 
     const sitemapRes = await h.request("/sitemap.xml");
     expect(sitemapRes.status).toBe(200);
-    expect(await sitemapRes.text()).toContain("https://example.test/2026/11/feed-entry/");
+    expect(await sitemapRes.text()).toContain("https://example.test/2026/11/21/feed-entry/");
   });
 
   it("shows a post's photos and videos in feed items after its text, once each", async () => {

@@ -36,6 +36,7 @@ export interface SiteSettings {
   social: SocialItem[];
   categories: string[];
   postsPerPage: number;
+  feedLimit?: number;
   urlStyle: UrlStyle;
   themeId: string;
   themeSettings: Record<string, string | number | boolean>;
@@ -58,6 +59,7 @@ interface SiteSettingsRow {
   social_json: string;
   categories_json?: string;
   posts_per_page: number;
+  feed_limit: number;
   url_style: string;
   theme_id: string;
   theme_settings_json: string;
@@ -93,6 +95,7 @@ function rowToSettings(row: SiteSettingsRow): SiteSettings {
     navigation: parseJson<NavigationItem[]>(row.navigation_json, []),
     social: parseJson<SocialItem[]>(row.social_json, []),
     categories: parseJson<string[]>(row.categories_json, []),
+    feedLimit: row.feed_limit ?? 30,
     postsPerPage: Math.max(1, row.posts_per_page || 20),
     urlStyle: row.url_style === "slug" ? "slug" : "dated",
     themeId: row.theme_id || "editorial",
@@ -133,6 +136,7 @@ export async function getSiteSettings(db: Database, fallbackOrigin = "http://loc
     social: [],
     categories: [],
     postsPerPage: 20,
+    feedLimit: 30,
     urlStyle: "dated",
     themeId: "editorial",
     themeSettings: {},
@@ -163,6 +167,7 @@ export type SiteSettingsPatch = Partial<{
   social: SocialItem[];
   categories: string[];
   postsPerPage: number;
+  feedLimit?: number;
   urlStyle: UrlStyle;
   themeId: string;
   themeSettings: Record<string, string | number | boolean>;
@@ -192,6 +197,9 @@ export async function updateSiteSettings(
     categories: patch.categories !== undefined
       ? Array.from(new Set(patch.categories.map((c) => c.trim()).filter(Boolean)))
       : current.categories,
+    feedLimit: typeof patch.feedLimit === "number" && Number.isInteger(patch.feedLimit)
+      ? Math.max(1, Math.min(500, patch.feedLimit))
+      : current.feedLimit ?? 30,
     postsPerPage: patch.postsPerPage !== undefined ? Math.max(1, Math.min(100, patch.postsPerPage)) : current.postsPerPage,
     urlStyle: patch.urlStyle !== undefined ? patch.urlStyle : current.urlStyle,
     themeId: patch.themeId !== undefined ? patch.themeId.trim() || "editorial" : current.themeId,
@@ -234,10 +242,10 @@ export async function updateSiteSettings(
   await db.execute(
     `INSERT INTO site_settings (
       id, title, url, author, description, lang, timezone, avatar,
-      navigation_json, social_json, categories_json, posts_per_page, url_style, theme_id,
+      navigation_json, social_json, categories_json, posts_per_page, feed_limit, url_style, theme_id,
       theme_settings_json, features_json, syndication_config_json,
       activitypub_config_json, pds_config_json, updated_at
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       title = excluded.title,
       url = excluded.url,
@@ -249,6 +257,7 @@ export async function updateSiteSettings(
       navigation_json = excluded.navigation_json,
       social_json = excluded.social_json,
       categories_json = excluded.categories_json,
+      feed_limit = excluded.feed_limit,
       posts_per_page = excluded.posts_per_page,
       url_style = excluded.url_style,
       theme_id = excluded.theme_id,
@@ -270,6 +279,7 @@ export async function updateSiteSettings(
       JSON.stringify(next.social),
       JSON.stringify(next.categories),
       next.postsPerPage,
+      next.feedLimit,
       next.urlStyle,
       next.themeId,
       JSON.stringify(next.themeSettings),

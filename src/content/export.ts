@@ -13,6 +13,7 @@ export function postToMarkdownFile(post: PostRecord): { path: string; content: s
     title: post.title || undefined,
     date: post.publishedAt || undefined,
     slug: post.slug,
+    lastmod: post.updatedAt,
     status: post.status !== "published" ? post.status : undefined,
     categories: post.categories.length > 0 ? post.categories : undefined,
     photos: post.photos.length > 0 ? post.photos.map((photo) => photo.url) : undefined,
@@ -35,6 +36,9 @@ export function postToMarkdownFile(post: PostRecord): { path: string; content: s
               target,
               {
                 status: entry.status,
+                id: entry.id,
+                uri: entry.uri,
+                cid: entry.cid,
                 url: entry.url || undefined,
                 error: entry.error || undefined,
                 publishedAt: entry.publishedAt || undefined,

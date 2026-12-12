@@ -15,7 +15,7 @@ const ttl = 24 * 60 * 60 * 1000;
 const lease = "backup:portable-lease";
 
 function validFile(key: unknown): key is string {
-  return typeof key === "string" && /^(media|pds-blobs)\//.test(key) &&
+  return typeof key === "string" && /^(media|pds-blobs|themes)\//.test(key) &&
     !/[\\%?#\x00-\x1f]/.test(key) && key.split("/").every(part => part && part !== "." && part !== "..");
 }
 

@@ -277,6 +277,7 @@ async function cmdImport(sourceDir: string, flags: Record<string, string | boole
       rel === "sumi.json" ||
       ((rel.startsWith("content/posts/") ||
         rel.startsWith("content/pages/") ||
+        rel.startsWith("content/replies/") ||
         rel.startsWith("content/collections/")) &&
         rel.endsWith(".md"))
     ) {

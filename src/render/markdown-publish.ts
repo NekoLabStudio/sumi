@@ -1,3 +1,4 @@
+import { formatDateYMD } from "../content/slug.js";
 import type { PostRecord } from "../db/posts.js";
 import type { SiteSettings } from "../db/site.js";
 
@@ -8,8 +9,8 @@ const MARKDOWN_CORS_HEADERS: Record<string, string> = {
 };
 
 /**
- * Maps a site URL path (such as `/`, `/2026/12/hello/` or `/about/`) to its
- * published Markdown path (`/index.md`, `/2026/12/hello.md`, `/about.md`).
+ * Maps a site URL path (such as `/`, `/2026/12/04/hello/` or `/about/`) to its
+ * published Markdown path (`/index.md`, `/2026/12/04/hello.md`, `/about.md`).
  */
 export function markdownPathForUrl(urlPath: string): string {
   const trimmed = urlPath.trim();
@@ -26,7 +27,7 @@ export function markdownPathForUrl(urlPath: string): string {
 
 /**
  * Maps a direct `.md` request path back to the canonical URL path used for
- * database lookups (for example `/2026/12/hello.md` -> `/2026/12/hello/`).
+ * database lookups (for example `/2026/12/04/hello.md` -> `/2026/12/04/hello/`).
  */
 export function canonicalPathFromMarkdownPath(pathname: string): string | null {
   const trimmed = pathname.trim();
@@ -68,26 +69,6 @@ export function acceptsMarkdown(acceptHeader: string | null | undefined): boolea
 
 function escapeBrackets(text: string): string {
   return text.replace(/\[/g, "\\[").replace(/\]/g, "\\]");
-}
-
-function formatDateYMD(iso: string | null, timezone: string): string {
-  const date = iso ? new Date(iso) : new Date();
-  if (Number.isNaN(date.getTime())) return "";
-  try {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: timezone || "UTC",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).formatToParts(date);
-    const year = parts.find((p) => p.type === "year")?.value;
-    const month = parts.find((p) => p.type === "month")?.value;
-    const day = parts.find((p) => p.type === "day")?.value;
-    if (year && month && day) return `${year}-${month}-${day}`;
-  } catch {
-    // Fall back to UTC ISO date
-  }
-  return date.toISOString().slice(0, 10);
 }
 
 function renderPostBody(post: PostRecord): string {
