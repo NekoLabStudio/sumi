@@ -1,4 +1,5 @@
 import type { Database, SumiRuntime } from "../ports/index.js";
+import { renderMarkdown } from "../content/markdown.js";
 import { invalidateThemeCache } from "../db/themes.js";
 import { getSiteSettings } from "../db/site.js";
 import { decodeBase64ToBytes, encodeBase64Bytes } from "../github/client.js";
@@ -1013,6 +1014,15 @@ export async function applyDecryptedSnapshot(
           } catch {
             continue;
           }
+        }
+      }
+      // Restoring older cached HTML bypasses migrations already applied on this site.
+      if ((table === "posts" || table === "collection_items") && typeof row.markdown === "string" && row.markdown.includes("\n")) {
+        const rendered = renderMarkdown(row.markdown);
+        row.html = rendered.html;
+        if (table === "posts") {
+          row.excerpt_html = rendered.excerptHtml;
+          row.has_more = rendered.hasMore ? 1 : 0;
         }
       }
       // A pre-migration snapshot may still contain an undated schedule.

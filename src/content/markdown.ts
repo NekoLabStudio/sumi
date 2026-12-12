@@ -17,7 +17,8 @@ const VIDEO_CLOSE_TAG = /^\s*<\/video>\s*$/;
 
 marked.use({
   gfm: true,
-  breaks: false,
+  // Match v2 hard line breaks in prose, leaving block and code syntax to the parser.
+  breaks: true,
   renderer: {
     // Links and images with executable schemes (javascript:, vbscript:, data:)
     // render as plain text for everyone, including the owner.

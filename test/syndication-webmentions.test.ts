@@ -20,7 +20,7 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
     await h.cleanup();
   });
 
-  it("syndicates titled articles as title + canonical link to Mastodon, Bluesky and Buffer", async () => {
+  it("shares article links and multiline notes on Mastodon, Bluesky and Buffer", async () => {
     await h.setSecret("MASTODON_ACCESS_TOKEN", "masto-token");
     await h.setSecret("BLUESKY_APP_PASSWORD", "bsky-pass");
     await h.setSecret("BUFFER_API_KEY", "buf-key");
@@ -112,6 +112,20 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
     expect(bufferVars.channelId).toBe("ch_x_1");
     expect(bufferVars.text).toBe(expectedText);
     expect(bufferVars.schedulingType).toBe("automaticPublishing");
+
+    calls.length = 0;
+    const caption = "📍 Tokyo, Japan\n📷 Nikon F2\n🔭 Nikkor-HC 50mm f/2\n🎞️ Kodak Portra 400";
+    const note = await h.request("/api/v1/posts", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ markdown: caption }),
+    });
+    expect(note.status).toBe(201);
+    expect((await h.runScheduled()).failedJobs).toBe(0);
+    expect(JSON.parse(calls.find(c => c.url.endsWith("/statuses"))!.body!).status).toBe(caption);
+    expect(JSON.parse(calls.find(c => c.url.endsWith(".putRecord"))!.body!).record.text).toBe(caption);
+    const buffer = calls.find(c => c.url === "https://api.buffer.com" && JSON.parse(c.body!).variables?.input);
+    expect(JSON.parse(buffer!.body!).variables.input.text).toBe(caption);
 
     // Syndication URLs recorded on the post
     const postGet = await h.request(`/api/v1/posts/${created.id}`, {
@@ -717,10 +731,10 @@ describe("Cross-posting reliability", () => {
     await enableTargets(["flickr"]);
 
     await createPost({ title: "Harbour", markdown: "Boats.", photos: [{ url: "https://cdn.example.test/a.jpg" }] });
-    await createPost({ markdown: "Morning light.", photos: [{ url: "https://cdn.example.test/b.jpg" }] });
+    await createPost({ markdown: "Morning light.\n📷 Nikon F2", photos: [{ url: "https://cdn.example.test/b.jpg" }] });
     expect((await h.runScheduled()).failedJobs).toBe(0);
 
-    expect(descriptions.sort()).toEqual(["Boats.", "Morning light."]);
+    expect(descriptions.sort()).toEqual(["Boats.", "Morning light.\n📷 Nikon F2"]);
   });
 
   it("cross-posts on first publish only, never on later edits", async () => {

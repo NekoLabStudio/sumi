@@ -221,7 +221,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        markdown: "Golden hour over the harbour.",
+        markdown: "Golden hour over the harbour.\n📷 Nikon F2",
         photos: [{ url: "/media/2026/11/harbour.jpg", alt: "Harbour at sunset" }],
       }),
     });
@@ -235,7 +235,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       content: string;
       attachment?: { type: string; url: string; name?: string } | Array<{ type: string; url: string; name?: string }>;
     };
-    expect(noteObj.content).toContain("Golden hour over the harbour.");
+    expect(noteObj.content).toContain("Golden hour over the harbour.<br>📷 Nikon F2");
 
     // Links and images inside the text point at the site, not at the reader's own server
     const inlineRes = await h.request("/api/v1/posts", {

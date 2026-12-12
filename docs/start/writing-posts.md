@@ -16,6 +16,10 @@ When you open **Write** in `/admin`, Sumi decides whether a post is an article o
 - **Notes** leave the title blank. They appear inline on your timeline and federate with their full text and media.
 - **Pages** live at clean top-level addresses such as `/about/` or `/now/` and stay out of your blog timeline and RSS feed. Open **Pages** in the sidebar and click **New page** to create one.
 
+## Line breaks
+
+Press Enter once to start a new line and twice to start a new paragraph. This keeps lines in a photo caption or poem together on your site, in feeds and in the full text of shared notes.
+
 ## Photos and video
 
 Drag images or video files straight onto the editor, or click the image button in the editor toolbar. Sumi resizes oversized images before upload in the browser and generates optimised variants on the server when image processing is available.

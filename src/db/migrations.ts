@@ -1,8 +1,11 @@
+import { renderMarkdown } from "../content/markdown.js";
 import type { Database } from "../ports/index.js";
 
 export interface Migration {
   id: string;
   statements: string[];
+  /** Idempotent data work that can resume before recording the migration. */
+  backfill?: (db: Database) => Promise<void>;
 }
 
 export const MIGRATIONS: Migration[] = [
@@ -506,7 +509,41 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE media ADD COLUMN imported INTEGER NOT NULL DEFAULT 0`,
     ],
   },
+  {
+    id: "0013_markdown_line_breaks",
+    statements: [],
+    backfill: refreshMarkdownHtml,
+  },
 ];
+
+// Refresh derived HTML only. Editing through the publishing API would change
+// timestamps and could send updates to followers for every archived post.
+async function refreshMarkdownHtml(db: Database): Promise<void> {
+  for (const table of ["posts", "collection_items"] as const) {
+    let cursor = "";
+    for (;;) {
+      const rows = await db.query<{ id: string; markdown: string }>(
+        `SELECT id, markdown FROM ${table}
+         WHERE id > ? AND instr(markdown, char(10)) > 0 ORDER BY id LIMIT 32`,
+        [cursor]
+      );
+      if (!rows.length) break;
+      await db.batch(rows.map(({ id, markdown }) => {
+        const { html, excerptHtml, hasMore } = renderMarkdown(markdown);
+        return table === "posts"
+          ? {
+              sql: "UPDATE posts SET html = ?, excerpt_html = ?, has_more = ? WHERE id = ? AND markdown = ?",
+              params: [html, excerptHtml, hasMore ? 1 : 0, id, markdown],
+            }
+          : {
+              sql: "UPDATE collection_items SET html = ? WHERE id = ? AND markdown = ?",
+              params: [html, id, markdown],
+            };
+      }));
+      cursor = rows[rows.length - 1]!.id;
+    }
+  }
+}
 
 export interface MigrationResult {
   applied: string[];
@@ -541,6 +578,7 @@ export async function runMigrations(db: Database): Promise<MigrationResult> {
 
   for (const migration of MIGRATIONS) {
     if (appliedSet.has(migration.id)) continue;
+    if (migration.backfill) await migration.backfill(db);
     const now = new Date().toISOString();
     await db.batch([
       ...migration.statements.map((sql) => ({ sql })),

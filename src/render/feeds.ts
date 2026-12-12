@@ -1,7 +1,7 @@
 import type { AppContext } from "../core/context.js";
 import type { PostRecord } from "../db/posts.js";
 import { effectiveSiteAuthor, getSiteSettings, type SiteSettings } from "../db/site.js";
-import { stripHtml } from "../content/markdown.js";
+import { htmlToPlainText } from "../syndication/text.js";
 import { inferMimeType } from "../media/dimensions.js";
 import { normalizeHexColor } from "../themes/accent.js";
 import { absolutizeHtmlUrls, jsonForHtmlScript } from "../content/safe-html.js";
@@ -211,7 +211,7 @@ export function renderJsonFeed(
         url,
         title: post.title ?? undefined,
         content_html: absolutizeHtmlUrls(post.html, site.url),
-        content_text: stripHtml(post.html),
+        content_text: htmlToPlainText(post.html),
         date_published: post.publishedAt ?? post.updatedAt,
         date_modified: post.updatedAt,
         tags: post.categories.length > 0 ? post.categories : undefined,

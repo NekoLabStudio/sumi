@@ -17,9 +17,10 @@ export function htmlToPlainText(html: string): string {
         return !text || bare(text) === bare(href) ? href : `${inner} (${href})`;
       })
       .replace(/<\/(p|div|li|blockquote|h[1-6])>/gi, "\n\n")
-      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<br\s*\/?>\r?\n?/gi, "\n")
       .replace(/<[^>]+>/g, "")
   )
+    .replace(/[ \t\u00a0]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

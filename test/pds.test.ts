@@ -217,7 +217,7 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         title: "Why Owning Your PDS Matters",
-        markdown: "First paragraph of the essay.\n\nSecond paragraph with deeper detail.",
+        markdown: "First paragraph of the essay.\nAnother line.\n\nSecond paragraph with deeper detail.",
         categories: ["ATProto", "IndieWeb"],
         publishedAt: "2026-11-29T09:00:00.000Z",
       }),
@@ -245,7 +245,9 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
     expect(docList.records.length).toBe(1);
     expect(docList.records[0]?.value.title).toBe("Why Owning Your PDS Matters");
     expect(docList.records[0]?.value.path).toBe(article.urlPath);
-    expect(docList.records[0]?.value.textContent).toContain("Second paragraph with deeper detail.");
+    expect(docList.records[0]?.value.textContent).toBe(
+      "First paragraph of the essay.\nAnother line.\n\nSecond paragraph with deeper detail."
+    );
     expect(docList.records[0]?.value.tags).toEqual(["ATProto", "IndieWeb"]);
 
     // 2. Untitled photo note -> full text + blob embed in app.bsky.feed.post, no site.standard.document
@@ -261,7 +263,7 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        markdown: "Evening light.",
+        markdown: "Evening light.\n📷 Nikon F2",
         photos: [{ url: up.path, alt: "Warm sky" }],
       }),
     });
@@ -272,7 +274,7 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       records: { value: { text: string; embed?: { $type: string; images?: { alt: string }[] } } }[];
     };
     expect(bskyList2.records.length).toBe(2);
-    const noteRec = bskyList2.records.find((r) => r.value.text === "Evening light.");
+    const noteRec = bskyList2.records.find((r) => r.value.text === "Evening light.\n📷 Nikon F2");
     expect(noteRec?.value.embed?.$type).toBe("app.bsky.embed.images");
     expect(noteRec?.value.embed?.images?.[0]?.alt).toBe("Warm sky");
 

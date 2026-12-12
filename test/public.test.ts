@@ -16,6 +16,46 @@ describe("Public site rendering, themes and feeds", () => {
     await h.cleanup();
   });
 
+  it("keeps photo caption lines in previews, existing posts, excerpts, RSS and JSON feeds", async () => {
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const caption = "📍 Tokyo, Japan\u00a0\n📷 Nikon F2\n🔭 Nikkor-HC 50mm f/2\n🎞️ Kodak Portra 400";
+    const markdown = caption + "\n\n![](/media/tokyo.jpeg)";
+    const paragraph = "<p>" + caption.replaceAll("\n", "<br>") + "</p>";
+    const preview = await h.request("/api/v1/preview", {
+      method: "POST", headers, body: JSON.stringify({ markdown: markdown.replaceAll("\n", "\r\n") }),
+    });
+    expect((await preview.json() as { html: string }).html).toContain(paragraph);
+
+    // Simulate a post imported before this Worker upgrade, with stale HTML.
+    const date = "2026-03-27T12:00:00.000Z";
+    const path = "/2026/03/27/tokyo-japan/";
+    await h.executeDb(
+      `INSERT INTO posts (id, slug, url_path, markdown, html, excerpt_html, categories_json, published_at, updated_at)
+       VALUES ('tokyo', 'tokyo-japan', ?, ?, 'stale', 'stale', '["Japan"]', ?, ?)`,
+      [path, markdown, date, date]
+    );
+    await h.executeDb("DELETE FROM _migrations WHERE id = '0013_markdown_line_breaks'");
+    const migrate = await h.request("/api/v1/admin/migrate", { method: "POST", headers });
+    expect(migrate.status).toBe(200);
+    expect(await h.firstDb("SELECT markdown, excerpt_html, updated_at, published_at FROM posts WHERE id = 'tokyo'"))
+      .toEqual({ markdown, excerpt_html: paragraph, updated_at: date, published_at: date });
+    expect(await h.queryDb("SELECT id FROM jobs")).toHaveLength(0);
+    for (const page of ["/", path]) {
+      expect(await (await h.request(page)).text()).toContain(paragraph);
+    }
+    for (const base of ["", "/categories/japan"]) {
+      const rss = await (await h.request(base + "/feed.xml")).text();
+      expect(rss).toContain("<description><![CDATA[" + paragraph);
+      expect(rss).toContain("<content:encoded><![CDATA[" + paragraph);
+      expect(rss).toContain('src="https://example.test/media/tokyo.jpeg"');
+      const feed = await (await h.request(base + "/feed.json")).json() as {
+        items: { content_html: string; content_text: string }[];
+      };
+      expect(feed.items[0]?.content_html).toContain(paragraph);
+      expect(feed.items[0]?.content_text).toBe(caption.replace("\u00a0", ""));
+    }
+  });
+
   it("renders the editorial home page with IndieAuth/Micropub links and Sumi navigation runtime", async () => {
     const createRes = await h.request("/api/v1/posts", {
       method: "POST",
