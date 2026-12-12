@@ -1,6 +1,7 @@
 import type { AppContext } from "../core/context.js";
 import { consumeChallenge, saveChallenge } from "../db/auth.js";
 import { resolveAdminAuth, resolveAuth } from "../auth/middleware.js";
+import { backupKeyId } from "./crypto.js";
 import { BackupError } from "./adapter.js";
 import {
   deleteBackupTarget,
@@ -53,6 +54,7 @@ export async function handleGenerateBackupKeyApi(c: AppContext): Promise<Respons
     const generated = await generateAndStoreBackupEncryptionKey(runtime.db);
     return c.json(
       {
+        keyId: await backupKeyId(generated.publicKeyJwk),
         recoveryKey: generated.recoveryKey,
         keyFingerprint: generated.keyFingerprint,
         createdAt: generated.createdAt,

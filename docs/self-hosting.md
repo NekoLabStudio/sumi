@@ -119,6 +119,16 @@ Encrypted snapshots always include your ActivityPub and ATProto private identity
 
 If you previously enabled the combined credentials option, both options remain selected after upgrading. Review them under **Settings** > **Backups & migration**.
 
+### Backing up to iCloud Drive with Inkstead
+
+Open your website’s backup settings in Inkstead and generate a recovery key. You can save new keys to iCloud Keychain or import a key you already have. Keep another copy somewhere you can access if you lose access to your Apple Account.
+
+Choose **iCloud Drive** and run a backup. Inkstead downloads encrypted files from your website over HTTPS. Your device needs access to iCloud Drive and enough space for the files. If you want to include credentials, first sign in to your website in a browser and allow connected admin apps to export credentials under **Backups & migration**. Rotating your recovery key resets this permission.
+
+Automatic backups run on the device where you enable them. On iPhone and iPad the system chooses when to run background tasks. Open Inkstead to catch up on overdue backups. On Mac, leave Inkstead running. Retention removes old snapshots once files have synced and keeps shared media.
+
+To restore, connect the destination website in Inkstead, choose the original website under **iCloud Drive** and select a snapshot. Authenticate on your device or enter the recovery key when prompted. Inkstead decrypts iCloud backups locally. Restoring from S3 or Google Drive sends the recovery key to your website for that restore.
+
 ### Restoring a backup
 
 For a full restore, configure media storage and choose a snapshot from your backup destination. Enter the recovery key you used when you made that backup. Sumi restores missing files before replacing the database. The encrypted snapshot you can download separately contains only the database. Keep a separate copy of your media if you use that download.

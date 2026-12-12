@@ -2649,6 +2649,11 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
             </div>
           </div>
 
+          <label class="panel-row" id="bk-portable-label"${backupsStatus.encryption.keyId ? "" : " hidden"}>
+            <input type="checkbox" id="bk-portable" ${backupsStatus.encryption.portableCredentials ? "checked" : ""}>
+            Allow connected admin apps to include service and owner credentials in encrypted backups with this recovery key.
+            Rotating the key resets this permission.
+          </label>
           <details class="panel-row"${s3Target.configured ? " open" : ""}>
             <summary>
               <div>
@@ -3233,6 +3238,21 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
       };
     }
 
+    var portableKeyId = ${JSON.stringify(backupsStatus.encryption.keyId ?? "")};
+    var portable = document.getElementById('bk-portable');
+    if (portable) portable.onchange = async function() {
+      portable.disabled = true;
+      try {
+        var response = await fetch('/api/v1/backups/portable/consent', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ approved: portable.checked, keyId: portableKeyId })
+        });
+        if (!response.ok) throw new Error();
+      } catch {
+        portable.checked = !portable.checked;
+        window.sumiToast('Could not save backup permission. Reload settings and try again.');
+      } finally { portable.disabled = false; }
+    };
     var bkGenKeyBtn = document.getElementById('bk-gen-key');
     if (bkGenKeyBtn) {
       var isRotate = ${backupsStatus.encryption.configured ? "true" : "false"};
@@ -3255,6 +3275,9 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
         }
         if (res.ok && data.recoveryKey) {
           isRotate = true;
+          portableKeyId = data.keyId;
+          portable.checked = false;
+          document.getElementById('bk-portable-label').hidden = false;
           document.getElementById('bk-fingerprint').textContent = data.keyFingerprint;
           bkGenKeyBtn.textContent = 'Rotate recovery key';
           document.getElementById('bk-new-key-val').textContent = data.recoveryKey;

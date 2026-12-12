@@ -56,6 +56,7 @@ import {
   handlePutGitHubIntegrationApi,
   handleSyncGitHubThemeApi,
 } from "./github/api.js";
+import { portableBackup } from "./backups/portable.js";
 import {
   handleDeleteBackupSnapshotApi,
   handleDeleteBackupTargetApi,
@@ -471,6 +472,7 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
   app.put("/api/v1/integrations/github", requireAuth("admin"), handlePutGitHubIntegrationApi);
   app.delete("/api/v1/integrations/github", requireAuth("admin"), handleDeleteGitHubIntegrationApi);
   app.get("/api/v1/integrations/github/repos", requireAuth("admin"), handleListGitHubReposApi);
+  app.post("/api/v1/backups/portable/:operation", requireAuth("admin"), portableBackup);
   app.get("/api/v1/backups", requireAuth("admin"), handleGetBackupsApi);
   app.post("/api/v1/backups/encryption/generate", requireAuth("admin"), handleGenerateBackupKeyApi);
   app.get("/api/v1/backups/snapshot.enc", requireAuth("admin"), handleDownloadEncryptedSnapshotApi);

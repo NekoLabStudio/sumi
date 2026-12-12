@@ -25,6 +25,8 @@ export type BackupRetentionMode = "count" | "days" | "forever";
 export type BackupRunStatus = "ok" | "error";
 
 export interface BackupEncryptionSummary {
+  keyId?: string;
+  portableCredentials?: boolean;
   configured: boolean;
   keyFingerprint: string | null;
   createdAt: string | null;
@@ -72,6 +74,7 @@ export interface BackupSnapshotManifest {
   siteUrl: string;
   siteTitle: string;
   keyFingerprint: string;
+  keyId?: string;
   includesCredentials: boolean;
   tableCounts: Record<string, number>;
   mediaCount: number;
@@ -200,11 +203,19 @@ export async function getBackupEncryptionSummary(db: Database): Promise<BackupEn
   if (!record) {
     return { configured: false, keyFingerprint: null, createdAt: null };
   }
+  const keyId = await backupKeyId(record.publicKeyJwk);
   return {
     configured: true,
+    keyId,
+    portableCredentials: await portableCredentialsAllowed(db, keyId),
     keyFingerprint: record.keyFingerprint,
     createdAt: record.createdAt,
   };
+}
+
+export async function portableCredentialsAllowed(db: Database, keyId: string): Promise<boolean> {
+  const row = await db.first<{ value: string }>("SELECT value FROM kv_store WHERE key = 'backup:portable-credentials'");
+  return row?.value === keyId;
 }
 
 export async function generateAndStoreBackupEncryptionKey(
@@ -603,7 +614,7 @@ function deserializeDbValue(value: unknown): unknown {
   return value;
 }
 
-interface SerializedDatabaseSnapshot {
+export interface SerializedDatabaseSnapshot {
   version: 1;
   snapshotId: string;
   createdAt: string;
@@ -617,7 +628,7 @@ interface SerializedDatabaseSnapshot {
 }
 
 
-async function buildSnapshotPayload(
+export async function buildSnapshotPayload(
   runtime: SumiRuntime,
   options: { snapshotId: string; nowIso: string; includeCredentials: boolean; includeOwnerCredentials: boolean; origin?: string }
 ): Promise<{
@@ -692,6 +703,13 @@ function snapshotContentTypes(snapshot: SerializedDatabaseSnapshot): Map<string,
     types.set(String(row.media_key), String(row.mime_type));
   }
   return types;
+}
+
+export function checkMediaInventory(payload: SerializedDatabaseSnapshot): void {
+  const listed = new Set(payload.mediaMeta.map((item) => item.key));
+  for (const key of snapshotContentTypes(payload).keys()) {
+    if (!listed.has(key)) throw missingMedia(key);
+  }
 }
 
 function missingMedia(key: string): BackupError {
@@ -870,10 +888,7 @@ export async function runBackupForProvider(
     // Deduplicate only within this encryption key. The short display fingerprint can collide.
     payload.mediaKeyId = await backupKeyId(encryption.publicKeyJwk);
     const prefix = mediaPrefix(payload.mediaKeyId);
-    const listed = new Set(payload.mediaMeta.map((item) => item.key));
-    for (const key of snapshotContentTypes(payload).keys()) {
-      if (!listed.has(key)) throw missingMedia(key);
-    }
+    checkMediaInventory(payload);
     let uploadedMedia = 0;
     if (runtime.media && payload.mediaMeta.length > 0) {
       const existingKeys = new Set((await adapter.listObjects(prefix)).map((e) => e.key));
@@ -905,6 +920,7 @@ export async function runBackupForProvider(
       siteUrl: payload.siteUrl,
       siteTitle: payload.siteTitle,
       keyFingerprint: encryption.keyFingerprint,
+      keyId: payload.mediaKeyId,
       includesCredentials: payload.includesCredentials,
       tableCounts,
       mediaCount: payload.mediaMeta.length,
@@ -957,13 +973,11 @@ export interface RestoreBackupResult {
   restoredMedia: number;
 }
 
-async function applyDecryptedSnapshot(
+export async function applyDecryptedSnapshot(
   runtime: SumiRuntime,
   snapshot: SerializedDatabaseSnapshot,
-  media?: { adapter: BackupStorageAdapter; recoveryKey: string }
+  readFile?: (key: string) => Promise<Uint8Array>
 ): Promise<RestoreBackupResult> {
-  const adapter = media?.adapter;
-  const recoveryKey = media?.recoveryKey;
   if (snapshot.version !== 1 || !snapshot.tables || typeof snapshot.tables !== "object") {
     throw new BackupError("Unsupported backup snapshot format.", 400, "invalid_snapshot");
   }
@@ -1017,8 +1031,7 @@ async function applyDecryptedSnapshot(
   const added: string[] = [];
   const store = runtime.media;
   try {
-    if (adapter && recoveryKey) {
-      const prefix = mediaPrefix(snapshot.mediaKeyId);
+    if (readFile) {
       const types = snapshotContentTypes(snapshot);
       const local = new Map((await listBackupMedia(runtime)).map(({ key, size }) => [key, size]));
       const required = new Map(snapshot.mediaMeta.map(({ key, size }) => [key, size]));
@@ -1036,14 +1049,7 @@ async function applyDecryptedSnapshot(
           continue;
         }
         if (!store) throw new BackupError("Configure media storage before restoring.", 409, "media_unavailable");
-        const encrypted = await adapter.getObject(`${prefix}${key}.enc`);
-        if (!encrypted) throw missingMedia(key);
-        let bytes: Uint8Array;
-        try {
-          bytes = await decryptBackupPayload(encrypted, recoveryKey);
-        } catch {
-          throw new BackupError(`Backup media '${key}' could not be decrypted. Restore aborted.`, 400, "media_decrypt_failed");
-        }
+        const bytes = await readFile(key);
         if (bytes.byteLength !== size) throw new BackupError(`Invalid size for '${key}'.`, 400, "media_size_mismatch");
         added.push(key);
         await store.put(key, bytes, { contentType: types.get(key) ?? inferMimeType(key) });
@@ -1085,7 +1091,16 @@ export async function restoreBackupFromProvider(
   if (snapshot.snapshotId !== snapshotId) {
     throw new BackupError("Snapshot ID inside encrypted archive does not match requested snapshot.", 400, "snapshot_id_mismatch");
   }
-  return applyDecryptedSnapshot(runtime, snapshot, { adapter, recoveryKey });
+  const prefix = mediaPrefix(snapshot.mediaKeyId);
+  return applyDecryptedSnapshot(runtime, snapshot, async (key) => {
+    const encrypted = await adapter.getObject(`${prefix}${key}.enc`);
+    if (!encrypted) throw missingMedia(key);
+    try {
+      return await decryptBackupPayload(encrypted, recoveryKey);
+    } catch {
+      throw new BackupError(`Backup media '${key}' could not be decrypted. Restore aborted.`, 400, "media_decrypt_failed");
+    }
+  });
 }
 
 export async function exportEncryptedSnapshotBytes(

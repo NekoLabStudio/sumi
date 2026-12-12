@@ -19,6 +19,7 @@ export interface GeneratedBackupKeypair {
  * data, so tampering with either makes decryption fail.
  */
 interface EncryptedBackupHeader {
+  objectId?: string;
   alg: "ECDH-P256-HKDF-AES256GCM";
   keyFingerprint: string;
   epk: BackupPublicKeyJwk;
@@ -135,7 +136,8 @@ async function deriveAesKey(
 export async function encryptBackupPayload(
   plaintext: Uint8Array,
   publicKeyJwk: BackupPublicKeyJwk,
-  keyFingerprint?: string
+  keyFingerprint?: string,
+  objectId?: string
 ): Promise<Uint8Array> {
   const fingerprint = keyFingerprint ?? (await computeBackupKeyFingerprint(publicKeyJwk));
   const recipientKey = await crypto.subtle.importKey(
@@ -163,6 +165,7 @@ export async function encryptBackupPayload(
   const header: EncryptedBackupHeader = {
     alg: "ECDH-P256-HKDF-AES256GCM",
     keyFingerprint: fingerprint,
+    objectId,
     epk: { kty: "EC", crv: "P-256", x: epkRaw.x, y: epkRaw.y },
     salt: toBase64Url(salt),
     iv: toBase64Url(iv),

@@ -9,6 +9,7 @@ import { sweepAbandonedMedia } from "../media/cleanup.js";
 import { proactivelyRefreshGitHubTokenIfDue } from "../github/client.js";
 import { runAutoUpdateGitHubThemes } from "../github/themes.js";
 import { proactivelyRefreshGoogleDriveTokenIfDue } from "../backups/gdrive.js";
+import { sweepRestoreStaging } from "../backups/portable.js";
 import { runScheduledBackupsIfDue } from "../backups/engine.js";
 import { proactivelyRefreshBufferTokenIfDue } from "../syndication/credentials.js";
 import { runScheduledRepliesSyncIfDue } from "../syndication/replies-sync.js";
@@ -169,6 +170,7 @@ async function runScheduledTasksInternal(
     }
   }
 
+  await sweepRestoreStaging(runtime).catch(() => {});
   const prunedMedia = await sweepAbandonedMedia(runtime, nowIso);
 
   let githubTokenRefreshed = false;
