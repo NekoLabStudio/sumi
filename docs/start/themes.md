@@ -1,299 +1,104 @@
-# Themes
+# Themes and appearance
 
-Sumi ships with a default theme, so a new site looks finished from day one. When you want your own design, you replace parts of the theme with `.sumi` template files, and anything you do not replace keeps using the default.
-
-Themes are written in Sumi templates. This page focuses on how Sumi loads themes and what data it passes to them. The template language has guides of its own: [Syntax](../templates/syntax.md), [Filters](../templates/filters.md), [Components](../templates/components.md), [Resources](../templates/resources.md), [Behaviour](../templates/behaviour.md) and [Client scripts](../templates/client-scripts.md).
+Sumi renders your site with LiquidJS templates and ships with eight built-in themes. You can customise colours and links from the admin UI or install your own LiquidJS theme.
 
 In this guide you will learn:
 
-- how to start from the default theme and override parts of it
-- which page templates Sumi looks for and what data they receive
-- how assets, images, styles and scripts work in templates
-- how to customise feeds and layouts
+- how to switch built-in themes, accent colours and navigation links
+- how Sumi Drive speeds up page transitions
+- how to build and upload a custom LiquidJS theme
 
-## Starting from the default theme
+## Built-in themes
 
-The easiest way to learn the theme structure is to copy the default templates into your site:
+Open **Appearance** in `/admin` to switch between the eight built-in themes:
 
-```bash
-./sumi theme eject
-```
+- **Editorial** is a warm, serif-forward journal layout with generous typography.
+- **Minimal** is a crisp, compact layout using system sans-serif typography.
+- **Broadsheet** pairs a centred print masthead and featured lead story with a two-column newspaper grid.
+- **Folio** is a wide exhibition gallery with framed photo plates and quiet placard captions.
+- **Notebook** pairs a sticky left garden sidebar with a margin-dated commonplace ledger.
+- **Terminal** is a structured monospace field log with architectural rules and ISO timestamps.
+- **Nocturne** is a dark-first midnight salon with warm brass hairlines and framed cards.
+- **Zine** brings small-press Swiss risograph character with bold ink borders and offset cards.
 
-Existing files are left alone. Use `--force` if you want to overwrite them.
+Pick one of the six curated accent swatches or choose any custom colour with the colour picker. Changes preview immediately on the theme cards.
 
-You do not need to eject everything to customise a site. Any file you add under `theme` overrides the matching built-in file, and missing files continue to use the default theme.
+## Menu and profile links
 
-## Theme folder
+Use **Menu links** to control the top navigation bar. If you leave it empty, Sumi links your published static pages automatically.
 
-The recommended shape is:
+Use **Profile links** to list your profiles on other sites (such as GitHub, Mastodon or personal links). Sumi adds `rel="me"` automatically so Mastodon and IndieAuth services can verify your domain.
 
-```txt
-theme/
-  layouts/
-    default.sumi
-  pages/
-    404.sumi
-    home.sumi
-    category.sumi
-    post.sumi
-    page.sumi
-    feed.xml.sumi
-    feed.json.sumi
-  components/
-    PostCard.sumi
-  styles/
-    site.css
-  scripts/
-    site.sumi
-```
+## Sumi Drive
 
-If you want to keep themes somewhere else, set `theme.path` in [Site Configuration](site-configuration.md).
+Sumi includes a lightweight client-side navigation runtime served at `/_sumi/runtime.js`. When enabled on a theme (and in the admin UI), internal links swap content in place with a delayed progress bar (and optional browser view transitions in custom themes), falling back to standard page loads if JavaScript is unavailable.
 
-## Page templates
+## Building a custom theme
 
-Sumi looks for these page templates under `theme/pages`:
-
-- `404.sumi` for the not-found page written to `/404.html`.
-- `home.sumi` for the homepage.
-- `category.sumi` for category indexes.
-- `post.sumi` for posts.
-- `page.sumi` for standalone pages.
-- `feed.xml.sumi` for RSS feeds.
-- `feed.json.sumi` for JSON Feed.
-
-Standalone pages can also use slug-specific templates. For example, `content/pages/photos.md` normally renders with `page.sumi`, but `theme/pages/photos.sumi` takes over that page when it exists:
-
-```txt
-content/pages/photos.md
-theme/pages/photos.sumi
-```
-
-```sumi
-<h1>{page.title}</h1>
-
-<div class="photo-grid">
-  @for post in photoPosts {
-    <a href="{post.urlPath}">
-      @image(post.firstImage, alt: post.alt | default(""))
-    </a>
-  }
-</div>
-```
-
-The not-found page receives a `notFound` object with `title`, `description` and `message` fields.
-
-## Generated HTML
-
-Sumi marks generated content HTML as safe, so `{post.html}`, `{post.excerpt}`, `{page.html}` and `{content}` render as HTML without `| raw`. Ordinary strings still escape by default.
-
-Use `| raw` only when you intentionally need to render your own trusted string as HTML.
-
-## Theme commands
-
-Check a theme without building the site:
-
-```bash
-./sumi theme check
-```
-
-Format templates:
-
-```bash
-./sumi theme format
-./sumi theme format --check
-```
-
-Run the language server, the tool that gives your editor checking and completions as you type:
-
-```bash
-./sumi theme language-server
-```
-
-For VS Code and Nova, install the Sumi extension from the [latest release](https://github.com/NekoLabStudio/sumi/releases/latest): the `.vsix` file for VS Code, or the zipped `.novaextension` for Nova. It highlights `.sumi` files, runs the language server through your site's `./sumi` and adds commands for checking templates, the dev server and building.
-
-## Assets and images
-
-Use `asset()` for theme files that should be copied to the built site with a fingerprinted URL, a filename that changes whenever the file changes, so browsers never serve a stale copy:
-
-```sumi
-<img src="{asset('images/avatar.png')}" alt="Ivo">
-```
-
-Relative asset paths are resolved relative to the template or component file first, then relative to the theme folder. Theme assets are emitted under `/assets/sumi/`.
-
-For images, prefer `@image`. Sumi resolves the asset, fingerprints theme images, adds dimensions when it can read them and defaults to `loading="lazy"` and `decoding="async"`:
-
-```sumi
-@image("images/avatar.png", alt: "Ivo", class: "avatar", sizes: "64px")
-```
-
-Add `widths:` to generate responsive variants and a `srcset` automatically:
-
-```sumi
-@image("images/hero.jpg", alt: "Coastal path", widths: [480, 960, 1440], sizes: "(min-width: 960px) 960px, 100vw")
-```
-
-Site media references such as `/media/photo.jpg` keep their public media path. Theme-local images and responsive variants are copied to `/assets/sumi/`.
-
-For static files that should be copied without Sumi processing, use passthrough assets in `sumi.json`. See [Site Configuration](site-configuration.md).
-
-## Styles and scripts
-
-Sumi templates can declare styles and scripts next to the markup that uses them. Sumi extracts those resources into fingerprinted files under `/assets/sumi/` and injects them into the page:
-
-```sumi
-@style(file: "styles/site.css")
-@script(file: "scripts/site.sumi")
-```
-
-You can also write inline resource blocks:
-
-```sumi
-@style(scoped) {
-  .photo-grid {
-    display: grid;
-    gap: 1rem;
-  }
-}
-
-@script {
-  let menu = page.query("#menu")
-
-  on ".menu-toggle".click {
-    menu.toggleClass("is-open")
-  }
-}
-```
-
-For the full resource model, see [Resources](../templates/resources.md).
-
-## Interactivity
-
-Themes can respond to clicks and other browser events without you writing separate JavaScript. Sumi emits `/assets/sumi-runtime.js` only on pages that use Sumi state, state bindings, style bindings, browser actions or enhanced navigation:
-
-```sumi
-@state expanded = false
-
-<button on:click="{expanded.toggle()}" aria-expanded="{expanded}">
-  {expanded ? "Hide" : "Show"} details
-</button>
-
-<section hidden?="{!expanded}" class:open="{expanded}">
-  {post.excerpt}
-</section>
-```
-
-Use `@navigation` in `theme/layouts/default.sumi` when same-origin links should fetch and swap page content without a full reload:
-
-```sumi
-@navigation(root: "main", viewTransitions: true, scroll: "top") {
-  on:beforeSwap {
-    page.addClass("is-leaving")
-  }
-
-  on:afterSwap {
-    page.removeClass("is-leaving")
-  }
-}
-```
-
-See [Behaviour](../templates/behaviour.md) for state, actions, measurement, viewport events, scripts and navigation hooks.
-
-## Template context
-
-Templates receive:
-
-- `site`
-- `posts`
-- `pages`
-- `categories`
-- `photoPosts`
-- `data`, containing configured build-time JSON data sources
-- `collections.posts`
-- `collections.pages`
-- `collections.categories`
-- `collections.photoPosts`
-- `collections.<name>`, for custom Markdown collections
-- `pagination` on index and category pages
-- `post` on post pages
-- `page` on page pages
-- `collection` on configured collection pages (`collection.sumi` or `collection-<name>.sumi`)
-- `category` on category pages
-- `notFound` on the 404 page
-- `meta`
-- `now`, including `now.year`
-
-`meta` includes `title`, `canonicalUrl` and `description`. Post and page pages use an excerpt of their own content for `meta.description`; index and category pages use `site.description`.
-
-Post objects include `previous` and `next` so themes can add post navigation.
-
-`photoPosts` is intended for photography grids. It includes photo notes whose primary image is not a PNG, so screenshots and other PNG notes do not appear there by default.
-
-Custom collections are exposed by folder name (unlisted collections configured in `sumi.json` are omitted from the global `collections` object). For example, Markdown files in `content/collections/books` are available as `collections.books`:
-
-```sumi
-@for book in collections.books {
-  <article>
-    <h2>{book.title}</h2>
-    <p>{book.author}</p>
-    {book.content}
-  </article>
-}
-```
-
-Configured data sources are exposed under `data`:
-
-```sumi
-@for event in data.events {
-  <article>
-    <h2>{event.title}</h2>
-    <time datetime="{event.date}">{event.date}</time>
-  </article>
-}
-```
-
-See [Site Configuration](site-configuration.md) for configuring collections and data sources.
-
-## Layouts
-
-If a template returns a full HTML document, Sumi uses it as-is. Otherwise, the rendered content is wrapped in a layout.
-
-Override `theme/layouts/default.sumi` to control the document shell.
-
-## Feed templates
-
-Sumi writes RSS at `/feed.xml` and JSON Feed at `/feed.json`.
-
-Override these files to customise them:
-
-```txt
-theme/pages/feed.xml.sumi
-theme/pages/feed.json.sumi
-```
-
-Both templates receive a `feed` object with:
-
-- `title`
-- `description`
-- `url`
-- `path`
-- `items`
-- `category`
-
-Category feeds use the same templates with `feed.category` populated and `feed.items` scoped to that category.
-
-RSS browser presentation is optional. In `theme/pages/feed.xml.sumi`, declare `@style` and `@script` resources, then include `feed.presentationScriptSrc` where you want the browser presentation script to appear. RSS readers still receive RSS.
-
-## Build hooks
-
-Use hooks when a theme needs generated assets before Sumi copies passthrough files or resolves Sumi asset references. A common use is bundling larger JavaScript modules or compiling CSS before referencing the output with `@script(file:)` or `@style(file:)`:
+A custom theme is a folder of `.liquid` templates, stylesheets and an optional `theme.json` manifest:
 
 ```json
 {
-  "hooks": {
-    "beforeBuild": ["./build-theme-assets.sh"]
-  }
+  "id": "notebook",
+  "name": "Notebook",
+  "description": "A minimal personal theme.",
+  "version": "1.0.0"
 }
 ```
 
-This keeps bundling outside the engine while still making `./sumi build` produce a complete site.
+Any template you omit falls back to **Editorial**, so you only need to include the files you want to override. Supported template filenames are:
+
+| File | Purpose |
+| --- | --- |
+| `layout.liquid` | Outer HTML shell (receives `content_for_layout`, `site`, `meta`) |
+| `home.liquid` | Homepage post list and pagination |
+| `post.liquid` | Single article or note (with replies and webmentions) |
+| `page.liquid` | Static page |
+| `category.liquid` | Category archive page |
+| `collection.liquid` | Optional custom layout for Lists |
+| `feed.xml.liquid` | Optional custom RSS 2.0 XML template |
+| `feed.json.liquid` | Optional custom JSON Feed template |
+| `404.liquid` | Not-found page |
+| `styles.css` | Theme stylesheet (served at `/_sumi/theme/<id>/v/<hash>/styles.css` with immutable caching) |
+| `public/...` | Optional static pages, binary assets and custom `.liquid` pages served at the site root |
+
+> **Note:** Custom themes require media storage to be enabled (Cloudflare R2 on Cloudflare Workers, or local disk on self-hosted instances) so static theme stylesheets, fonts and images are stored outside the database and cached at the edge.
+
+### Static pages and assets in `public/`
+
+Any files placed under `public/` in your custom theme are served from the site root when no post, page or list uses that path:
+
+- **Static HTML pages** such as `public/inkstead/indieauth/index.html` or `public/inkstead/buffer/callback/index.html` are served verbatim at `/inkstead/indieauth/` and `/inkstead/buffer/callback/` without wrapping them in `layout.liquid`.
+- **Binary assets** such as `public/favicon.ico`, `public/og-image.png`, `public/fonts/display.woff2` or `public/assets/icon.png` (up to 1 MiB per file) are stored with the theme and served with the matching `Content-Type`.
+- **Custom Liquid pages** such as `public/inkstead/index.liquid` render with full access to `site`, `posts`, `pages` and `categories`. Documents starting with `<!doctype html>` or `<html>` render standalone; fragments are wrapped in `layout.liquid`.
+
+To install a theme from your computer, expand **Install a custom theme** under **Appearance** in `/admin`, pick your theme folder and click **Upload theme**. You can also push themes programmatically via `PUT /api/v1/themes/:id` with an admin bearer token.
+
+## Developing a theme locally with the CLI
+
+You do not need to set up a full Sumi server to design or test a theme. The `sumi` binary includes local theme tooling with realistic sample posts, photos, comments, pages and lists:
+
+```bash
+sumi theme init ./my-theme --from editorial
+sumi theme dev ./my-theme --open
+sumi theme check ./my-theme
+```
+
+`sumi theme dev` starts a temporary preview server, watches your folder for edits and reloads the browser automatically on save. When you are ready to publish to your hosted site, sign in once and push it directly:
+
+```bash
+sumi login https://yourdomain.com
+sumi theme push ./my-theme --activate
+```
+
+### Using the CLI MCP server with coding agents
+
+If you build themes with a coding agent (such as Claude Code, Cursor, Codex or Antigravity), configure `sumi mcp` as a local MCP server. It bundles Sumi's documentation offline (`docs_search`, `docs_read`) alongside `theme_init`, `theme_check` and `theme_push`, so the agent can look up template variables and verify every route before pushing changes. Run `sumi mcp --print-config` to print the JSON snippet for your editor.
+
+## Installing a theme from GitHub
+
+You can install a theme directly from a GitHub repository under **Appearance -> Install a custom theme**:
+
+- **Public repositories** work without signing in to GitHub: enter `owner/repo` (and an optional branch or subfolder) and click **Install from GitHub**.
+- **Private repositories** reuse your site's GitHub connection. Connect with a fine-grained personal access token (`Contents: Read-only`) in the web admin or sign in with one tap in the Inkstead app, then pick a repository from the list.
+- Turn on **Auto-update when the repository changes** to check the branch automatically and pull new commits without re-uploading files, or click **Sync** on the theme card at any time.

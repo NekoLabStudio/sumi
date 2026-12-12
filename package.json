@@ -1,0 +1,58 @@
+{
+  "name": "sumi",
+  "version": "3.0.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "sumi": "./dist/node/cli.js"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "generate:docs": "node scripts/generate-embedded-docs.mjs",
+    "build:node": "node scripts/generate-embedded-docs.mjs && tsc -p tsconfig.build.json",
+    "serve": "npm run build:node --silent && node dist/node/cli.js serve",
+    "deploy": "npm run build:node --silent && node dist/node/cli.js deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run && vitest run -c vitest.standalone.config.ts && node test/runtime.test.mjs",
+    "test:cloudflare": "vitest run",
+    "test:standalone": "vitest run -c vitest.standalone.config.ts",
+    "test:watch": "vitest",
+    "build:bundle": "wrangler deploy --dry-run --outdir dist/worker",
+    "package:embedded-worker": "npm run build:bundle && node scripts/package-embedded-worker.mjs",
+    "build:binary": "bun scripts/generate-embedded-docs.mjs && bun build --compile --minify src/cli.ts --outfile dist/sumi",
+    "build:binary:darwin-arm64": "bun scripts/generate-embedded-docs.mjs && bun build --compile --minify --target=bun-darwin-arm64 src/cli.ts --outfile dist/sumi-darwin-arm64",
+    "build:binary:linux-x64": "bun scripts/generate-embedded-docs.mjs && bun build --compile --minify --target=bun-linux-x64 src/cli.ts --outfile dist/sumi-linux-x64",
+    "build:binary:linux-arm64": "bun scripts/generate-embedded-docs.mjs && bun build --compile --minify --target=bun-linux-arm64 src/cli.ts --outfile dist/sumi-linux-arm64",
+    "build:binary:windows-x64": "bun scripts/generate-embedded-docs.mjs && bun build --compile --minify --target=bun-windows-x64 src/cli.ts --outfile dist/sumi-windows-x64.exe"
+  },
+  "dependencies": {
+    "@atcute/car": "^6.1.1",
+    "@atcute/cbor": "^2.3.8",
+    "@atcute/cid": "^2.5.0",
+    "@atcute/crypto": "^2.4.4",
+    "@atcute/mst": "^1.1.1",
+    "@atcute/tid": "^1.1.4",
+    "@cf-wasm/photon": "^0.4.0",
+    "@fedify/fedify": "^2.4.6",
+    "@simplewebauthn/server": "^14.1.0",
+    "entities": "^9.0.0",
+    "hono": "^4.13.23",
+    "liquidjs": "^10.31.0",
+    "marked": "^18.4.0",
+    "uqr": "^0.1.3",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.1",
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "jsdom": "^31.0.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.169.1"
+  },
+  "overrides": {
+    "@opentelemetry/core": "^2.8.0"
+  }
+}

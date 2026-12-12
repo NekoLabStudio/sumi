@@ -2,9 +2,7 @@ name: Docs
 
 # Publishes the documentation to GitHub Pages at oss.nekolab.studio/sumi.
 # Every push to main refreshes the Edge docs. A finished release adds or
-# refreshes that minor series' versioned docs, built from its tag; running
-# after the Release workflow (rather than on the tag) keeps the deploy on
-# main, which the github-pages environment allows.
+# refreshes that minor series' versioned docs, built from its tag.
 on:
   push:
     branches:
@@ -32,23 +30,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # Full history so the build can find release tags for versioned docs.
           fetch-depth: 0
 
       - name: Build site
         run: |
           python3 docs-site/build.py --output dist/docs-site
-          # The install command and every site's $schema point at these.
           test -s dist/docs-site/install.sh
-          test -s dist/docs-site/schema/sumi.json
+          test -s dist/docs-site/latest.json
+          test -s dist/docs-site/self-hosting/index.html
 
       - name: Configure Pages
-        uses: actions/configure-pages@v6
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
       - name: Upload site
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: dist/docs-site
 
@@ -62,4 +59,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

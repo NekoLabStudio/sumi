@@ -265,6 +265,64 @@ def reset_output(output: Path) -> None:
     output.mkdir(parents=True)
 
 
+def _semver_sort_key(version: str) -> tuple[int, int, int, int, str]:
+    core, _, pre = version.partition("-")
+    parts = core.split(".")
+    major = int(parts[0]) if len(parts) > 0 and parts[0].isdigit() else 0
+    minor = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    patch = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+    # Stable releases sort higher than prereleases of the same core version.
+    is_stable = 1 if not pre else 0
+    return (major, minor, patch, is_stable, pre)
+
+
+def write_latest_release_manifest(repo: Path, output: Path) -> None:
+    """Write /sumi/latest.json so clients (like Inkstead) can check the latest Sumi v3 release without GitHub API rate limits."""
+    listing = subprocess.run(
+        ["git", "-C", str(repo), "tag", "--list", "v3.*"],
+        check=False, capture_output=True, text=True,
+    )
+    stable_versions: list[str] = []
+    pre_versions: list[str] = []
+    for tag in listing.stdout.split():
+        m = re.fullmatch(r"v(3\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?", tag)
+        if not m:
+            continue
+        version = tag[1:]
+        if m.group(2):
+            pre_versions.append(version)
+        else:
+            stable_versions.append(version)
+
+    chosen: str | None = None
+    if stable_versions:
+        chosen = sorted(stable_versions, key=_semver_sort_key)[-1]
+    elif pre_versions:
+        chosen = sorted(pre_versions, key=_semver_sort_key)[-1]
+    else:
+        pkg_path = repo / "package.json"
+        if pkg_path.exists():
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+            ver = str(pkg.get("version", "")).strip()
+            if ver.startswith("3."):
+                chosen = ver
+
+    if not chosen:
+        return
+
+    tag = f"v{chosen}"
+    release_base = f"https://github.com/NekoLabStudio/sumi/releases/download/{tag}"
+    manifest = {
+        "version": chosen,
+        "major": 3,
+        "tag": tag,
+        "prerelease": "-" in chosen,
+        "workerUrl": f"{release_base}/sumi-worker.js",
+        "checksumsUrl": f"{release_base}/SHA256SUMS.txt",
+    }
+    (output / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
 def copy_static(repo: Path, output: Path) -> None:
     """The site's own files (styles, font, studio cat) plus the Sumi icons, under /static/."""
     shutil.copytree(STATIC, output / "static")
@@ -272,9 +330,13 @@ def copy_static(repo: Path, output: Path) -> None:
         shutil.copy2(repo / "docs" / "assets" / name, output / "static" / name)
     # The documented install command is `curl -fsSL <origin>/sumi/install.sh | sh`.
     shutil.copy2(repo / "support" / "install.sh", output / "install.sh")
-    # sumi.json's $schema points here, so editors can validate a site's config.
-    (output / "schema").mkdir()
-    shutil.copy2(repo / "support" / "sumi.schema.json", output / "schema" / "sumi.json")
+    # Static release manifest for clients checking for newer Sumi v3 Worker bundles.
+    write_latest_release_manifest(repo, output)
+    # sumi.json's $schema points here for v2 sites if present.
+    schema_src = repo / "support" / "sumi.schema.json"
+    if schema_src.exists():
+        (output / "schema").mkdir()
+        shutil.copy2(schema_src, output / "schema" / "sumi.json")
 
 
 def build_docs_set(docs: Path, output: Path, version: DocsVersion, versions: list[DocsVersion]) -> None:
@@ -424,9 +486,25 @@ def docs_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
             [
                 ("start/getting-started", "start/getting-started.md"),
                 ("start/writing-posts", "start/writing-posts.md"),
+                ("start/lists", "start/lists.md"),
                 ("start/site-configuration", "start/site-configuration.md"),
                 ("start/themes", "start/themes.md"),
                 ("start/commands", "start/commands.md"),
+            ],
+        ),
+        (
+            "Hosting",
+            [
+                ("deployment/cloudflare-workers", "deployment/cloudflare-workers.md"),
+                ("self-hosting", "self-hosting.md"),
+            ],
+        ),
+        (
+            "Social",
+            [
+                ("social/fediverse", "social/fediverse.md"),
+                ("social/bluesky", "social/bluesky.md"),
+                ("social/syndication", "social/syndication.md"),
             ],
         ),
         (
@@ -444,7 +522,6 @@ def docs_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
             "Deployment",
             [
                 ("deployment", "deployment/index.md"),
-                ("deployment/cloudflare-workers", "deployment/cloudflare-workers.md"),
                 ("deployment/netlify", "deployment/netlify.md"),
                 ("deployment/github-pages", "deployment/github-pages.md"),
                 ("deployment/gitlab-pages", "deployment/gitlab-pages.md"),
@@ -473,6 +550,8 @@ def docs_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
         (
             "Extras",
             [
+                ("extras/security", "extras/security.md"),
+                ("extras/migrating-from-v2", "extras/migrating-from-v2.md"),
                 ("extras/app-connection", "extras/app-connection.md"),
                 ("extras/collections", "extras/collections.md"),
                 ("extras/webmentions", "extras/webmentions.md"),
