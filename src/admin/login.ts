@@ -108,7 +108,9 @@ export async function handleAdminLoginPage(c: AppContext): Promise<Response> {
       ? `<script>
     function b64ToBuf(s){const p=s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4);const b=atob(p);const a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a.buffer;}
     function bufToB64(buf){let s='';new Uint8Array(buf).forEach(b=>s+=String.fromCharCode(b));return btoa(s).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');}
-    document.getElementById('passkey-btn').addEventListener('click', async () => {
+    const button = document.getElementById('passkey-btn');
+    button.addEventListener('click', async () => {
+      button.disabled = true;
       const err = document.getElementById('err'); err.textContent = '';
       try {
         const res = await fetch('/auth/passkey/login/options', { method: 'POST' });
@@ -118,8 +120,9 @@ export async function handleAdminLoginPage(c: AppContext): Promise<Response> {
         opts.challenge = b64ToBuf(opts.challenge);
         if (opts.allowCredentials) opts.allowCredentials = opts.allowCredentials.map(c => ({ ...c, id: b64ToBuf(c.id) }));
         const cred = await navigator.credentials.get({ publicKey: opts });
+        const id = bufToB64(cred.rawId);
         const payload = {
-          id: cred.id, rawId: bufToB64(cred.rawId), type: cred.type,
+          id, rawId: id, type: cred.type,
           response: {
             authenticatorData: bufToB64(cred.response.authenticatorData),
             clientDataJSON: bufToB64(cred.response.clientDataJSON),
@@ -132,9 +135,18 @@ export async function handleAdminLoginPage(c: AppContext): Promise<Response> {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ challengeId: data.challengeId, response: payload })
         });
-        if (!verify.ok) throw new Error('Passkey verification failed.');
+        if (!verify.ok) {
+          const { error } = await verify.json().catch(() => ({}));
+          if (error === 'invalid_challenge') throw new Error('This sign-in request expired or was already used. Try again.');
+          if (error === 'user_verification_required') throw new Error('Your device did not confirm your identity. Try again with Touch ID, Face ID or your device PIN.');
+          if (error === 'unknown_credential') throw new Error('This passkey is not registered here. Choose another passkey for this site.');
+          if (error === 'passkey_origin_mismatch') throw new Error('Open the sign-in page directly at ' + ${jsonForHtmlScript(host)} + ' and try again.');
+          if (verify.status >= 500) throw new Error('The server could not complete sign-in. Try again later.');
+          throw new Error('Could not verify this passkey. Try again and confirm on your device, or use another sign-in method.');
+        }
         window.location.href = ${jsonForHtmlScript(safeReturnTo)};
       } catch (e) { err.textContent = e.message || String(e); }
+      finally { button.disabled = false; }
     });
   </script>`
       : ""

@@ -8,6 +8,12 @@ Build the latest v2 site so that its `dist/` directory contains the public pages
 
 The default post address is `/year/month/day/slug/`. Sumi uses the publication date in the site's time zone. Posts with the same slug on different days keep separate addresses.
 
+## Import a folder in the web admin
+
+For a direct import, open **Settings** and select **Backups & import**. Choose the original folder containing `sumi.json` and `content/`, then select **Import folder**. If the site includes media, set up storage first. The web importer keeps the destination site address. Install the Liquid theme and its public assets separately.
+
+Sumi uploads each media file separately before importing the Markdown in batches. If an upload stops, the message identifies the file. Fix the problem and select **Import folder** again. Sumi keeps identical media, stops on conflicting files and skips posts and pages at existing addresses. Matching list items are updated.
+
 ## Rehearse a migration
 
 For a dated v2 site with a custom Liquid theme, run the following from a Sumi v3 source checkout with Node 24 or later and dependencies installed:

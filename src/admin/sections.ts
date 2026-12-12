@@ -1,3 +1,4 @@
+import { IMPORT_V2_SCRIPT } from "./import-v2.js";
 import type { AppContext } from "../core/context.js";
 import {
   deriveDefaultActivityPubHandle,
@@ -2820,9 +2821,9 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
           <input id="st-v2-dir" type="file" webkitdirectory directory multiple style="max-width:340px;padding:6px">
           <button type="button" class="btn" id="st-import-btn">Import folder</button>
-          <span id="st-import-msg" class="muted"></span>
+          <span id="st-import-msg" class="muted" role="status"></span>
         </div>
-        <div class="hint">Select the folder containing sumi.json and content/. Existing posts and lists are kept safely.</div>
+        <div class="hint">Select the folder containing sumi.json and content/. Media uploads one file at a time. You can retry an interrupted import. Existing post addresses are skipped and matching list items are updated.</div>
       </div>
     </section>
     </div>
@@ -3506,41 +3507,7 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
       });
     }
 
-    document.getElementById('st-import-btn').addEventListener('click', async function() {
-      var input = document.getElementById('st-v2-dir');
-      var msg = document.getElementById('st-import-msg');
-      if (!input.files || input.files.length === 0) {
-        msg.textContent = 'Select a folder first.';
-        return;
-      }
-      msg.textContent = 'Reading files...';
-      var files = [];
-      for (var i = 0; i < input.files.length; i++) {
-        var f = input.files[i];
-        var rel = (f.webkitRelativePath || f.name).replace(/^[^/]+\\//, '');
-        if (rel === 'sumi.json' || ((rel.startsWith('content/posts/') || rel.startsWith('content/pages/')) && rel.endsWith('.md'))) {
-          files.push({ path: rel, content: await f.text(), encoding: 'utf8' });
-        } else if (rel.startsWith('content/media/') || rel.startsWith('media/')) {
-          var buf = new Uint8Array(await f.arrayBuffer());
-          var bin = '';
-          for (var j = 0; j < buf.length; j++) bin += String.fromCharCode(buf[j]);
-          files.push({ path: rel, content: btoa(bin), encoding: 'base64', contentType: f.type || undefined });
-        }
-      }
-      msg.textContent = 'Importing ' + files.length + ' files...';
-      var res = await fetch('/api/v1/import', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ files: files })
-      });
-      if (res.ok) {
-        var s = await res.json();
-        msg.textContent = 'Imported ' + s.importedPosts + ' posts, ' + s.importedPages + ' pages and ' + s.importedMedia + ' media files.';
-        window.sumiToast('Import complete.');
-      } else {
-        msg.textContent = 'Import failed.';
-      }
-    });
+    ${IMPORT_V2_SCRIPT}
   `;
 
   return c.html(

@@ -128,6 +128,40 @@ function parseSyndicationMap(val: unknown): Record<string, SyndicationEntry> {
   return result;
 }
 
+export function importMediaKey(path: string): string | null {
+  const match = /^(?:(?:content|static)\/)?media\/(.+)$/.exec(path.replace(/^\/+/, ""));
+  const name = match?.[1];
+  if (!name || /[\\\0?#]/.test(name) || name.includes("..") || isBlockedMediaFilename(name)) return null;
+  if (name.split("/").some(part => !part || part === ".")) return null;
+  return `media/${name}`;
+}
+
+export async function storeImportedMedia(
+  runtime: SumiRuntime,
+  key: string,
+  bytes: Uint8Array,
+  contentType?: string
+): Promise<"stored" | "unchanged" | "conflict" | "invalid"> {
+  const mime = inferMimeType(key, contentType);
+  if (!runtime.media || !isAllowedMediaMime(mime) || looksLikeActiveMarkup(bytes)) return "invalid";
+  const hash = await sha256Hex(bytes);
+  const existing = await runtime.db.first<{ sha256: string }>("SELECT sha256 FROM media WHERE r2_key = ?", [key]);
+  if (existing) {
+    if (existing.sha256 !== hash) return "conflict";
+    // A previous attempt may have completed the database write but lost its response.
+    const object = await runtime.media.get(key, { start: 0, end: 0 });
+    if (object?.body instanceof ReadableStream) await object.body.cancel();
+    if (object) return "unchanged";
+  }
+  await runtime.media.put(key, bytes, { contentType: mime });
+  await runtime.db.execute(
+    `INSERT INTO media (id, r2_key, filename, content_type, size_bytes, sha256, created_at, imported)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(r2_key) DO NOTHING`,
+    [randomId(), key, key.split("/").pop()!, mime, bytes.byteLength, hash, new Date().toISOString()]
+  );
+  return "stored";
+}
+
 function importDate(value: unknown): string | null {
   const raw = frontmatterString(value);
   if (!raw) return null;
@@ -201,47 +235,14 @@ export async function importV2Bundle(
     }
   }
 
-  // 2. Import media files under content/media/ or media/
+  // 2. CLI and JSON imports use the same validation and storage as folder uploads.
   if (runtime.media) {
     for (const file of payload.files) {
-      const clean = file.path.replace(/^\/+/, "");
-      const mediaMatch = /^(?:(?:content|static)\/)?media\/(.+)$/.exec(clean);
-      if (!mediaMatch) continue;
-      const subKey = mediaMatch[1]!;
-      const segments = subKey.split("/");
-      if (
-        subKey.includes("\\") ||
-        subKey.includes("\0") ||
-        segments.some((s) => !s || s === "." || s === "..")
-      ) {
-        continue;
-      }
-      if (isBlockedMediaFilename(subKey)) continue;
-      const key = `media/${subKey}`;
-      const bytes =
-        file.encoding === "base64"
-          ? decodeBase64(file.content)
-          : new TextEncoder().encode(file.content);
-      const mimeType = inferMimeType(subKey, file.contentType);
-      if (!isAllowedMediaMime(mimeType) || looksLikeActiveMarkup(bytes)) continue;
-      const hash = await sha256Hex(
-        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-      );
-      await runtime.media.put(key, bytes, { contentType: mimeType });
-      await runtime.db.execute(
-        `INSERT OR REPLACE INTO media (id, r2_key, filename, content_type, size_bytes, sha256, created_at, imported)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-        [
-          randomId(),
-          key,
-          subKey.split("/").pop() ?? subKey,
-          mimeType,
-          bytes.byteLength,
-          hash,
-          new Date().toISOString(),
-        ]
-      );
-      importedMedia++;
+      const path = importMediaKey(file.path);
+      if (!path) continue;
+      const bytes = file.encoding === "base64" ? decodeBase64(file.content) : new TextEncoder().encode(file.content);
+      const result = await storeImportedMedia(runtime, path, bytes, file.contentType);
+      if (result === "stored") importedMedia++;
     }
   }
 

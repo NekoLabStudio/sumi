@@ -614,7 +614,7 @@ export async function createPasskeyRegistrationChallenge(c: AppContext) {
     excludeCredentials: existing.map((pk) => ({ id: pk.id })),
     authenticatorSelection: {
       residentKey: "preferred",
-      userVerification: "preferred",
+      userVerification: "required",
     },
   });
 
@@ -680,7 +680,7 @@ export async function handlePasskeyLoginOptions(c: AppContext): Promise<Response
   const { rpUrl } = await passkeyRelyingParty(c);
   const options = await generateAuthenticationOptions({
     rpID: rpUrl.hostname,
-    userVerification: "preferred",
+    userVerification: "required",
     allowCredentials: passkeys.map((pk) => ({ id: pk.id })),
   });
 
@@ -694,6 +694,9 @@ export async function handlePasskeyLoginVerify(c: AppContext): Promise<Response>
     challengeId: string;
     response: AuthenticationResponseJSON;
   };
+  if (typeof body?.challengeId !== "string" || typeof body.response?.id !== "string") {
+    return c.json({ error: "invalid_request" }, 400);
+  }
   const expectedChallenge = await consumeChallenge(runtime.db, body.challengeId, "login");
   if (!expectedChallenge) {
     return c.json({ error: "invalid_challenge" }, 400);
@@ -706,17 +709,32 @@ export async function handlePasskeyLoginVerify(c: AppContext): Promise<Response>
   }
 
   const { rpUrl } = await passkeyRelyingParty(c);
-  const verification = await verifyAuthenticationResponse({
-    response: body.response,
-    expectedChallenge,
-    expectedOrigin: rpUrl.origin,
-    expectedRPID: rpUrl.hostname,
-    credential: {
-      id: matched.id,
-      publicKey: base64UrlToBytes(matched.publicKey),
-      counter: matched.counter,
-    },
-  });
+  let verification;
+  try {
+    verification = await verifyAuthenticationResponse({
+      response: body.response,
+      expectedChallenge,
+      requireUserVerification: true,
+      expectedOrigin: rpUrl.origin,
+      expectedRPID: rpUrl.hostname,
+      credential: {
+        id: matched.id,
+        publicKey: base64UrlToBytes(matched.publicKey),
+        counter: matched.counter,
+      },
+    });
+  } catch (error) {
+    // The verifier throws on rejected assertions. Never echo its raw diagnostic,
+    // which may contain challenge values or user-supplied client data.
+    if (error instanceof Error && error.message === "User verification required, but user could not be verified") {
+      return c.json({ error: "user_verification_required" }, 401);
+    }
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    if (code === "UNEXPECTED_ORIGIN" || code === "UNEXPECTED_RP_ID") {
+      return c.json({ error: "passkey_origin_mismatch" }, 400);
+    }
+    return c.json({ error: "verification_failed" }, 401);
+  }
 
   if (!verification.verified) {
     return c.json({ error: "verification_failed" }, 401);

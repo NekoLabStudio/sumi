@@ -83,6 +83,7 @@ import {
   handleGetSiteApi,
   handleHealth,
   handleImportApi,
+  handleImportMediaApi,
   handleListJobsApi,
   handleListPostsApi,
   handleListThemesApi,
@@ -493,6 +494,7 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
   app.post("/api/v1/preview", requireAuth("create"), handlePreviewMarkdownApi);
   app.get("/api/v1/export", requireAuth("admin"), handleExportApi);
   app.get("/api/v1/export.zip", requireAuth("admin"), handleExportZipApi);
+  app.put("/api/v1/import/media", requireAuth("admin"), handleImportMediaApi);
   app.post("/api/v1/import", requireAuth("admin"), handleImportApi);
 
   // Site-branded web admin & guided onboarding

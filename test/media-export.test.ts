@@ -205,6 +205,27 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     });
   });
 
+  it("imports individual v2 files at their original paths and safely retries interrupted uploads", async () => {
+    const cookie = await h.createSessionCookie();
+    const upload = (path: string, body = "picture") => h.request("/api/v1/import/media?path=" + encodeURIComponent(path), {
+      method: "PUT", headers: { origin: "https://example.test", cookie, "content-type": "image/jpeg" }, body,
+    });
+    const path = "content/media/2020/old photo.jpg";
+    expect((await h.request("/api/v1/import/media?path=media/photo.jpg", { method: "PUT" })).status).toBe(401);
+    expect((await upload("content/media/../oops.jpg")).status).toBe(400);
+    expect((await upload("media/unsafe.jpg", "<html>not a photo</html>")).status).toBe(415);
+    expect(await (await upload(path)).json()).toEqual({ result: "stored" });
+    expect(await (await upload(path)).json()).toEqual({ result: "unchanged" });
+    expect((await upload(path, "different")).status).toBe(409);
+    const served = await h.request("/media/2020/old%20photo.jpg");
+    expect(new TextDecoder().decode(await served.arrayBuffer())).toBe("picture");
+    await h.deleteMedia("media/2020/old photo.jpg");
+    expect(await (await upload(path)).json()).toEqual({ result: "stored" });
+    expect((await h.request("/media/2020/old%20photo.jpg")).status).toBe(200);
+    await h.setMediaEnabled(false);
+    expect((await upload(path)).status).toBe(503);
+  });
+
   it("imports repeated slugs by local calendar day and preserves edit dates on retries", async () => {
     const token = await h.createAdminToken();
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };

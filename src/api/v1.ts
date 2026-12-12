@@ -28,7 +28,9 @@ import {
 import { normalizeGitHubRepo } from "../github/client.js";
 import { isBuiltinThemeId, listAllThemes } from "../themes/registry.js";
 import { buildSiteExportZip, loadExportBundle } from "../content/site-export.js";
-import { importV2Bundle, type ImportV2Payload } from "../content/import-v2.js";
+import { readResponseBytesWithLimit, ResponseSizeLimitError } from "../core/safe-fetch.js";
+import { MAX_MEDIA_UPLOAD_BYTES } from "../media/store.js";
+import { importMediaKey, importV2Bundle, storeImportedMedia, type ImportV2Payload } from "../content/import-v2.js";
 import { slugify } from "../content/slug.js";
 import { renderMarkdown } from "../content/markdown.js";
 import { extractMediaKeysFromPost, extractMediaKeysFromText, pruneUnusedMediaKeys } from "../media/cleanup.js";
@@ -478,6 +480,26 @@ export async function handleExportZipApi(c: AppContext): Promise<Response> {
       "cache-control": "no-store",
     },
   });
+}
+
+export async function handleImportMediaApi(c: AppContext): Promise<Response> {
+  const runtime = c.get("runtime");
+  if (!runtime.media) {
+    return c.json({ error: "media_storage_not_configured", message: "Set up media storage before importing files." }, 503);
+  }
+  const key = importMediaKey(c.req.query("path") ?? "");
+  if (!key) return c.json({ error: "invalid_path", message: "Unsupported media filename or path." }, 400);
+  let bytes: Uint8Array;
+  try {
+    bytes = await readResponseBytesWithLimit(new Response(c.req.raw.body, { headers: c.req.raw.headers }), MAX_MEDIA_UPLOAD_BYTES);
+  } catch (err) {
+    if (!(err instanceof ResponseSizeLimitError)) throw err;
+    return c.json({ error: "too_large", message: "This file exceeds the 50 MiB upload limit." }, 413);
+  }
+  const result = await storeImportedMedia(runtime, key, bytes, c.req.header("content-type"));
+  if (result === "invalid") return c.json({ error: result, message: "Unsupported media type or content." }, 415);
+  if (result === "conflict") return c.json({ error: result, message: "A different file already exists at this path." }, 409);
+  return c.json({ result });
 }
 
 export async function handleImportApi(c: AppContext): Promise<Response> {
