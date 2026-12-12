@@ -174,6 +174,7 @@ describe("Public site rendering, themes and feeds", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         name: "My Custom Theme",
+        manifest: { feedAccentColor: "#23a6d5" },
         files: {
           "home.liquid": "<div class=\"custom-notebook\">Custom {{ site.title }}</div>",
         },
@@ -191,6 +192,9 @@ describe("Public site rendering, themes and feeds", () => {
     const home = await h.request("/");
     expect(home.status).toBe(200);
     expect(await home.text()).toContain("Custom Test Journal");
+    const script = await (await h.request("/_sumi/feed.js")).text();
+    expect(script).toContain("#23a6d5");
+    expect(script).not.toContain("#9a3b26");
   });
 
   it("returns 404 for unknown paths and drafts", async () => {

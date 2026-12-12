@@ -123,6 +123,7 @@ export async function loadLocalThemeDir(dirPath: string): Promise<LocalThemeBund
     author: rawManifest.author,
     version: rawManifest.version ?? "1.0.0",
     navigation: rawManifest.navigation ?? true,
+    feedAccentColor: rawManifest.feedAccentColor,
     settings: rawManifest.settings ?? [],
     ...(rawManifest.collections ? { collections: rawManifest.collections } : {}),
   };

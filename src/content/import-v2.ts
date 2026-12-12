@@ -498,6 +498,7 @@ export async function importV2Bundle(
         author: bundle.manifest.author,
         version: bundle.manifest.version ?? "1.0.0",
         navigation: bundle.manifest.navigation ?? true,
+        feedAccentColor: bundle.manifest.feedAccentColor,
         settings: bundle.manifest.settings ?? [],
       };
       await saveCustomTheme(runtime.db, runtime.media, {

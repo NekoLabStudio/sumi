@@ -46,6 +46,10 @@ A custom theme is a folder of `.liquid` templates, stylesheets and an optional `
 }
 ```
 
+To match the RSS preview to your theme, add `"feedAccentColor": "#23a6d5"` to `theme.json`. Sumi adjusts the colour for readability in light and dark mode. Omit it to use the site accent. Feed readers still receive the full posts.
+
+For longer previews in a post list, use `{% assign preview = post | post_excerpt: 70 %}`. Render `{{ preview.excerptHtml }}` and show a link to the full post when `preview.hasMore` is true. Sumi finishes the block containing the 70th word unless the opening block is unusually long. A manual `<!-- more -->` marker takes priority.
+
 Any template you omit falls back to **Editorial**, so you only need to include the files you want to override. Supported template filenames are:
 
 | File | Purpose |

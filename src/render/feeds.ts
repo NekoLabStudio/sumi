@@ -3,7 +3,8 @@ import type { PostRecord } from "../db/posts.js";
 import { effectiveSiteAuthor, getSiteSettings, type SiteSettings } from "../db/site.js";
 import { htmlToPlainText } from "../syndication/text.js";
 import { inferMimeType } from "../media/dimensions.js";
-import { normalizeHexColor } from "../themes/accent.js";
+import { resolveTheme } from "../themes/registry.js";
+import { deriveThemeAccentPalette, normalizeHexColor } from "../themes/accent.js";
 import { absolutizeHtmlUrls, jsonForHtmlScript } from "../content/safe-html.js";
 
 function escapeXml(value: string): string {
@@ -93,7 +94,9 @@ export async function serveFeedPresentationScript(c: AppContext): Promise<Respon
   const runtime = c.get("runtime");
   const origin = new URL(c.req.url).origin;
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
-  const accent = normalizeHexColor(site.themeSettings.accentColor) ?? "#9a3b26";
+  const theme = await resolveTheme(runtime.db, site.themeId);
+  const accent = normalizeHexColor(theme.manifest.feedAccentColor) ?? normalizeHexColor(site.themeSettings.accentColor) ?? "#9a3b26";
+  const palette = deriveThemeAccentPalette(accent)!;
 
   const js = `(function(){
   function renderStyledFeed() {
@@ -121,18 +124,19 @@ export async function serveFeedPresentationScript(c: AppContext): Promise<Respon
         html: enc ? (enc.textContent || '') : textOf(item, ':scope > description')
       };
     });
-    var accent = ${jsonForHtmlScript(accent)};
+    var accent = ${jsonForHtmlScript(palette.light)};
+    var darkAccent = ${jsonForHtmlScript(palette.dark)};
     var doc = document.implementation.createHTMLDocument(title);
     var style = doc.createElement('style');
     style.textContent =
       ':root{color-scheme:light dark;--bg:#faf8f4;--surface:#fff;--ink:#1b1814;--muted:#6e665c;--line:rgba(27,24,20,.12);--accent:' + accent + ';}' +
-      '@media(prefers-color-scheme:dark){:root{--bg:#141210;--surface:#1c1915;--ink:#eee8de;--muted:#a39a8e;--line:rgba(238,232,222,.14);}}' +
+      '@media(prefers-color-scheme:dark){:root{--bg:#141210;--surface:#1c1915;--ink:#eee8de;--muted:#a39a8e;--line:rgba(238,232,222,.14);--accent:' + darkAccent + ';}}' +
       '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased;}' +
       '.wrap{max-width:680px;margin:0 auto;padding:40px 20px 72px;}' +
       '.banner{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:32px;display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;}' +
       '.banner p{margin:0;font-size:14px;color:var(--muted);line-height:1.5;flex:1;min-width:220px;}' +
       '.banner strong{color:var(--ink);}' +
-      '.btn{appearance:none;border:1px solid var(--line);background:var(--accent);color:#fff;font:500 13.5px/1 inherit;padding:9px 14px;border-radius:8px;cursor:pointer;white-space:nowrap;}' +
+      '.btn{appearance:none;border:1px solid var(--line);background:var(--accent);color:var(--bg);font:500 13.5px/1 inherit;padding:9px 14px;border-radius:8px;cursor:pointer;white-space:nowrap;}' +
       'header{margin-bottom:32px;padding-bottom:20px;border-bottom:1px solid var(--line);}' +
       'header h1{margin:0 0 6px;font:600 1.75rem/1.2 Georgia,serif;letter-spacing:-.02em;}' +
       'header a{color:inherit;text-decoration:none;}header p{margin:0;color:var(--muted);}' +

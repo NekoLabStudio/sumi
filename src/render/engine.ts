@@ -1,3 +1,4 @@
+import { postExcerpt } from "./excerpt.js";
 import { Liquid, type FS, type Template } from "liquidjs";
 import type { PostRecord } from "../db/posts.js";
 import { effectiveSiteAuthor, type SiteSettings } from "../db/site.js";
@@ -85,6 +86,8 @@ function getEngine(theme: ResolvedTheme): CachedEngine {
     renderLimit: 200_000,
     memoryLimit: 10_000_000,
   });
+
+  liquid.registerFilter("post_excerpt", postExcerpt);
 
   const created: CachedEngine = {
     liquid,

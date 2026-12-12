@@ -246,6 +246,7 @@ export async function installThemeFromGitHub(
     author: snapshot.manifestFromFile.author ?? snapshot.repoMeta.owner?.login ?? undefined,
     version: snapshot.manifestFromFile.version ?? "1.0.0",
     navigation: snapshot.manifestFromFile.navigation ?? true,
+    feedAccentColor: snapshot.manifestFromFile.feedAccentColor,
     settings: snapshot.manifestFromFile.settings ?? [],
     ...(snapshot.manifestFromFile.collections ? { collections: snapshot.manifestFromFile.collections } : {}),
   };
@@ -332,6 +333,7 @@ export async function syncGitHubTheme(
       author: snapshot.manifestFromFile.author ?? existing.manifest.author,
       version: snapshot.manifestFromFile.version ?? existing.manifest.version ?? "1.0.0",
       navigation: snapshot.manifestFromFile.navigation ?? existing.manifest.navigation ?? true,
+      feedAccentColor: snapshot.manifestFromFile.feedAccentColor,
       settings: snapshot.manifestFromFile.settings ?? existing.manifest.settings ?? [],
       ...(snapshot.manifestFromFile.collections !== undefined
         ? { collections: snapshot.manifestFromFile.collections }

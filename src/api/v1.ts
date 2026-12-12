@@ -384,6 +384,7 @@ export async function handlePutThemeApi(c: AppContext): Promise<Response> {
     author: body.manifest?.author,
     version: body.manifest?.version ?? "1.0.0",
     navigation: body.manifest?.navigation ?? true,
+    feedAccentColor: body.manifest?.feedAccentColor,
     settings: body.manifest?.settings ?? [],
     ...(body.manifest?.collections ? { collections: body.manifest.collections } : {}),
   };
