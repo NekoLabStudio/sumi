@@ -58,8 +58,10 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
         visibility: "unlisted",
         navigation: false,
         layout: "grid",
+        groupBy: "category",
         reservations: { enabled: true, defaultRevealDate: "2099-12-25" },
         fields: [
+          { key: "category", label: "Category", type: "text" },
           { key: "price", label: "Price", type: "text" },
           { key: "url", label: "Link", type: "url" },
         ],
@@ -85,7 +87,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         title: "Telecaster",
-        fields: { price: "£999", url: "https://example.com/guitar" },
+        fields: { category: "Guitars", price: "£999", url: "https://example.com/guitar" },
         markdown: "Butterscotch blonde.",
       }),
     });
@@ -112,6 +114,9 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     const wishHtml = await (await h.request("/wishlist/")).text();
     expect(wishHtml).toContain('name="robots" content="noindex, nofollow"');
     expect(wishHtml).toContain("Telecaster");
+    expect(wishHtml).toContain('<h2 class="group-heading">Guitars</h2>');
+    expect(wishHtml).not.toContain("Category: Guitars");
+    expect(wishHtml).toContain("Price: £999");
     expect(wishHtml).toContain("Reserve");
 
     // A theme without collection.liquid still supplies the layout, CSS and navigation.

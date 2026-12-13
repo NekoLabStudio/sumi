@@ -107,7 +107,7 @@ export function renderCollectionFragment(
 
     const metaParts = col.fields
       .filter((f) => {
-        if (f.showInList === false) return false;
+        if (f.showInList === false || f.key === col.groupBy) return false;
         if (f.type === "image" || f.type === "url") return false;
         if (reservationsOn && f.key === "quantity") return false;
         return true;
