@@ -385,7 +385,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
           return Response.json({
             sha: "blob_manifest",
             encoding: "base64",
-            content: b64(JSON.stringify({ id: "studio-dark", name: "Studio Dark", description: "Private custom theme" })),
+            content: b64(JSON.stringify({ id: "studio-dark", name: "Studio Dark", description: "Private custom theme", feedAccentColor: "#23a6d5" })),
           });
         }
         if (url.pathname === `/repos/ivonunes/private-theme/git/blobs/blob_layout_${headSha}`) {
@@ -454,6 +454,31 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     const reposBody = (await reposRes.json()) as { repos: Array<{ fullName: string }>; installations: Array<{ id: number }> };
     expect(reposBody.installations).toHaveLength(1);
     expect(reposBody.repos[0]?.fullName).toBe("ivonunes/private-theme");
+
+    // An older Worker synced this exact commit before it understood feedAccentColor.
+    await h.executeDb(
+      `INSERT INTO themes (id, name, source, manifest_json, files_json, github_repo, github_branch,
+        github_path, github_commit_sha, updated_at)
+       VALUES ('legacy', 'Legacy', 'github', '{"id":"legacy","name":"Legacy"}', '{}',
+        'ivonunes/private-theme', 'main', 'theme', ?, ?)`,
+      [headSha, new Date().toISOString()]
+    );
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const sync = async (id: string) => {
+      const response = await h.request(`/api/v1/themes/${id}/sync`, {
+        method: "POST", headers, body: JSON.stringify({ force: false }),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json() as { updated: boolean }).updated;
+    };
+    await h.request("/api/v1/site", { method: "PATCH", headers, body: JSON.stringify({ themeId: "legacy" }) });
+    const preview = async () => (await h.request("/_sumi/feed.js")).text();
+    expect(await preview()).not.toContain("#23a6d5");
+    expect(await sync("legacy")).toBe(true);
+    expect(await preview()).toContain("#23a6d5");
+    expect(await sync("legacy")).toBe(false);
+    // Themes with no explicit accent must also skip repeat downloads.
+    expect(await sync(pubTheme.id)).toBe(false);
 
     // 4. Install private theme from subfolder with autoUpdate enabled
     const privInstall = await h.request("/api/v1/themes/github", {

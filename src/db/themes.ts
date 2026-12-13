@@ -42,7 +42,7 @@ export interface ThemeManifest {
   author?: string;
   version?: string;
   navigation?: boolean;
-  feedAccentColor?: string;
+  feedAccentColor?: string | null;
   settings?: ThemeSettingSchema[];
   collections?: SaveCollectionInput[];
 }

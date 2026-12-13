@@ -246,7 +246,7 @@ export async function installThemeFromGitHub(
     author: snapshot.manifestFromFile.author ?? snapshot.repoMeta.owner?.login ?? undefined,
     version: snapshot.manifestFromFile.version ?? "1.0.0",
     navigation: snapshot.manifestFromFile.navigation ?? true,
-    feedAccentColor: snapshot.manifestFromFile.feedAccentColor,
+    feedAccentColor: snapshot.manifestFromFile.feedAccentColor ?? null,
     settings: snapshot.manifestFromFile.settings ?? [],
     ...(snapshot.manifestFromFile.collections ? { collections: snapshot.manifestFromFile.collections } : {}),
   };
@@ -306,7 +306,10 @@ export async function syncGitHubTheme(
     );
     const headSha = branchInfo.commit.sha;
 
-    if (!options.force && existing.githubCommitSha && existing.githubCommitSha === headSha) {
+    // Older Workers dropped feedAccentColor even when it was present in theme.json.
+    // Re-read those snapshots once. An explicit null records a checked, unset colour.
+    const manifestIsCurrent = existing.manifest.feedAccentColor !== undefined;
+    if (!options.force && manifestIsCurrent && existing.githubCommitSha === headSha) {
       const touched = await updateThemeGitHubMetadata(runtime.db, themeId, {
         githubLastCheckedAt: nowIso,
         githubLastError: null,
@@ -333,7 +336,7 @@ export async function syncGitHubTheme(
       author: snapshot.manifestFromFile.author ?? existing.manifest.author,
       version: snapshot.manifestFromFile.version ?? existing.manifest.version ?? "1.0.0",
       navigation: snapshot.manifestFromFile.navigation ?? existing.manifest.navigation ?? true,
-      feedAccentColor: snapshot.manifestFromFile.feedAccentColor,
+      feedAccentColor: snapshot.manifestFromFile.feedAccentColor ?? null,
       settings: snapshot.manifestFromFile.settings ?? existing.manifest.settings ?? [],
       ...(snapshot.manifestFromFile.collections !== undefined
         ? { collections: snapshot.manifestFromFile.collections }
