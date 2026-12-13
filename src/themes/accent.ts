@@ -55,6 +55,11 @@ function relativeLuminance(rgb: [number, number, number]): number {
   return 0.2126 * srgbToLinear(rgb[0]) + 0.7152 * srgbToLinear(rgb[1]) + 0.0722 * srgbToLinear(rgb[2]);
 }
 
+export function accentButtonText(hex: string): string {
+  const rgb = hexToRgb(hex);
+  return contrastRatio(rgb, [255, 255, 255]) >= contrastRatio(rgb, [0, 0, 0]) ? "#fff" : "#000";
+}
+
 export function contrastRatio(a: [number, number, number], b: [number, number, number]): number {
   const la = relativeLuminance(a);
   const lb = relativeLuminance(b);

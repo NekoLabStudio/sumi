@@ -25,6 +25,7 @@ import {
 import { listWebmentionsForPost } from "../webmentions/db.js";
 import { resolveProviderCredentials } from "../syndication/credentials.js";
 import { extractFlickrPhotoId } from "../syndication/replies-sync.js";
+import { escapeHtml } from "../content/safe-html.js";
 import { categorySlug } from "../content/slug.js";
 import {
   serveActivityPubHomeActor,
@@ -39,7 +40,7 @@ import {
   type CollectionItemRecord,
   type CollectionRecord,
 } from "../collections/db.js";
-import { renderCollectionHtml, sortCollectionItems } from "../collections/render.js";
+import { renderCollectionFragment, sortCollectionItems } from "../collections/render.js";
 import { hasBlogrollFollowing } from "../following/db.js";
 import { getActivityPubMove } from "../activitypub/moved.js";
 import type { Database } from "../ports/index.js";
@@ -481,26 +482,36 @@ export async function handleEntryOrNotFound(c: AppContext): Promise<Response> {
         loadPublicCollectionsContext(runtime.db),
       ]);
       const items = sortCollectionItems(collection, rawItems);
-      const hasCollectionTemplate = "collection.liquid" in theme.files;
-      const customHtml = hasCollectionTemplate
-        ? await renderThemePublicLiquidPage(theme, "collection.liquid", {
-            site,
-            meta: {
-              title: `${collection.title} | ${site.title}`,
-              description: collection.description || site.description,
-              canonicalUrl: `${site.url}${collection.path}`,
-              feedAlternates: defaultFeeds(site),
-              ...(await discoveryMeta(runtime.db, site, url.origin)),
-            },
-            pages: pageResult.items.map((p) => serializePost(p, site)),
-            collection,
-            items,
-            reservationStatus,
-            collections: publicCols.collections,
-            collectionList: publicCols.collectionList,
-          })
-        : null;
-      const html = customHtml ?? renderCollectionHtml(site, collection, items, reservationStatus);
+      const template = "collection.liquid" in theme.files
+        ? "collection.liquid"
+        : { html: renderCollectionFragment(site, collection, items, reservationStatus, theme.manifest.feedAccentColor) };
+      let html = await renderThemePublicLiquidPage(theme, template, {
+        site,
+        meta: {
+          title: `${collection.title} | ${site.title}`,
+          description: collection.description || site.description,
+          canonicalUrl: `${site.url}${collection.path}`,
+          feedAlternates: defaultFeeds(site),
+          ...(await discoveryMeta(runtime.db, site, url.origin)),
+        },
+        pages: pageResult.items.map((p) => serializePost(p, site)),
+        collection,
+        items,
+        reservationStatus,
+        collections: publicCols.collections,
+        collectionList: publicCols.collectionList,
+      });
+      // Drive swaps only the navigation root. A reservation page needs a
+      // fresh document so its inline controls initialise for this list.
+      const head = [
+        collection.visibility === "unlisted" ? '<meta name="robots" content="noindex, nofollow">' : "",
+        typeof template !== "string" && collection.reservations?.enabled
+          ? `<link rel="self" data-sumi-track href="${escapeHtml(collection.path)}">`
+          : "",
+      ].join("");
+      if (head) {
+        html = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, () => head + "</head>") : head + html;
+      }
       return htmlResponse(html, 200, false);
     }
 

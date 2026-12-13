@@ -114,6 +114,33 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     expect(wishHtml).toContain("Telecaster");
     expect(wishHtml).toContain("Reserve");
 
+    // A theme without collection.liquid still supplies the layout, CSS and navigation.
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const theme = await h.request("/api/v1/themes/blue-list", {
+      method: "PUT", headers,
+      body: JSON.stringify({
+        name: "Blue list",
+        manifest: { id: "blue-list", name: "Blue list", version: "1.0.0", feedAccentColor: "#23a6d5" },
+        files: {
+          "layout.liquid": "<!doctype html><html><head><title>{{ meta.title | escape }}</title></head>" +
+            "<body><nav>{{ theme.id }}</nav>{{ content }}<footer>Theme footer</footer></body></html>",
+          "home.liquid": "Home",
+        },
+      }),
+    });
+    expect(theme.status).toBe(200);
+    await h.request("/api/v1/site", { method: "PATCH", headers, body: JSON.stringify({ themeId: "blue-list" }) });
+    const themed = await (await h.request("/wishlist/")).text();
+    expect(themed).toContain("<nav>blue-list</nav>");
+    expect(themed).toContain("<footer>Theme footer</footer>");
+    expect(themed).toContain("--col-accent: var(--link, var(--accent, #23a6d5))");
+    expect(themed).toContain('id="res-dialog"');
+    expect(themed).toContain('data-sumi-track href="/wishlist/"');
+    expect(themed).toContain('name="robots" content="noindex, nofollow"');
+    expect(themed.match(/<!doctype html>/gi)).toHaveLength(1);
+    expect(themed).not.toContain("#9a3b26");
+    expect(await (await h.request("/reading/")).text()).toContain("<nav>blue-list</nav>");
+
     // 5. Public visitor reserves item1 (single quantity, defaultRevealDate 2099-12-25)
     const r1Res = await h.request("/_sumi/collections/wishlist/reservations", {
       method: "POST",

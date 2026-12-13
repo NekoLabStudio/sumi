@@ -1,5 +1,5 @@
 import type { SiteSettings } from "../db/site.js";
-import { normalizeHexColor } from "../themes/accent.js";
+import { accentButtonText, normalizeHexColor } from "../themes/accent.js";
 import { jsonForHtmlScript, safeHttpUrl, safeLinkHref } from "../content/safe-html.js";
 import {
   parseItemQuantityLimit,
@@ -74,13 +74,14 @@ function formatFieldDisplay(type: string, val: unknown): string {
   return String(val);
 }
 
-export function renderCollectionHtml(
+export function renderCollectionFragment(
   site: SiteSettings,
   col: CollectionRecord,
   items: CollectionItemRecord[],
-  reservationStatus: Record<string, PublicReservationItemStatus>
+  reservationStatus: Record<string, PublicReservationItemStatus>,
+  themeAccent?: string | null
 ): string {
-  const accent = normalizeHexColor(site.themeSettings.accentColor) ?? "#9a3b26";
+  const accent = normalizeHexColor(themeAccent) ?? normalizeHexColor(site.themeSettings.accentColor) ?? "#9a3b26";
   const groups = groupItems(col, items);
   const imageFieldKey =
     col.fields.find((f) => f.type === "image")?.key ??
@@ -373,7 +374,7 @@ export function renderCollectionHtml(
 
           function renderSlots() {
             var tokens = readTokens();
-            document.querySelectorAll('[data-reserve-slot]').forEach(function(slot) {
+            document.querySelectorAll('.sumi-collection [data-reserve-slot]').forEach(function(slot) {
               var slug = slot.dataset.reserveSlot || '';
               var title = slot.dataset.itemTitle || slug;
               var link = slot.dataset.itemLink || '';
@@ -439,7 +440,7 @@ export function renderCollectionHtml(
               }
             });
 
-            document.querySelectorAll('.col-group').forEach(function(group) {
+            document.querySelectorAll('.sumi-collection .col-group').forEach(function(group) {
               var visible = group.querySelectorAll('.col-item:not([hidden])');
               group.hidden = visible.length === 0;
             });
@@ -516,72 +517,67 @@ export function renderCollectionHtml(
       </script>`
     : "";
 
-  return `<!doctype html>
-<html lang="${escapeHtml(site.lang || "en")}">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(col.title)} | ${escapeHtml(site.title)}</title>
-  ${site.avatar ? `<link rel="icon" href="${escapeHtml(site.avatar)}">\n  <link rel="apple-touch-icon" href="${escapeHtml(site.avatar)}">` : ""}
-  ${col.visibility === "unlisted" ? `<meta name="robots" content="noindex, nofollow">` : ""}
-  <style>
-    :root { color-scheme: light dark; --bg: #faf7f2; --surface: #ffffff; --text: #1b1814; --muted: #6e665c; --line: rgba(27,24,20,0.12); --accent: ${escapeHtml(accent)}; --danger: #b42318; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #141210; --surface: #1d1a16; --text: #f0ebe3; --muted: #a69d91; --line: rgba(240,235,227,0.14); --danger: #f97066; } }
-    * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; line-height: 1.55; }
-    .wrap { max-width: 820px; margin: 0 auto; padding: 36px 20px 64px; }
-    header { margin-bottom: 28px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
-    .back { color: var(--muted); text-decoration: none; font-size: 14px; }
-    h1 { margin: 8px 0 6px; font-family: Georgia, "Iowan Old Style", serif; font-size: 2rem; }
-    .desc { color: var(--muted); margin: 0; }
-    .col-group[hidden], .col-item[hidden], [hidden] { display: none !important; }
-    .group-heading { margin: 28px 0 12px; font-size: 1.05rem; color: var(--muted); font-weight: 600; }
-    .col-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; }
-    .col-list { display: flex; flex-direction: column; gap: 12px; }
-    .col-item { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; transition: opacity 0.2s ease; }
-    .col-list .col-item { flex-direction: row; align-items: center; }
-    .col-item.is-reserved { opacity: 0.62; }
-    .col-img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; }
-    .col-list .col-img { width: 88px; height: 88px; aspect-ratio: 1; flex-shrink: 0; }
-    .col-body { padding: 14px 16px; flex: 1; display: flex; flex-direction: column; }
-    .col-body h3 { margin: 0 0 6px; font-size: 1rem; }
-    .col-body h3 a { color: var(--text); text-decoration: none; }
-    .col-body h3 a:hover { color: var(--accent); }
-    .col-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); }
-    .col-notes { margin-top: 8px; font-size: 14px; color: var(--text); }
-    .col-actions { margin-top: auto; padding-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-    .res-btn { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
-    .res-badge { display: inline-block; font-size: 12.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; }
-    .res-status { font-size: 12.5px; color: var(--muted); }
-    .res-link { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; font: inherit; font-size: 12.5px; cursor: pointer; }
-    .res-link:hover { color: var(--accent); }
-    dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--text); padding: 22px; width: min(410px, 92vw); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28); }
-    dialog::backdrop { background: rgba(0, 0, 0, 0.48); }
-    .dlg-heading { margin: 0 0 4px; font-size: 1.15rem; }
-    .dlg-item-name { margin: 0 0 14px; font-size: 14px; color: var(--muted); }
-    .dlg-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin: 12px 0; }
-    .dlg-field input { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
-    .dlg-check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; margin: 14px 0 8px; cursor: pointer; }
-    .dlg-check input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-    .dlg-hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
-    .dlg-err { margin: 8px 0 0; font-size: 13px; color: var(--danger); }
-    .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-    .dlg-actions button, .btn-link-primary { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
-    .dlg-actions button.primary, .btn-link-primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 500; }
-    .dlg-actions button:disabled { opacity: 0.55; cursor: default; }
-    .empty, .muted { color: var(--muted); font-size: 14px; }
+  return `<style>
+    .sumi-collection {
+      --col-bg: var(--background, var(--bg, Canvas));
+      --col-surface: var(--card-bg, var(--surface, var(--col-bg)));
+      --col-text: var(--text, inherit);
+      --col-muted: var(--muted, color-mix(in srgb, currentColor 72%, transparent));
+      --col-line: var(--card-border, var(--line, color-mix(in srgb, currentColor 16%, transparent)));
+      --col-accent: var(--link, var(--accent, ${accent}));
+      --col-button-text: ${accentButtonText(accent)};
+      --col-danger: var(--danger, #c83932);
+      padding-block: 1.5rem;
+    }
+    @supports (color: contrast-color(red)) {
+      .sumi-collection { --col-button-text: contrast-color(var(--col-accent)); }
+    }
+    .sumi-collection * { box-sizing: border-box; }
+    .sumi-collection .col-heading { margin-bottom: 1.5rem; }
+    .sumi-collection .desc { color: var(--col-muted); margin: 0; }
+    .sumi-collection .col-group[hidden], .sumi-collection .col-item[hidden], .sumi-collection [hidden] { display: none !important; }
+    .sumi-collection .group-heading { margin: 28px 0 12px; font-size: 1.05rem; color: var(--col-muted); font-weight: 600; }
+    .sumi-collection .col-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 16px; }
+    .sumi-collection .col-list { display: flex; flex-direction: column; gap: 12px; }
+    .sumi-collection .col-item { background: var(--col-surface); border: 1px solid var(--col-line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; transition: opacity 0.2s ease; }
+    .sumi-collection .col-list .col-item { flex-direction: row; align-items: center; }
+    .sumi-collection .col-item.is-reserved { opacity: 0.62; }
+    .sumi-collection .col-img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; }
+    .sumi-collection .col-list .col-img { width: 88px; height: 88px; aspect-ratio: 1; flex-shrink: 0; }
+    .sumi-collection .col-body { padding: 14px 16px; flex: 1; display: flex; flex-direction: column; }
+    .sumi-collection .col-body h3 { margin: 0 0 6px; font-size: 1rem; }
+    .sumi-collection .col-body h3 a { color: var(--col-text); text-decoration: none; }
+    .sumi-collection .col-body h3 a:hover { color: var(--col-accent); }
+    .sumi-collection .col-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--col-muted); }
+    .sumi-collection .col-notes { margin-top: 8px; font-size: 14px; color: var(--col-text); }
+    .sumi-collection .col-actions { margin-top: auto; padding-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+    .sumi-collection .res-btn { background: var(--col-accent); color: var(--col-button-text); border: 0; border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+    .sumi-collection .res-badge { display: inline-block; font-size: 12.5px; color: var(--col-muted); border: 1px solid var(--col-line); border-radius: 999px; padding: 2px 10px; }
+    .sumi-collection .res-status { font-size: 12.5px; color: var(--col-muted); }
+    .sumi-collection .res-link { background: none; border: 0; padding: 0; color: var(--col-muted); text-decoration: underline; font: inherit; font-size: 12.5px; cursor: pointer; }
+    .sumi-collection .res-link:hover { color: var(--col-accent); }
+    .sumi-collection dialog { border: 1px solid var(--col-line); border-radius: 14px; background: var(--col-surface); color: var(--col-text); padding: 22px; width: min(410px, 92vw); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28); }
+    .sumi-collection dialog::backdrop { background: rgba(0, 0, 0, 0.48); }
+    .sumi-collection .dlg-heading { margin: 0 0 4px; font-size: 1.15rem; }
+    .sumi-collection .dlg-item-name { margin: 0 0 14px; font-size: 14px; color: var(--col-muted); }
+    .sumi-collection .dlg-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin: 12px 0; }
+    .sumi-collection .dlg-field input { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--col-line); background: var(--col-bg); color: var(--col-text); font: inherit; }
+    .sumi-collection .dlg-check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; margin: 14px 0 8px; cursor: pointer; }
+    .sumi-collection .dlg-check input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--col-accent); }
+    .sumi-collection .dlg-hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+    .sumi-collection .dlg-err { margin: 8px 0 0; font-size: 13px; color: var(--col-danger); }
+    .sumi-collection .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+    .sumi-collection .dlg-actions button, .sumi-collection .btn-link-primary { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--col-line); background: transparent; color: var(--col-text); font: inherit; font-size: 13.5px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
+    .sumi-collection .dlg-actions button.primary, .sumi-collection .btn-link-primary { background: var(--col-accent); color: var(--col-button-text); border-color: transparent; font-weight: 500; }
+    .sumi-collection .dlg-actions button:disabled { opacity: 0.55; cursor: default; }
+    .sumi-collection .empty, .sumi-collection .muted { color: var(--col-muted); font-size: 14px; }
   </style>
-</head>
-<body>
-  <div class="wrap">
-    <header>
-      <a class="back" href="/">&larr; ${escapeHtml(site.title)}</a>
-      <h1>${escapeHtml(col.title)}</h1>
+  <section class="sumi-collection">
+    <div class="col-heading">
+      <h1 class="page-title">${escapeHtml(col.title)}</h1>
       ${col.description ? `<p class="desc">${escapeHtml(col.description)}</p>` : ""}
-    </header>
+    </div>
     ${bodyHtml}
-  </div>
-  ${reserveScript}
-</body>
-</html>`;
+    ${reserveScript}
+  </section>`;
 }

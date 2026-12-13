@@ -334,10 +334,13 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
         }
       }
     }
-    // Public wishlist page inline script must also parse cleanly.
-    for (const match of pubHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)) {
-      const body = match[1]?.trim();
-      if (body) {
+    // The themed wishlist includes navigation JSON alongside the reservation script.
+    for (const match of pubHtml.matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi)) {
+      const body = match[2]?.trim();
+      if (!body) continue;
+      if (/type=["']application\/json["']/i.test(match[1] ?? "")) {
+        expect(() => JSON.parse(body), "invalid JSON on /wishlist/").not.toThrow();
+      } else {
         expect(() => new Function(body), "invalid inline script on /wishlist/").not.toThrow();
       }
     }

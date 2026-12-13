@@ -779,7 +779,7 @@ export async function renderOptionalThemeTemplate(
  */
 export async function renderThemePublicLiquidPage(
   theme: ResolvedTheme,
-  fileKey: string,
+  template: string | { html: string },
   context: {
     site: SiteSettings;
     meta: RenderPageMeta;
@@ -787,17 +787,7 @@ export async function renderThemePublicLiquidPage(
     [key: string]: unknown;
   }
 ): Promise<string> {
-  const source = theme.files[fileKey];
-  if (source === undefined) {
-    throw new Error(`Theme public template missing: ${fileKey}`);
-  }
   const cached = getEngine(theme);
-  let parsed = cached.parsed.get(fileKey);
-  if (!parsed) {
-    parsed = cached.liquid.parse(source, fileKey);
-    cached.parsed.set(fileKey, parsed);
-  }
-
   const now = {
     year: new Date().getUTCFullYear(),
     iso: new Date().toISOString(),
@@ -827,7 +817,20 @@ export async function renderThemePublicLiquidPage(
     now,
   };
 
-  const rendered = (await cached.liquid.render(parsed, scope)) as string;
+  // Generated HTML contains user content. Only parse trusted theme files as Liquid.
+  let rendered: string;
+  if (typeof template === "string") {
+    const source = theme.files[template];
+    if (source === undefined) throw new Error(`Theme public template missing: ${template}`);
+    let parsed = cached.parsed.get(template);
+    if (!parsed) {
+      parsed = cached.liquid.parse(source, template);
+      cached.parsed.set(template, parsed);
+    }
+    rendered = (await cached.liquid.render(parsed, scope)) as string;
+  } else {
+    rendered = template.html;
+  }
   if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(rendered)) {
     return injectSiteAvatarIcons(rendered, context.site.avatar);
   }
