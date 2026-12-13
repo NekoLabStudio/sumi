@@ -83,7 +83,6 @@ import {
   handleGetSiteApi,
   handleHealth,
   handleImportApi,
-  handleImportMediaApi,
   handleListJobsApi,
   handleListPostsApi,
   handleListThemesApi,
@@ -287,7 +286,10 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
         pathname.startsWith("/pds/oauth/");
       if (isSensitive) {
         if (!res.headers.has("x-frame-options")) res.headers.set("x-frame-options", "DENY");
-        res.headers.set("referrer-policy", "no-referrer");
+        // Native form POSTs under no-referrer can send Origin: null, which fails
+        // session validation. Keep form origins local and suppress referrers on redirects.
+        const html = res.headers.get("content-type")?.startsWith("text/html");
+        res.headers.set("referrer-policy", html && res.status === 200 ? "same-origin" : "no-referrer");
         if (!res.headers.has("cache-control")) res.headers.set("cache-control", "no-store");
         if (!res.headers.has("content-security-policy")) {
           res.headers.set("content-security-policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
@@ -494,7 +496,6 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
   app.post("/api/v1/preview", requireAuth("create"), handlePreviewMarkdownApi);
   app.get("/api/v1/export", requireAuth("admin"), handleExportApi);
   app.get("/api/v1/export.zip", requireAuth("admin"), handleExportZipApi);
-  app.put("/api/v1/import/media", requireAuth("admin"), handleImportMediaApi);
   app.post("/api/v1/import", requireAuth("admin"), handleImportApi);
 
   // Site-branded web admin & guided onboarding

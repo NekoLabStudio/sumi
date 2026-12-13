@@ -20,7 +20,7 @@ import { hashPassword, validatePassword, validateUsername } from "./auth/passwor
 import { createInterface } from "node:readline/promises";
 import { getSiteSettings } from "./db/site.js";
 import { buildSiteExportZip } from "./content/site-export.js";
-import { importV2Bundle, type ImportFileEntry } from "./content/import-v2.js";
+import { importSiteBundle, type ImportFileEntry } from "./content/import.js";
 import { cmdMcp } from "./cli/mcp.js";
 import { writeDeployConfigWithoutR2 } from "./cli/deploy.js";
 import { cmdMigrate, cmdUpdate } from "./cli/update.js";
@@ -102,7 +102,7 @@ Server & local administration:
   sumi deploy [--bucket sumi-media] [--no-r2]
   sumi update [binary|worker] [--check] [--data-dir ./data] [--site <alias>] [--account-id ... --worker-name ... --cf-token ...]
   sumi migrate [--data-dir ./data]
-  sumi import <v2-site-dir> [--data-dir ./data]
+  sumi import <unzipped-export-dir> [--data-dir ./data]
   sumi export <backup.zip> [--data-dir ./data]
   sumi token create [--name "Inkstead"] [--data-dir ./data]
   sumi auth recover [--data-dir ./data] [--site-url https://...]
@@ -270,6 +270,7 @@ async function cmdImport(sourceDir: string, flags: Record<string, string | boole
   const dataDir = resolve(getStringFlag(flags, "data-dir", "SUMI_DATA_DIR") ?? "./data");
   const root = resolve(sourceDir);
   const relPaths = await walkFiles(root, root);
+  if (!relPaths.includes("sumi.json")) throw new Error("Choose an unzipped Sumi v3 export containing sumi.json.");
   const files: ImportFileEntry[] = [];
 
   for (const rel of relPaths) {
@@ -286,18 +287,7 @@ async function cmdImport(sourceDir: string, flags: Record<string, string | boole
         content: await readFile(join(root, rel), "utf8"),
         encoding: "utf8",
       });
-    } else if (
-      rel.startsWith("content/media/") ||
-      rel.startsWith("static/media/") ||
-      rel.startsWith("media/")
-    ) {
-      const buf = await readFile(join(root, rel));
-      files.push({
-        path: rel,
-        content: buf.toString("base64"),
-        encoding: "base64",
-      });
-    } else if (rel.startsWith("themes/")) {
+    } else if (rel.startsWith("content/media/") || rel.startsWith("themes/")) {
       const buf = await readFile(join(root, rel));
       files.push({
         path: rel,
@@ -314,7 +304,7 @@ async function cmdImport(sourceDir: string, flags: Record<string, string | boole
   });
   try {
     await runMigrations(handle.runtime.db);
-    const summary = await importV2Bundle(handle.runtime, { files }, "http://localhost:3000");
+    const summary = await importSiteBundle(handle.runtime, { files }, "http://localhost:3000");
     console.log(
       `Imported ${summary.importedPosts} posts, ${summary.importedPages} pages, ${summary.importedCollections} lists (${summary.importedCollectionItems} items), ${summary.importedMedia} media files, ${summary.importedThemes} custom themes (${summary.skippedPosts} skipped).`
     );
@@ -518,7 +508,7 @@ async function main(): Promise<void> {
   }
   if (command === "import") {
     if (!sub) {
-      console.error("Usage: sumi import <v2-site-dir> [--data-dir ./data]");
+      console.error("Usage: sumi import <unzipped-export-dir> [--data-dir ./data]");
       process.exit(1);
     }
     await cmdImport(sub, flags);

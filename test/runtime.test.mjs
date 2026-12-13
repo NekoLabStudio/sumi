@@ -4,7 +4,6 @@
 // runtime.js and runs this), or standalone via `npm test` once runtime.js exists.
 // Exits non-zero on the first failed assertion.
 
-import { IMPORT_V2_SCRIPT } from "../src/admin/import-v2.ts";
 import { JSDOM } from "jsdom";
 import { SUMI_RUNTIME_JS as runtimeSource } from "../src/render/sumi-runtime.ts";
 
@@ -44,51 +43,7 @@ function setup(html, routes) {
   return { window, document: window.document, calls };
 }
 
-async function testFolderImport() {
-  console.log("admin: folder imports");
-  const { window } = new JSDOM('<input id="st-v2-dir"><button id="st-import-btn"></button><span id="st-import-msg"></span>',
-    { runScripts: "outside-only" });
-  const input = window.document.getElementById("st-v2-dir");
-  const button = window.document.getElementById("st-import-btn");
-  const msg = window.document.getElementById("st-import-msg");
-  function file(path, data) {
-    const f = new File([data], path.split("/").pop());
-    return Object.assign(f, { webkitRelativePath: "blog/" + path });
-  }
-  const photo = file("content/media/photo.jpg", "picture");
-  const files = [file("sumi.json", JSON.stringify({ site: { title: "Blog", url: "https://old.test" } })),
-    photo, file("content/media/.DS_Store", "skip"), file(".env", "skip"), file("content/collections/books/a.md", "item"),
-    ...Array.from({ length: 27 }, (_, i) => file("content/posts/post-" + i + ".md", "Hello"))];
-  Object.defineProperty(input, "files", { value: files });
-  const batches = [];
-  let interrupted = true;
-  window.sumiToast = () => {};
-  window.fetch = async (url, options) => {
-    if (options.method === "PUT") {
-      check("uploads a File directly", options.body === photo && url.endsWith(encodeURIComponent(photo.webkitRelativePath.slice(5))));
-      if (interrupted) return new Response("Server error", { status: 500 });
-      return Response.json({ result: "stored" });
-    }
-    batches.push(JSON.parse(options.body).files);
-    return Response.json({ siteUpdated: true });
-  };
-  window.eval(IMPORT_V2_SCRIPT);
-  button.click();
-  await tick();
-  check("shows the failed file and HTTP status", msg.textContent.includes("photo.jpg") && msg.textContent.includes("500"));
-  check("can retry before publishing content", !button.disabled && !input.disabled && !batches.length);
-  interrupted = false;
-  button.click();
-  await tick();
-  check("batches text only", batches.length === 2 && batches.flat().length === 29 && batches.every(batch => batch.length <= 25));
-  check("applies settings once without replacing the domain", batches[0][0].path === "sumi.json" && !batches[0][0].content.includes("old.test"));
-  check("includes list items", batches.flat().some(entry => entry.path === "content/collections/books/a.md"));
-  check("reports completion", msg.textContent.includes("Media files checked: 1"));
-  window.close();
-}
-
 async function run() {
-  await testFolderImport();
   await testApplyActions();
   await testApplyRemove();
   await testMorphPreservesFocus();

@@ -1,4 +1,3 @@
-import { IMPORT_V2_SCRIPT } from "./import-v2.js";
 import type { AppContext } from "../core/context.js";
 import {
   deriveDefaultActivityPubHandle,
@@ -2239,7 +2238,7 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
   );
 }
 
-// --- 7. Settings, Passkeys, Tokens, Backup & v2 Import (/admin/settings) ---
+// --- 7. Settings, Passkeys, Tokens & Backups (/admin/settings) ---
 
 export async function handleAdminSettings(c: AppContext): Promise<Response> {
   const ctx = await requireAdminPage(c);
@@ -2410,7 +2409,7 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
       <button type="button" class="is-active" data-settings-tab="general">General</button>
       <button type="button" data-settings-tab="security">Security</button>
       <button type="button" data-settings-tab="apps">Connected apps</button>
-      <button type="button" data-settings-tab="backups">Backups &amp; import</button>
+      <button type="button" data-settings-tab="backups">Backups</button>
       <button type="button" data-settings-tab="updates">Updates</button>
     </nav>
 
@@ -2815,16 +2814,6 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
           </details>
         </div>
       </div>
-
-      <div id="import" style="border-top:1px solid var(--line);padding-top:16px">
-        <label for="st-v2-dir">Import from a Sumi v2 site folder</label>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-          <input id="st-v2-dir" type="file" webkitdirectory directory multiple style="max-width:340px;padding:6px">
-          <button type="button" class="btn" id="st-import-btn">Import folder</button>
-          <span id="st-import-msg" class="muted" role="status"></span>
-        </div>
-        <div class="hint">Select the folder containing sumi.json and content/. Media uploads one file at a time. You can retry an interrupted import. Existing post addresses are skipped and matching list items are updated.</div>
-      </div>
     </section>
     </div>
 
@@ -2879,7 +2868,6 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
         security: 'security',
         apps: 'apps',
         backups: 'backups',
-        import: 'backups',
         updates: 'updates'
       };
       function activateSettingsTab(tabName, updateHash) {
@@ -3507,7 +3495,6 @@ export async function handleAdminSettings(c: AppContext): Promise<Response> {
       });
     }
 
-    ${IMPORT_V2_SCRIPT}
   `;
 
   return c.html(

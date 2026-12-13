@@ -27,10 +27,6 @@ docker compose pull
 docker compose up -d
 ```
 
-## Moving from Sumi v2
-
-Sumi v2 sites use a static Git workflow instead of a live SQLite backend. Start a fresh v3 site and import your v2 folder following the [Migrating from Sumi v2](../extras/migrating-from-v2.md) guide.
-
 ## Versions
 
 <!-- newest-first -->

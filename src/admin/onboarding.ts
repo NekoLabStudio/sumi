@@ -97,7 +97,6 @@ export async function handleAdminOnboarding(c: AppContext): Promise<Response> {
             <label for="ob-description">About (optional)</label>
             <input id="ob-description" name="description" type="text" value="${escapeHtml(site.description ?? "")}" placeholder="Notes, essays and photographs.">
           </div>
-          <p class="hint" style="margin-top:16px">Moving from Sumi v2? <a href="/admin/settings#import">Import an existing site</a>.</p>
         </section>
 
         <!-- Step 2: Theme & accent -->

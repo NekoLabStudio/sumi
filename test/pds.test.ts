@@ -333,6 +333,7 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       { headers: { cookie } }
     );
     expect(getAuthRes.status).toBe(200);
+    expect(getAuthRes.headers.get("referrer-policy")).toBe("same-origin");
     const csrfMatch = /name="csrf_token"\s+value="([^"]+)"/.exec(await getAuthRes.text());
     expect(csrfMatch?.[1]).toBeTruthy();
 

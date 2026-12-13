@@ -54,7 +54,6 @@ Full guides live in `docs/` and publish to [oss.nekolab.studio/sumi](https://oss
 - [Bluesky (ATProto PDS)](docs/social/bluesky.md)
 - [Cross-posting and Webmentions](docs/social/syndication.md)
 - [Security, sign-in and recovery](docs/extras/security.md)
-- [Migrating from Sumi v2](docs/extras/migrating-from-v2.md)
 
 ## Development
 

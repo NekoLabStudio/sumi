@@ -551,7 +551,6 @@ def docs_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
             "Extras",
             [
                 ("extras/security", "extras/security.md"),
-                ("extras/migrating-from-v2", "extras/migrating-from-v2.md"),
                 ("extras/app-connection", "extras/app-connection.md"),
                 ("extras/collections", "extras/collections.md"),
                 ("extras/webmentions", "extras/webmentions.md"),

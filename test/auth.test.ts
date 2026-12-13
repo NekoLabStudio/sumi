@@ -46,26 +46,28 @@ describe("IndieAuth PKCE flow and site-branded admin", () => {
       { headers: { cookie } }
     );
     expect(getAuthz1.status).toBe(200);
+    expect(getAuthz1.headers.get("referrer-policy")).toBe("same-origin");
     const csrf1 = extractCsrf(await getAuthz1.text());
 
-    const authzRes = await h.request("/auth/authorize", {
-      method: "POST",
-      headers: {
-        cookie,
-        origin: "https://example.test",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        csrf_token: csrf1,
-        client_id: "https://quill.p3k.io/",
-        redirect_uri: "https://quill.p3k.io/auth/callback",
-        state: "xyz123",
-        code_challenge: challenge,
-        scope: "create update",
-        decision: "approve",
-      }),
+    const form = new URLSearchParams({
+      csrf_token: csrf1,
+      client_id: "https://quill.p3k.io/",
+      redirect_uri: "https://quill.p3k.io/auth/callback",
+      state: "xyz123",
+      code_challenge: challenge,
+      scope: "create update",
+      decision: "approve",
     });
+    const approve = (origin: string) => h.request("/auth/authorize", {
+      method: "POST",
+      headers: { cookie, origin, "content-type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    expect((await approve("null")).status).toBe(401);
+    expect((await approve("https://other.test")).status).toBe(401);
+    const authzRes = await approve("https://example.test");
     expect(authzRes.status).toBe(302);
+    expect(authzRes.headers.get("referrer-policy")).toBe("no-referrer");
     const redirect = new URL(authzRes.headers.get("location")!);
     expect(redirect.searchParams.get("state")).toBe("xyz123");
     const code = redirect.searchParams.get("code");

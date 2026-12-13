@@ -26,11 +26,13 @@ export interface ImportFileEntry {
   contentType?: string;
 }
 
-export interface ImportV2Payload {
+export class InvalidSiteExport extends Error {}
+
+export interface SiteImportPayload {
   files: ImportFileEntry[];
 }
 
-export interface ImportV2Summary {
+export interface SiteImportSummary {
   siteUpdated: boolean;
   importedPosts: number;
   importedPages: number;
@@ -128,15 +130,15 @@ function parseSyndicationMap(val: unknown): Record<string, SyndicationEntry> {
   return result;
 }
 
-export function importMediaKey(path: string): string | null {
-  const match = /^(?:(?:content|static)\/)?media\/(.+)$/.exec(path.replace(/^\/+/, ""));
+function importMediaKey(path: string): string | null {
+  const match = /^content\/media\/(.+)$/.exec(path.replace(/^\/+/, ""));
   const name = match?.[1];
   if (!name || /[\\\0?#]/.test(name) || name.includes("..") || isBlockedMediaFilename(name)) return null;
   if (name.split("/").some(part => !part || part === ".")) return null;
   return `media/${name}`;
 }
 
-export async function storeImportedMedia(
+async function storeImportedMedia(
   runtime: SumiRuntime,
   key: string,
   bytes: Uint8Array,
@@ -165,17 +167,17 @@ export async function storeImportedMedia(
 function importDate(value: unknown): string | null {
   const raw = frontmatterString(value);
   if (!raw) return null;
-  // v2 interpreted timestamps without an offset as UTC, independent of the host.
+  // Treat timestamps without an offset as UTC on every host.
   const iso = raw.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
   const date = new Date(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(iso) ? iso + "Z" : iso);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
-export async function importV2Bundle(
+export async function importSiteBundle(
   runtime: SumiRuntime,
-  payload: ImportV2Payload,
+  payload: SiteImportPayload,
   fallbackOrigin: string
-): Promise<ImportV2Summary> {
+): Promise<SiteImportSummary> {
   let siteUpdated = false;
   let importedPosts = 0;
   let importedPages = 0;
@@ -184,58 +186,54 @@ export async function importV2Bundle(
   let importedCollections = 0;
   let importedCollectionItems = 0;
 
-  // 1. Apply sumi.json first if present (handles both v2 and v3 shapes)
+  // A partial API bundle can omit settings. Validate any supplied settings before writing files.
   const configFile = payload.files.find((f) => f.path.replace(/^\/+/, "") === "sumi.json");
   let rawCollectionsConfig: Record<string, unknown> = {};
   if (configFile) {
+    let siteBlock: Record<string, unknown>;
     try {
-      const raw = JSON.parse(configFile.content) as Record<string, unknown>;
-      if (raw.collections && typeof raw.collections === "object" && !Array.isArray(raw.collections)) {
-        rawCollectionsConfig = raw.collections as Record<string, unknown>;
-      }
-      const siteBlock = (raw.site && typeof raw.site === "object" ? raw.site : raw) as Record<string, unknown>;
-      const perPage = (raw.pagination as { postsPerPage?: unknown })?.postsPerPage ?? siteBlock.postsPerPage;
-      const feedLimit = (raw.feeds as { limit?: unknown })?.limit ?? siteBlock.feedLimit;
-      const categories = (raw.inkstead as { categories?: unknown })?.categories ?? siteBlock.categories;
-      const avatar = frontmatterString(siteBlock.avatar);
-      await updateSiteSettings(
-        runtime.db,
-        {
-          title: typeof siteBlock.title === "string" ? siteBlock.title : undefined,
-          url: typeof siteBlock.url === "string" ? siteBlock.url : undefined,
-          author: typeof siteBlock.author === "string" ? siteBlock.author : undefined,
-          description:
-            typeof siteBlock.description === "string"
-              ? siteBlock.description
-              : typeof siteBlock.bio === "string"
-                ? siteBlock.bio
-                : undefined,
-          lang: typeof siteBlock.lang === "string" ? siteBlock.lang : undefined,
-          timezone: typeof siteBlock.timezone === "string" ? siteBlock.timezone : undefined,
-          avatar: avatar ? safeHttpUrl(avatar) ?? (sanitizeReturnTo(avatar, "") || undefined) : undefined,
-          postsPerPage: typeof perPage === "number" && Number.isInteger(perPage) ? perPage : undefined,
-          feedLimit: typeof feedLimit === "number" ? feedLimit : undefined,
-          categories: Array.isArray(categories) ? normalizeStringArray(categories) : undefined,
-          urlStyle:
-            siteBlock.urlStyle === "slug" || siteBlock.urlStyle === "dated"
-              ? siteBlock.urlStyle
-              : undefined,
-          navigation: Array.isArray(siteBlock.navigation)
-            ? (siteBlock.navigation as { name: string; url: string }[])
-            : undefined,
-          social: Array.isArray(siteBlock.social)
-            ? (siteBlock.social as { name: string; url: string; relMe?: boolean }[])
-            : undefined,
-        },
-        fallbackOrigin
-      );
-      siteUpdated = true;
+      siteBlock = JSON.parse(configFile.content);
     } catch {
-      // ignore malformed sumi.json
+      throw new InvalidSiteExport("Invalid JSON in sumi.json.");
     }
+    if (!siteBlock || typeof siteBlock !== "object" || Array.isArray(siteBlock) || "site" in siteBlock) {
+      throw new InvalidSiteExport("Expected a Sumi v3 export.");
+    }
+    if (siteBlock.collections && typeof siteBlock.collections === "object" && !Array.isArray(siteBlock.collections)) {
+      rawCollectionsConfig = siteBlock.collections as Record<string, unknown>;
+    }
+    const { postsPerPage, feedLimit, categories } = siteBlock;
+    const avatar = frontmatterString(siteBlock.avatar);
+    await updateSiteSettings(
+      runtime.db,
+      {
+        title: typeof siteBlock.title === "string" ? siteBlock.title : undefined,
+        url: typeof siteBlock.url === "string" ? siteBlock.url : undefined,
+        author: typeof siteBlock.author === "string" ? siteBlock.author : undefined,
+        description: typeof siteBlock.description === "string" ? siteBlock.description : undefined,
+        lang: typeof siteBlock.lang === "string" ? siteBlock.lang : undefined,
+        timezone: typeof siteBlock.timezone === "string" ? siteBlock.timezone : undefined,
+        avatar: avatar ? safeHttpUrl(avatar) ?? (sanitizeReturnTo(avatar, "") || undefined) : undefined,
+        postsPerPage: typeof postsPerPage === "number" && Number.isInteger(postsPerPage) ? postsPerPage : undefined,
+        feedLimit: typeof feedLimit === "number" ? feedLimit : undefined,
+        categories: Array.isArray(categories) ? normalizeStringArray(categories) : undefined,
+        urlStyle:
+          siteBlock.urlStyle === "slug" || siteBlock.urlStyle === "dated"
+            ? siteBlock.urlStyle
+            : undefined,
+        navigation: Array.isArray(siteBlock.navigation)
+          ? (siteBlock.navigation as { name: string; url: string }[])
+          : undefined,
+        social: Array.isArray(siteBlock.social)
+          ? (siteBlock.social as { name: string; url: string; relMe?: boolean }[])
+          : undefined,
+      },
+      fallbackOrigin
+    );
+    siteUpdated = true;
   }
 
-  // 2. CLI and JSON imports use the same validation and storage as folder uploads.
+  // Media in an unzipped site export lives under content/media/.
   if (runtime.media) {
     for (const file of payload.files) {
       const path = importMediaKey(file.path);
@@ -248,7 +246,7 @@ export async function importV2Bundle(
 
   const site = await getSiteSettings(runtime.db, fallbackOrigin);
 
-  // 3. Import Markdown posts, pages and replies
+  // Import Markdown posts, pages and replies
   for (const file of payload.files) {
     const clean = file.path.replace(/^\/+/, "");
     const isPost = clean.startsWith("content/posts/") && clean.endsWith(".md");
@@ -295,26 +293,14 @@ export async function importV2Bundle(
       skippedPosts++;
       continue;
     }
-    const updated = importDate(meta.lastmod ?? meta.updated_at ?? meta.updated) ?? publishedAt;
+    const updated = importDate(meta.lastmod) ?? publishedAt;
 
     const status =
-      meta.draft === true || meta.status === "draft"
+      meta.status === "draft"
         ? "draft"
         : meta.status === "scheduled"
           ? "scheduled"
           : "published";
-
-    // v2 also accepted the singular `category` and `video`, and one `alt` for the post's photos
-    const singleCategory = frontmatterString(meta.category);
-    const categories = [
-      ...(singleCategory ? [singleCategory] : []),
-      ...normalizeStringArray(meta.categories),
-      ...normalizeStringArray(meta.tags),
-    ];
-    const uniqueCategories = Array.from(new Set(categories));
-    const postAlt = frontmatterString(meta.alt) ?? undefined;
-    const videos = toVideoItems(meta.videos);
-    const singleVideo = frontmatterString(meta.video);
 
     await createPost(
       runtime.db,
@@ -326,9 +312,9 @@ export async function importV2Bundle(
         markdown: body,
         status,
         publishedAt,
-        categories: uniqueCategories,
-        photos: toPhotoItems(meta.photos).map((photo) => ({ ...photo, alt: photo.alt ?? postAlt })),
-        videos: videos.length > 0 ? videos : singleVideo ? [{ url: singleVideo }] : [],
+        categories: normalizeStringArray(meta.categories),
+        photos: toPhotoItems(meta.photos),
+        videos: toVideoItems(meta.videos),
         poster: typeof meta.poster === "string" ? meta.poster : null,
         inReplyTo,
         replyTarget: replyTarget ?? undefined,
@@ -343,7 +329,7 @@ export async function importV2Bundle(
     else importedPosts++;
   }
 
-  // 4. Import Collections (Lists) from sumi.json and content/collections/<name>/*.md
+  // Import Collections (Lists) from sumi.json and content/collections/<name>/*.md
   const knownCollections = new Set<string>();
   for (const [rawName, rawCfg] of Object.entries(rawCollectionsConfig)) {
     if (!rawCfg || typeof rawCfg !== "object" || Array.isArray(rawCfg)) continue;
@@ -427,7 +413,7 @@ export async function importV2Bundle(
 
     const { meta, body } = parseFrontmatter(file.content);
     const title = frontmatterString(meta.title) ?? fileSlug;
-    const status = meta.draft === true || meta.status === "draft" ? "draft" : "published";
+    const status = meta.status === "draft" ? "draft" : "published";
     const fields: Record<string, CollectionFieldValue> = {};
     for (const [k, v] of Object.entries(meta)) {
       if (RESERVED_COLLECTION_ITEM_KEYS.has(k)) continue;
@@ -450,7 +436,7 @@ export async function importV2Bundle(
 
   let importedThemes = 0;
 
-  // 5. Import custom themes under themes/<id>/... when media storage is configured
+  // Import custom themes under themes/<id>/... when media storage is configured
   if (runtime.media) {
     const groupedThemes = new Map<string, { manifest: Partial<ThemeManifest>; files: Record<string, string> }>();
     for (const file of payload.files) {

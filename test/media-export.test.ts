@@ -87,7 +87,7 @@ function makeSolidPng(width: number, height: number): Uint8Array {
   return png;
 }
 
-describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
+describe("Media pipeline, video streaming, ZIP backup and site import", () => {
   let h!: TestHarness;
   let token = "";
 
@@ -205,25 +205,39 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     });
   });
 
-  it("imports individual v2 files at their original paths and safely retries interrupted uploads", async () => {
-    const cookie = await h.createSessionCookie();
-    const upload = (path: string, body = "picture") => h.request("/api/v1/import/media?path=" + encodeURIComponent(path), {
-      method: "PUT", headers: { origin: "https://example.test", cookie, "content-type": "image/jpeg" }, body,
+  it("rejects legacy site folders before writing settings, posts or media", async () => {
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const result = await h.request("/api/v1/import", {
+      method: "POST", headers,
+      body: JSON.stringify({ files: [
+        { path: "content/posts/legacy.md", content: "Old" },
+        { path: "content/media/legacy.jpg", content: "photo" },
+        { path: "sumi.json", content: JSON.stringify({ site: { title: "Old" } }) },
+      ] }),
     });
-    const path = "content/media/2020/old photo.jpg";
-    expect((await h.request("/api/v1/import/media?path=media/photo.jpg", { method: "PUT" })).status).toBe(401);
-    expect((await upload("content/media/../oops.jpg")).status).toBe(400);
-    expect((await upload("media/unsafe.jpg", "<html>not a photo</html>")).status).toBe(415);
-    expect(await (await upload(path)).json()).toEqual({ result: "stored" });
-    expect(await (await upload(path)).json()).toEqual({ result: "unchanged" });
-    expect((await upload(path, "different")).status).toBe(409);
-    const served = await h.request("/media/2020/old%20photo.jpg");
+    expect(result.status).toBe(400);
+    expect(await result.json()).toMatchObject({ error: "invalid_export" });
+    expect(await (await h.request("/api/v1/site", { headers })).json()).toMatchObject({ title: "Test Journal" });
+    expect(await h.queryDb("SELECT id FROM posts")).toHaveLength(0);
+    expect(await h.queryDb("SELECT id FROM media")).toHaveLength(0);
+    expect((await h.request("/api/v1/import/media?path=media/photo.jpg", { method: "PUT", headers })).status).toBe(404);
+  });
+
+  it("checks imported media paths and content and preserves existing files on retry", async () => {
+    const upload = async (path: string, content = "picture") => (await h.request("/api/v1/import", {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ files: [{ path, content }] }),
+    })).json();
+    const path = "content/media/2020/photo.jpg";
+    expect(await upload("content/media/../oops.jpg")).toMatchObject({ importedMedia: 0 });
+    expect(await upload("content/media/unsafe.jpg", "<html>not a photo</html>")).toMatchObject({ importedMedia: 0 });
+    expect(await upload(path)).toMatchObject({ importedMedia: 1 });
+    expect(await upload(path)).toMatchObject({ importedMedia: 0 });
+    expect(await upload(path, "different")).toMatchObject({ importedMedia: 0 });
+    const served = await h.request("/media/2020/photo.jpg");
     expect(new TextDecoder().decode(await served.arrayBuffer())).toBe("picture");
-    await h.deleteMedia("media/2020/old photo.jpg");
-    expect(await (await upload(path)).json()).toEqual({ result: "stored" });
-    expect((await h.request("/media/2020/old%20photo.jpg")).status).toBe(200);
-    await h.setMediaEnabled(false);
-    expect((await upload(path)).status).toBe(503);
+    await h.deleteMedia("media/2020/photo.jpg");
+    expect(await upload(path)).toMatchObject({ importedMedia: 1 });
   });
 
   it("imports repeated slugs by local calendar day and preserves edit dates on retries", async () => {
@@ -231,8 +245,8 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     const files = [
       { path: "sumi.json", content: JSON.stringify({
-        site: { timezone: "Europe/London", avatar: "/assets/avatar.jpg" },
-        pagination: { postsPerPage: 10 }, feeds: { limit: 1 }, inkstead: { categories: ["Trips"] },
+        timezone: "Europe/London", avatar: "/assets/avatar.jpg",
+        postsPerPage: 10, feedLimit: 1, categories: ["Trips"],
       }) },
       ...["2025-06-01", "2025-06-02"].map((date) => ({
         path: `content/posts/${date}-trip.md`,
@@ -264,7 +278,7 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     expect(feed.items).toHaveLength(1);
   });
 
-  it("exports a full ZIP backup with sumi.json, Markdown and media files, and imports a Sumi v2 site", async () => {
+  it("exports a full ZIP backup with sumi.json, Markdown and media files, and imports a Sumi export", async () => {
     const form = new FormData();
     form.append("file", new File(["sample-binary"], "note.txt", { type: "text/plain" }));
     const upRes = await h.request("/media", {
@@ -297,7 +311,7 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     expect(entries.has(mediaRel)).toBe(true);
     expect(new TextDecoder().decode(entries.get(mediaRel)!)).toBe("sample-binary");
 
-    // Import a v2 site bundle
+    // Import a site bundle
     const importRes = await h.request("/api/v1/import", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -306,25 +320,23 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
           {
             path: "sumi.json",
             content: JSON.stringify({
-              site: {
-                title: "Imported v2 Site",
-                url: "https://example.test",
-                author: "Ivo",
-                description: "Brought over from v2.",
-              },
+              title: "Imported Site",
+              url: "https://example.test",
+              author: "Ivo",
+              description: "Imported from an export.",
             }),
           },
           {
-            path: "content/posts/2025-06-15-first-v2-post.md",
+            path: "content/posts/2025-06-15-first-post.md",
             content: [
               "---",
-              "title: First v2 Post",
+              "title: First Post",
               "date: 2025-06-15T08:30:00Z",
               "categories:",
               "  - Archive",
               "---",
               "",
-              "Written in **Sumi v2**.",
+              "Written in **Sumi**.",
             ].join("\n"),
           },
           {
@@ -333,7 +345,7 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
           },
           {
             path: "content/media/2025/06/cover.txt",
-            content: btoa("v2-media-content"),
+            content: btoa("sample-media-content"),
             encoding: "base64",
             contentType: "text/plain",
           },
@@ -352,17 +364,17 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     expect(summary.importedPages).toBe(1);
     expect(summary.importedMedia).toBe(1);
 
-    const v2PostRes = await h.request("/2025/06/15/first-v2-post/");
-    expect(v2PostRes.status).toBe(200);
-    expect(await v2PostRes.text()).toContain("Written in <strong>Sumi v2</strong>.");
+    const postPage = await h.request("/2025/06/15/first-post/");
+    expect(postPage.status).toBe(200);
+    expect(await postPage.text()).toContain("Written in <strong>Sumi</strong>.");
 
-    const v2PageRes = await h.request("/about/");
-    expect(v2PageRes.status).toBe(200);
-    expect(await v2PageRes.text()).toContain("Hello from the about page.");
+    const aboutPage = await h.request("/about/");
+    expect(aboutPage.status).toBe(200);
+    expect(await aboutPage.text()).toContain("Hello from the about page.");
 
-    const v2MediaRes = await h.request("/media/2025/06/cover.txt");
-    expect(v2MediaRes.status).toBe(200);
-    expect(await v2MediaRes.text()).toBe("v2-media-content");
+    const coverMedia = await h.request("/media/2025/06/cover.txt");
+    expect(coverMedia.status).toBe(200);
+    expect(await coverMedia.text()).toBe("sample-media-content");
     await h.runScheduled(new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString());
     expect((await h.request("/media/2025/06/cover.txt")).status).toBe(200);
   });
@@ -439,33 +451,6 @@ describe("Media pipeline, video streaming, ZIP backup and v2 import", () => {
     expect(futureSummary.prunedMedia).toBe(1);
     expect((await h.request(abandoned.path)).status).toBe(404);
   });
-  it("imports hand-written v2 front matter the way v2 read it", async () => {
-    const res = await h.request("/api/v1/import", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        files: [
-          {
-            path: "content/posts/2025-07-01-colon.md",
-            content: "---\ntitle: Note: a thing\ndate: 2025-07-01\ncategory: Music\nvideo: /media/clip.mp4\n---\n\nBody.",
-          },
-          {
-            path: "content/posts/2025-07-02-bracket.md",
-            content: "---\ntitle: [Draft] ideas, mostly\ndate: 2025-07-02\nalt: A red guitar\nphotos:\n  - /media/guitar.jpg\n---\n\nBody.",
-          },
-        ],
-      }),
-    });
-    expect(res.status).toBe(200);
-    const rows = await h.queryDb<{ title: string; categories_json: string; videos_json: string; photos_json: string }>(
-      "SELECT title, categories_json, videos_json, photos_json FROM posts ORDER BY published_at"
-    );
-    expect(rows.map((r) => r.title)).toEqual(["Note: a thing", "[Draft] ideas, mostly"]);
-    expect(JSON.parse(rows[0]!.categories_json)).toEqual(["Music"]);
-    expect(JSON.parse(rows[0]!.videos_json)).toEqual([expect.objectContaining({ url: "/media/clip.mp4" })]);
-    expect(JSON.parse(rows[1]!.photos_json)).toEqual([expect.objectContaining({ url: "/media/guitar.jpg", alt: "A red guitar" })]);
-  });
-
   it("round-trips awkward titles, replies and list items through export and re-import without duplicates", async () => {
     const auth = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     const awkward = [

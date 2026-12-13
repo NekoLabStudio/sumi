@@ -18,7 +18,7 @@ Run `sumi help` at any time to print this command summary:
 | `sumi deploy` | Deploy to Cloudflare Workers with Wrangler |
 | `sumi update [binary\|worker]` | Update the self-hosted `sumi` binary or a Cloudflare Worker and run pending migrations |
 | `sumi migrate` | Run any pending SQLite database migrations on a local data directory |
-| `sumi import <dir>` | Import a Sumi v2 site directory into your local SQLite data directory |
+| `sumi import <dir>` | Import an unzipped Sumi v3 export into your local SQLite data directory |
 | `sumi export <file.zip>` | Export your site as a portable Markdown and media ZIP archive |
 | `sumi token create` | Mint an admin bearer token from the terminal |
 | `sumi auth recover` | Print a 15-minute single-use browser sign-in link to regain admin access |
@@ -74,7 +74,7 @@ You can also reset your username and password directly in the terminal (add `--d
 sumi auth reset-password --data-dir ./data --disable-2fa
 ```
 
-## Backups and migration
+## Exporting and importing content
 
 Export your entire site (Markdown posts, pages, lists, themes, settings and media files) into a ZIP archive:
 
@@ -82,8 +82,9 @@ Export your entire site (Markdown posts, pages, lists, themes, settings and medi
 sumi export ./backup.zip --data-dir ./data
 ```
 
-Import an existing Sumi v2 site directory (`sumi.json`, `content/posts/`, `content/pages/`, `content/collections/` and media):
+To import the content into a local site, unzip the Sumi v3 export and pass the folder containing `sumi.json` to the CLI. This also applies the exported site address and settings:
 
 ```bash
-sumi import ./my-v2-site --data-dir ./data
+unzip ./backup.zip -d ./export
+sumi import ./export --data-dir ./data
 ```

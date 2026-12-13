@@ -47,7 +47,7 @@ function maxBodyBytesForPath(pathname: string): number {
   if (
     pathname === "/media" ||
     pathname === "/api/v1/media" ||
-    pathname.startsWith("/api/v1/import") ||
+    pathname === "/api/v1/import" ||
     pathname.startsWith("/api/v1/backups") ||
     pathname.startsWith("/api/v1/themes") ||
     pathname.startsWith("/api/v1/migrate") ||

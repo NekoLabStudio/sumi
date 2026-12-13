@@ -7,7 +7,7 @@ function extractCookie(res: Response): string {
   return m ? m[0] : "";
 }
 
-describe("DB-backed syndication, OAuth, styled RSS, v2 collections import and admin Lists/Following", () => {
+describe("DB-backed syndication, OAuth, styled RSS, collections import and admin Lists/Following", () => {
   let h!: TestHarness;
   let token = "";
 
@@ -185,7 +185,7 @@ describe("DB-backed syndication, OAuth, styled RSS, v2 collections import and ad
     expect(() => new Function(feedJs)).not.toThrow();
   });
 
-  it("imports v2 collections, renders /admin/lists and /admin/following, and publishes opt-in /blogroll.opml", async () => {
+  it("imports collections, renders /admin/lists and /admin/following, and publishes opt-in /blogroll.opml", async () => {
     const importRes = await h.request("/api/v1/import", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -194,7 +194,7 @@ describe("DB-backed syndication, OAuth, styled RSS, v2 collections import and ad
           {
             path: "sumi.json",
             content: JSON.stringify({
-              site: { title: "Imported Journal", author: "Ivo" },
+              title: "Imported Journal", author: "Ivo",
               collections: {
                 wishlist: {
                   title: "Wishlist",
