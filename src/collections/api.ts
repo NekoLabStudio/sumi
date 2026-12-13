@@ -1,4 +1,5 @@
 import type { AppContext } from "../core/context.js";
+import { sha256Hex } from "../auth/crypto.js";
 import { claimAuthAttempt } from "../db/auth.js";
 import { getSiteSettings } from "../db/site.js";
 import { clientIp, isSameOriginRequest } from "../auth/middleware.js";
@@ -177,7 +178,27 @@ export async function handlePublicCollectionStatus(c: AppContext): Promise<Respo
   }
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? new URL(c.req.url).origin);
   const items = await listPublicReservationStatus(runtime.db, col.name, Date.now(), site.timezone);
-  return c.json({ collection: col.name, items }, 200, { "cache-control": "no-store" });
+  // Match only the visitor's supplied tokens. Neither tokens nor stored hashes
+  // belong in the public page, a GET URL or the status response.
+  let matches: (string | null)[] | undefined;
+  if (c.req.method === "POST") {
+    if (!isSameOriginRequest(c, true)) return c.json({ error: "forbidden" }, 403);
+    const tokens: unknown = await c.req.json().catch(() => null);
+    if (!Array.isArray(tokens) || tokens.length > 100 ||
+        tokens.some((token) => typeof token !== "string" || token.length > 128)) {
+      return c.json({ error: "invalid_request" }, 400);
+    }
+    const hashes = await Promise.all(tokens.map((token) => sha256Hex(token)));
+    const rows = await runtime.db.query<{ item_slug: string; cancel_token_hash: string }>(
+      `SELECT item_slug, cancel_token_hash FROM collection_reservations
+       WHERE collection_name = ? AND cancel_token_hash IN (SELECT value FROM json_each(?))`,
+      [col.name, JSON.stringify(hashes)]
+    );
+    const byHash = new Map(rows.filter((row) => Object.hasOwn(items, row.item_slug))
+      .map((row) => [row.cancel_token_hash, row.item_slug]));
+    matches = hashes.map((hash) => byHash.get(hash) ?? null);
+  }
+  return c.json({ collection: col.name, items, matches }, 200, { "cache-control": "no-store" });
 }
 
 export async function handlePublicCreateReservation(c: AppContext): Promise<Response> {

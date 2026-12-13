@@ -155,6 +155,16 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     expect(r1Res.status).toBe(201);
     const r1 = (await r1Res.json()) as { id: string; cancelToken: string };
     expect(r1.cancelToken).toBeTruthy();
+    const check = await h.request("/_sumi/collections/wishlist/public-status", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(["expired", r1.cancelToken]),
+    });
+    expect(check.headers.get("cache-control")).toBe("no-store");
+    const status = await check.text();
+    expect(JSON.parse(status).matches).toEqual([null, item1.slug]);
+    expect(status).not.toContain(r1.cancelToken);
+    expect(status).not.toContain("Secret Santa");
 
     // Second reservation on single-quantity item fails with 409
     const r1Dup = await h.request("/_sumi/collections/wishlist/reservations", {

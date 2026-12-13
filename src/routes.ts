@@ -450,6 +450,7 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
 
   // Public & Owner Wishlist Reservation endpoints
   app.get("/_sumi/collections/:name/public-status", handlePublicCollectionStatus);
+  app.post("/_sumi/collections/:name/public-status", handlePublicCollectionStatus);
   app.post("/_sumi/collections/:name/reservations", handlePublicCreateReservation);
   app.post("/_sumi/collections/:name/reservations/cancel", handlePublicCancelReservation);
   app.get("/_sumi/collections/:name/reservations", requireAuth("admin"), handleOwnerListRevealedReservations);

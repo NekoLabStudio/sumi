@@ -123,30 +123,19 @@ export function renderCollectionFragment(
       .filter(Boolean)
       .join("");
 
-    // Initial server-rendered fallback before client JS enhances with per-browser tokens & Unreserve
+    // Keep full cards hidden until the visitor proves ownership.
     let initialSlotHtml = "";
-    if (reservationsOn && !status.hidden) {
-      if (status.available) {
-        initialSlotHtml += `<button type="button" class="res-btn" data-reserve-slug="${escapeHtml(item.slug)}" data-reserve-title="${escapeHtml(item.title)}">Reserve</button>`;
-      }
-      if (status.limit === 1) {
-        if (!status.available) {
-          initialSlotHtml += `<span class="res-badge">Reserved</span>`;
-        }
-      } else if (status.limit !== null && status.limit > 1) {
-        if (!status.available) {
-          initialSlotHtml += `<span class="res-badge">All ${status.limit} reserved</span>`;
-        } else if (status.count > 0) {
-          initialSlotHtml += `<span class="res-status">${status.count} of ${status.limit} reserved</span>`;
-        } else {
-          initialSlotHtml += `<span class="res-status">${status.limit} available</span>`;
-        }
+    if (reservationsOn && status.available) {
+      initialSlotHtml = `<button type="button" class="res-btn" data-reserve-slug="${escapeHtml(item.slug)}" data-reserve-title="${escapeHtml(item.title)}">Reserve</button>`;
+      if (status.limit !== null && status.limit > 1) {
+        const label = status.count > 0 ? `${status.count} of ${status.limit} reserved` : `${status.limit} available`;
+        initialSlotHtml += `<span class="res-status">${label}</span>`;
       }
     }
 
     const quantityAttr = status.limit === null ? "0" : String(status.limit);
 
-    return `<article class="col-item${reservationsOn && status.reserved ? " is-reserved" : ""}" data-item-slug="${escapeHtml(item.slug)}"${reservationsOn && status.hidden ? " hidden" : ""}>
+    return `<article class="col-item" data-item-slug="${escapeHtml(item.slug)}"${reservationsOn && status.reserved ? " hidden" : ""}>
       ${
         imgSrc
           ? linkHref
@@ -175,7 +164,7 @@ export function renderCollectionFragment(
             const allHidden =
               reservationsOn &&
               g.items.length > 0 &&
-              g.items.every((it) => Boolean(reservationStatus[it.slug]?.hidden));
+              g.items.every((it) => Boolean(reservationStatus[it.slug]?.reserved));
             return `<section class="col-group"${allHidden ? " hidden" : ""}>
               ${g.heading ? `<h2 class="group-heading">${escapeHtml(g.heading)}</h2>` : ""}
               <div class="col-${col.layout}">${g.items.map(renderCard).join("")}</div>
@@ -217,12 +206,19 @@ export function renderCollectionFragment(
         <div id="res-done" hidden>
           <h3 class="dlg-heading">Reserved</h3>
           <p class="dlg-item-name" id="res-done-item"></p>
+          <p id="res-save-note" class="dlg-item-name">You can cancel on this browser. Save this private link to cancel on another device. Anyone with the link can cancel.</p>
+          <label class="dlg-field">Private cancellation link
+            <input readonly id="res-private-link" type="text">
+          </label>
           <div class="dlg-actions">
+            <button type="button" id="res-copy">Copy link</button>
             <button type="button" id="res-close">Done</button>
             <a class="btn-link-primary" id="res-open-link" target="_blank" rel="noopener noreferrer" hidden>Open link &#8599;</a>
           </div>
         </div>
       </dialog>
+      <p class="empty" id="res-empty" hidden>No items available right now.</p>
+      <p role="status" id="res-feedback"></p>
       <script>
         (function() {
           var colName = ${jsonForHtmlScript(col.name)};
@@ -268,29 +264,34 @@ export function renderCollectionFragment(
             return [];
           }
 
-          function addToken(slug, token) {
-            if (!token) return;
+          var mine = Object.create(null);
+          var revision = 0;
+          var feedback = document.getElementById('res-feedback');
+          var privateLink = document.getElementById('res-private-link');
+          privateLink.addEventListener('click', function() { privateLink.select(); });
+          var copyButton = document.getElementById('res-copy');
+          copyButton.addEventListener('click', async function() {
             try {
-              var tokens = readTokens();
-              var list = tokensForSlug(tokens, slug);
-              list.push(token);
-              tokens[slug] = list;
-              localStorage.setItem(storageKey, JSON.stringify(tokens));
-            } catch (_) {}
-          }
+              await navigator.clipboard.writeText(privateLink.value);
+              copyButton.textContent = 'Copied';
+            } catch (_) {
+              privateLink.select();
+              copyButton.textContent = 'Copy selected text';
+            }
+          });
 
-          function removeToken(slug, token) {
+          function saveToken(slug, token, remove) {
+            var tokens = readTokens();
+            var list = tokensForSlug(tokens, slug).filter(function(t) { return t !== token; });
+            if (!remove) list.push(token);
+            if (list.length) tokens[slug] = list;
+            else delete tokens[slug];
             try {
-              var tokens = readTokens();
-              if (!token) {
-                delete tokens[slug];
-              } else {
-                var list = tokensForSlug(tokens, slug).filter(function(t) { return t !== token; });
-                if (list.length > 0) tokens[slug] = list;
-                else delete tokens[slug];
-              }
               localStorage.setItem(storageKey, JSON.stringify(tokens));
-            } catch (_) {}
+            } catch (_) {
+              if (!remove) document.getElementById('res-save-note').textContent =
+                'This browser could not save your reservation. Keep this private link to cancel later.';
+            }
           }
 
           function parseLimit(raw) {
@@ -342,38 +343,32 @@ export function renderCollectionFragment(
             nameInput.focus();
           }
 
-          function handleUnreserve(slug, cancelToken, limit, button) {
+          function handleUnreserve(slug, cancelToken, title, button) {
+            if (!window.confirm('Cancel your reservation for ' + title + '?')) return;
             button.disabled = true;
+            feedback.textContent = '';
             fetch(cancelUrl, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ slug: slug, cancelToken: cancelToken })
             }).then(function(res) {
               if (!res.ok) throw new Error('Could not cancel reservation.');
-              return res.json().catch(function() { return {}; });
+              return res.json();
             }).then(function(data) {
-              removeToken(slug, cancelToken);
-              var nextCount = typeof data.count === 'number'
-                ? data.count
-                : Math.max(0, ((reservedMap[slug] && reservedMap[slug].count) || 1) - 1);
-              var nextLimit = data.limit === null || typeof data.limit === 'number' ? data.limit : limit;
-              var isFull = nextLimit !== null && nextCount >= nextLimit;
-              reservedMap[slug] = {
-                count: nextCount,
-                reservedCount: nextCount,
-                limit: nextLimit,
-                available: !isFull,
-                reserved: isFull,
-                hidden: Boolean(data.hidden)
-              };
+              if (!data.cancelled) throw new Error('Cancellation failed');
+              revision++;
+              mine[slug] = (mine[slug] || []).filter(function(t) { return t !== cancelToken; });
+              saveToken(slug, cancelToken, true);
+              feedback.textContent = 'Reservation cancelled.';
+              reservedMap[slug] = data;
               renderSlots();
             }).catch(function() {
               button.disabled = false;
+              feedback.textContent = 'Could not cancel this reservation. Please try again.';
             });
           }
 
           function renderSlots() {
-            var tokens = readTokens();
             document.querySelectorAll('.sumi-collection [data-reserve-slot]').forEach(function(slot) {
               var slug = slot.dataset.reserveSlot || '';
               var title = slot.dataset.itemTitle || slug;
@@ -384,18 +379,12 @@ export function renderCollectionFragment(
               var count = state && typeof state.count === 'number' ? state.count : (state && typeof state.reservedCount === 'number' ? state.reservedCount : 0);
               var limit = state && (state.limit === null || typeof state.limit === 'number') ? state.limit : defaultLimit;
               var isFull = limit !== null && count >= limit;
-              var isHidden = Boolean(state && state.hidden);
-              var myTokens = tokensForSlug(tokens, slug);
-
-              if (count === 0 && myTokens.length > 0) {
-                removeToken(slug, '');
-                myTokens = [];
-              }
+              var myTokens = mine[slug] || [];
+              var isHidden = isFull && !myTokens.length;
 
               slot.innerHTML = '';
               if (card) {
                 card.hidden = isHidden;
-                card.classList.toggle('is-reserved', isFull);
               }
               if (isHidden) return;
 
@@ -410,7 +399,7 @@ export function renderCollectionFragment(
 
               var statusText = '';
               if (limit === 1) {
-                if (isFull) statusText = myTokens.length > 0 ? 'Reserved by you' : 'Reserved';
+                if (isFull) statusText = 'Reserved by you';
               } else if (limit !== null && limit > 1) {
                 if (isFull) statusText = 'All ' + limit + ' reserved';
                 else if (count > 0) statusText = count + ' of ' + limit + ' reserved';
@@ -432,9 +421,9 @@ export function renderCollectionFragment(
                 var undo = document.createElement('button');
                 undo.type = 'button';
                 undo.className = 'res-link';
-                undo.textContent = 'Unreserve';
+                undo.textContent = myTokens.length > 1 ? 'Cancel one reservation' : 'Cancel reservation';
                 undo.addEventListener('click', function() {
-                  handleUnreserve(slug, latestToken, limit, undo);
+                  handleUnreserve(slug, latestToken, title, undo);
                 });
                 slot.appendChild(undo);
               }
@@ -444,6 +433,8 @@ export function renderCollectionFragment(
               var visible = group.querySelectorAll('.col-item:not([hidden])');
               group.hidden = visible.length === 0;
             });
+            document.getElementById('res-empty').hidden = !document.querySelector('.sumi-collection .col-group') ||
+              Boolean(document.querySelector('.sumi-collection .col-group:not([hidden])'));
           }
 
           document.getElementById('res-cancel').addEventListener('click', function() { dlg.close(); });
@@ -478,15 +469,14 @@ export function renderCollectionFragment(
                 submitBtn.disabled = false;
                 return;
               }
-              if (data.cancelToken) addToken(slugInput.value, data.cancelToken);
-              reservedMap[slugInput.value] = {
-                count: typeof data.count === 'number' ? data.count : 1,
-                reservedCount: typeof data.reservedCount === 'number' ? data.reservedCount : 1,
-                limit: data.limit === null || typeof data.limit === 'number' ? data.limit : 1,
-                available: Boolean(data.available),
-                reserved: Boolean(data.reserved),
-                hidden: Boolean(data.hidden)
-              };
+              revision++;
+              var slug = data.slug;
+              if (!data.cancelToken || !slug) throw new Error('Missing cancellation details');
+              (mine[slug] ||= []).push(data.cancelToken);
+              saveToken(slug, data.cancelToken, false);
+              privateLink.value = location.origin + location.pathname + '#reservation=' + encodeURIComponent(data.cancelToken);
+              copyButton.textContent = 'Copy link';
+              reservedMap[slug] = { count: data.count, limit: data.limit };
               renderSlots();
               doneItemEl.textContent = activeTitle;
               if (activeLink && /^https?:\\/\\//i.test(activeLink)) {
@@ -504,15 +494,57 @@ export function renderCollectionFragment(
           });
 
           renderSlots();
-          fetch(stateUrl, { headers: { Accept: 'application/json' } })
-            .then(function(res) { return res.ok ? res.json() : null; })
-            .then(function(data) {
-              if (data && data.items && typeof data.items === 'object') {
-                reservedMap = data.items;
-                renderSlots();
+          // A cached page can predate a reservation. Only the server can
+          // confirm ownership, and a late status response must not undo a change.
+          async function refresh() {
+            var current = ++revision;
+            var linkToken = new URLSearchParams(location.hash.slice(1)).get('reservation');
+            if (linkToken) history.replaceState(history.state, '', location.pathname + location.search);
+            var saved = Object.values(readTokens()).flat().concat(Object.values(mine).flat());
+            var tokens = Array.from(new Set(saved.filter(function(t) {
+              return typeof t === 'string' && t.length && t.length <= 128 && t !== linkToken;
+            })));
+            // Cancel the linked reservation first if several belong to this browser.
+            if (linkToken && linkToken.length <= 128) tokens.push(linkToken);
+            var verified = Object.create(null);
+            try {
+              do {
+                var batch = tokens.splice(0, 100);
+                var response = await fetch(stateUrl, batch.length ? {
+                  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(batch)
+                } : {});
+                if (!response.ok) throw new Error('Status unavailable');
+                var data = await response.json();
+                if (current !== revision) return;
+                data.matches?.forEach(function(slug, index) {
+                  if (slug) (verified[slug] ||= []).push(batch[index]);
+                });
+              } while (tokens.length);
+              reservedMap = data.items;
+              mine = verified;
+              renderSlots();
+              if (linkToken) {
+                var slug = Object.keys(mine).find(function(key) { return mine[key].includes(linkToken); });
+                if (!slug) {
+                  feedback.textContent = 'This reservation link is no longer valid.';
+                  return;
+                }
+                saveToken(slug, linkToken, false);
+                var slot = Array.from(document.querySelectorAll('[data-reserve-slot]')).find(function(el) {
+                  return el.dataset.reserveSlot === slug;
+                });
+                if (slot) slot.querySelector('.res-link')?.focus();
               }
-            })
-            .catch(function() {});
+            } catch (_) {
+              if (current === revision) feedback.textContent = 'Could not check reservations. Please reload or reopen your private link.';
+            }
+          }
+          refresh();
+          window.addEventListener('hashchange', function() {
+            if (location.hash.startsWith('#reservation=')) refresh();
+          });
+          window.addEventListener('storage', function(e) { if (e.key === storageKey) refresh(); });
+          window.addEventListener('pageshow', function(e) { if (e.persisted) refresh(); });
         })();
       </script>`
     : "";
@@ -541,7 +573,6 @@ export function renderCollectionFragment(
     .sumi-collection .col-list { display: flex; flex-direction: column; gap: 12px; }
     .sumi-collection .col-item { background: var(--col-surface); border: 1px solid var(--col-line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; transition: opacity 0.2s ease; }
     .sumi-collection .col-list .col-item { flex-direction: row; align-items: center; }
-    .sumi-collection .col-item.is-reserved { opacity: 0.62; }
     .sumi-collection .col-img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; }
     .sumi-collection .col-list .col-img { width: 88px; height: 88px; aspect-ratio: 1; flex-shrink: 0; }
     .sumi-collection .col-body { padding: 14px 16px; flex: 1; display: flex; flex-direction: column; }
@@ -554,7 +585,7 @@ export function renderCollectionFragment(
     .sumi-collection .res-btn { background: var(--col-accent); color: var(--col-button-text); border: 0; border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
     .sumi-collection .res-badge { display: inline-block; font-size: 12.5px; color: var(--col-muted); border: 1px solid var(--col-line); border-radius: 999px; padding: 2px 10px; }
     .sumi-collection .res-status { font-size: 12.5px; color: var(--col-muted); }
-    .sumi-collection .res-link { background: none; border: 0; padding: 0; color: var(--col-muted); text-decoration: underline; font: inherit; font-size: 12.5px; cursor: pointer; }
+    .sumi-collection .res-link { background: none; border: 0; padding: 6px 0; color: var(--col-accent); text-decoration: underline; font: inherit; font-size: 12.5px; cursor: pointer; }
     .sumi-collection .res-link:hover { color: var(--col-accent); }
     .sumi-collection dialog { border: 1px solid var(--col-line); border-radius: 14px; background: var(--col-surface); color: var(--col-text); padding: 22px; width: min(410px, 92vw); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28); }
     .sumi-collection dialog::backdrop { background: rgba(0, 0, 0, 0.48); }
