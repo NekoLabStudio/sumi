@@ -271,7 +271,7 @@ async function loadMigrationSession(
 }
 
 function blueskyPostUrl(handleOrDid: string, rkey: string): string {
-  return `https://bsky.app/profile/${encodeURIComponent(handleOrDid)}/post/${encodeURIComponent(rkey)}`;
+  return `https://bsky.app/profile/${encodeURIComponent(handleOrDid).replace(/%3A/g, ":")}/post/${encodeURIComponent(rkey)}`;
 }
 
 async function readStreamToUint8(body: ReadableStream<Uint8Array> | Uint8Array): Promise<Uint8Array> {

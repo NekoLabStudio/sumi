@@ -9,6 +9,7 @@ import {
 } from "../db/site.js";
 import { listPosts, type PostStatus } from "../db/posts.js";
 import { countRemainingRecoveryCodes, getOwnerAuth, hasAnyOwnerLoginMethod, listActiveTokens, listPasskeys } from "../db/auth.js";
+import { sentReplyPreviews } from "./reply-previews.js";
 import { listProviderSummaries } from "../syndication/credentials.js";
 import { listRecentJobs } from "../db/jobs.js";
 import { BUILTIN_THEME_IDS, listAllThemes } from "../themes/registry.js";
@@ -271,12 +272,13 @@ export async function handleAdminReplies(c: AppContext): Promise<Response> {
   let listHtml = "";
   if (view === "sent") {
     const sent = await listPosts(ctx.runtime.db, { kind: "reply", status: "all", limit: 100 });
+    const previews = await sentReplyPreviews(ctx.runtime, sent.items);
     listHtml =
       sent.items.length === 0
         ? `<div class="empty-state">No replies sent yet. Replies stay separate from your main posts and feeds.</div>`
         : `<ul class="entry-list">${sent.items
             .map((reply) => {
-              const target = reply.inReplyTo ?? "";
+              const parent = previews.get(reply.id);
               const snippet = reply.markdown.replace(/\s+/g, " ").trim().slice(0, 140) || reply.slug;
               const synItems = Object.entries(reply.syndication);
               const synExceptionBadges = synItems
@@ -295,6 +297,8 @@ export async function handleAdminReplies(c: AppContext): Promise<Response> {
                 .map(([name]) => name);
               return `<li class="entry-row">
                 <div class="entry-main">
+                  ${parent ? `<div class="entry-meta">To <a href="${escapeHtml(parent.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(parent.author)}</a></div>` : ""}
+                  ${parent?.text ? `<blockquote style="margin:6px 0;padding-inline-start:10px;border-inline-start:2px solid var(--accent);color:var(--text-secondary)">${escapeHtml(parent.text)}</blockquote>` : ""}
                   <div class="entry-title-line">
                     <span style="font-size:14.5px">${escapeHtml(snippet)}</span>
                     ${synExceptionBadges}
@@ -302,7 +306,6 @@ export async function handleAdminReplies(c: AppContext): Promise<Response> {
                   <div class="entry-meta">
                     <span>${escapeHtml((reply.publishedAt ?? reply.updatedAt).slice(0, 10))}</span>
                     ${synPublishedNames.length > 0 ? `<span>Shared to ${escapeHtml(synPublishedNames.join(", "))}</span>` : ""}
-                    ${target && safeHttpUrl(target) ? `<span>To <a href="${escapeHtml(safeHttpUrl(target)!)}" target="_blank" rel="noopener noreferrer">${escapeHtml(target)}</a></span>` : target ? `<span>To ${escapeHtml(target)}</span>` : ""}
                   </div>
                 </div>
                 <div class="entry-actions">

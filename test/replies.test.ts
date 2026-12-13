@@ -19,6 +19,33 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     await h.cleanup();
   });
 
+  it("repairs imported Bluesky destinations and quotes the public parent in Sent", async () => {
+    const uri = "at://did:plc:abc/app.bsky.feed.post/123";
+    const target = "https://bsky.app/profile/did%3Aplc%3Aabc/post/123";
+    const cookie = await h.createSessionCookie();
+    await h.executeDb(
+      `INSERT INTO posts (id, kind, slug, url_path, markdown, html, meta_json, updated_at)
+       VALUES ('sent', 'reply', 'sent', '/replies/sent/', 'Yesterday', 'Yesterday', ?, ?)`,
+      [JSON.stringify({ inReplyTo: target, privateReply: true }), new Date().toISOString()]
+    );
+    await h.setMockFetch(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.host !== "public.api.bsky.app" || url.searchParams.get("uris") !== uri) return new Response(null, { status: 404 });
+      return Response.json({ posts: [
+        { uri, author: { did: "did:plc:abc", handle: "alice.test" }, record: { text: "When? <tag>" } },
+      ] });
+    });
+    const page = async () => (await h.request("/admin/replies?tab=sent", { headers: { cookie } })).text();
+    const html = await page();
+    expect(html).toContain('href="https://bsky.app/profile/did:plc:abc/post/123"');
+    expect(html).toContain("@alice.test");
+    expect(html).toContain("When? &lt;tag&gt;");
+    await h.setMockFetch(async () => Response.json({ posts: [] }));
+    const missing = await page();
+    expect(missing).toContain('href="https://bsky.app/profile/did:plc:abc/post/123"');
+    expect(missing).toContain("Yesterday");
+  });
+
   it("threads overlapping social conversations once in the inbox and on public posts", async () => {
     const now = "2026-12-01T09:00:00Z";
     for (const kind of ["post", "reply"]) {

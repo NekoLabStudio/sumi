@@ -45,7 +45,7 @@ interface BskyThreadNode {
 function blueskyWebUrl(uri: string, handle: string): string {
   const rkey = uri.split("/").pop() ?? "";
   if (!rkey || !handle) return uri;
-  return `https://bsky.app/profile/${encodeURIComponent(handle)}/post/${encodeURIComponent(rkey)}`;
+  return `https://bsky.app/profile/${encodeURIComponent(handle).replace(/%3A/g, ":")}/post/${encodeURIComponent(rkey)}`;
 }
 
 export function extractBlueskyAtUri(raw: string | null | undefined): string | null {
@@ -181,7 +181,7 @@ async function syncBlueskyThread(
             sourceProvider: "bluesky",
             kind: "reply",
             authorName: p.author.displayName || (handle ? `@${handle}` : null),
-            authorUrl: handle ? `https://bsky.app/profile/${encodeURIComponent(handle)}` : webUrl,
+            authorUrl: handle ? `https://bsky.app/profile/${encodeURIComponent(handle).replace(/%3A/g, ":")}` : webUrl,
             authorPhoto: p.author.avatar || null,
             contentText: text.slice(0, 600),
             publishedAt: p.record?.createdAt || p.indexedAt || new Date().toISOString(),
