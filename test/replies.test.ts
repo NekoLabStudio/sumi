@@ -19,6 +19,52 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     await h.cleanup();
   });
 
+  it("threads overlapping social conversations once in the inbox and on public posts", async () => {
+    const now = "2026-12-01T09:00:00Z";
+    for (const kind of ["post", "reply"]) {
+      await h.executeDb(
+        `INSERT INTO posts (id, kind, slug, url_path, markdown, html, published_at, updated_at)
+         VALUES (?, ?, ?, ?, 'Body', '<p>Body</p>', ?, ?)`,
+        [kind, kind, kind, `/${kind}/`, now, now]
+      );
+    }
+    for (const provider of ["bluesky", "mastodon", "pixelfed", "activitypub", "flickr"]) {
+      const base = `https://social.example/${provider}/`;
+      for (const [target, key, parent, status] of [
+        ["reply", "middle", null, "approved"],
+        ["post", "first", null, "approved"],
+        ["post", "middle", "first", "approved"],
+        ["reply", "last", "middle", "approved"],
+        ["reply", "hidden", "middle", "rejected"],
+      ] as const) {
+        await h.executeDb(
+          `INSERT INTO webmentions (id, post_id, source_url, target_url, parent_source_url, source_provider,
+            content_text, kind, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'reply', ?, ?, ?)`,
+          [provider + target + key, target, base + key, `https://example.test/${target}/`,
+            parent && base + parent, provider, provider + "-" + key, status, now, now]
+        );
+      }
+    }
+    await h.executeDb(`UPDATE posts SET meta_json = '{"inReplyTo":"https://social.example/mastodon/first"}' WHERE id = 'reply'`);
+    await h.executeDb(`UPDATE webmentions SET parent_source_url = 'https://social.example/owner/status' WHERE id = 'mastodonpostmiddle'`);
+    const cookie = await h.createSessionCookie();
+    const inbox = await (await h.request("/admin/replies", { headers: { cookie } })).text();
+    const page = await (await h.request("/post/")).text();
+    for (const provider of ["bluesky", "mastodon", "pixelfed", "activitypub", "flickr"]) {
+      for (const html of [inbox, page]) {
+        expect(html.split(provider + "-middle").length).toBe(2);
+        expect(html).toContain(provider + "-first");
+        expect(html).toContain(provider + "-last");
+        expect(html.indexOf(provider + "-first"), provider + (html === page ? " page" : " inbox")).toBeLessThan(html.indexOf(provider + "-middle"));
+        expect(html.indexOf(provider + "-middle")).toBeLessThan(html.indexOf(provider + "-last"));
+      }
+      expect(page).not.toContain(provider + "-hidden");
+    }
+    expect(page).toContain('data-parent-url="https://social.example/mastodon/first"');
+    await h.executeDb(`UPDATE posts SET meta_json = '{"privateReply":true}' WHERE id = 'reply'`);
+    expect(await (await h.request("/post/")).text()).not.toContain("bluesky-last");
+  });
+
   it("stores replies separately from posts/feeds, serves unlisted /replies/ permalinks and exports under content/replies/", async () => {
     // Create via Micropub with in-reply-to
     const mpRes = await h.request("/micropub", {

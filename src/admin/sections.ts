@@ -17,7 +17,8 @@ import { getGitHubConnectionSummary } from "../github/client.js";
 import { getAllBackupsStatus, type BackupTargetSummary } from "../backups/engine.js";
 import { getUpdateStatus } from "../updates/engine.js";
 import { isOnboardingCompleted } from "../api/v1.js";
-import { listAllWebmentions, type WebmentionStatus } from "../webmentions/db.js";
+import { orderThreadedWebmentions, serializeWebmention } from "../render/engine.js";
+import { listAllWebmentions, listInboxThreads, type WebmentionStatus } from "../webmentions/db.js";
 import { embeddedPdsInactiveReason, ensurePdsAccount } from "../pds/keys.js";
 import { getActivityPubMove } from "../activitypub/moved.js";
 import { isActivityPubHandleLocked } from "../activitypub/federation.js";
@@ -313,7 +314,8 @@ export async function handleAdminReplies(c: AppContext): Promise<Response> {
             })
             .join("")}</ul>`;
   } else {
-    const items = await listAllWebmentions(ctx.runtime.db, filter);
+    const inbox = await listInboxThreads(ctx.runtime.db, filter);
+    const items = orderThreadedWebmentions(inbox.map((wm) => serializeWebmention(wm, ctx.site)), true);
     listHtml =
       items.length === 0
         ? `<div class="empty-state">No replies yet. Replies and mentions from other sites and the fediverse appear here.</div>`
@@ -328,7 +330,7 @@ export async function handleAdminReplies(c: AppContext): Promise<Response> {
               const kindBadge = wm.kind === "mention" ? `<span class="badge">Mention</span>` : "";
               const safeAuthorHref = safeHttpUrl(wm.authorUrl ?? wm.sourceUrl);
               const safeTargetHref = safeHttpUrl(wm.targetUrl);
-              return `<li class="entry-row">
+              return `<li class="entry-row"${wm.depth ? ` style="margin-inline-start:${wm.depth * 16}px;border-inline-start:2px solid var(--line);padding-inline-start:12px"` : ""}>
                 <div class="entry-main">
                   <div class="entry-title-line">
                     ${safeAuthorHref ? `<a class="entry-title" href="${escapeHtml(safeAuthorHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(wm.authorName ?? wm.sourceUrl)}</a>` : `<span class="entry-title">${escapeHtml(wm.authorName ?? wm.sourceUrl)}</span>`}

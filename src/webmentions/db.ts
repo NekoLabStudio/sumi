@@ -189,18 +189,88 @@ export async function deleteWebmentionByPair(
   await db.execute("DELETE FROM webmentions WHERE target_url = ? AND source_url = ?", [targetUrl, sourceUrl]);
 }
 
+// Sync keeps a row per target for pruning and moderation. A conversation
+// fetched from both the post and a sent reply can contain the same status.
+function uniqueSocialReplies(items: WebmentionRecord[]): WebmentionRecord[] {
+  const sources = new Set(items.map((item) => item.sourceUrl));
+  const result: WebmentionRecord[] = [];
+  const bySource = new Map<string, number>();
+  for (const item of items) {
+    if (item.kind !== "reply" || !item.sourceProvider || !item.sourceUrl) {
+      result.push(item);
+      continue;
+    }
+    const index = bySource.get(item.sourceUrl);
+    if (index === undefined) {
+      bySource.set(item.sourceUrl, result.length);
+      result.push(item);
+    } else if (!sources.has(result[index]!.parentSourceUrl ?? "") && sources.has(item.parentSourceUrl ?? "")) {
+      result[index] = { ...result[index]!, parentSourceUrl: item.parentSourceUrl };
+    }
+  }
+  return result;
+}
+
+// Mastodon and Pixelfed can point at an owner status omitted from the
+// incoming list. Bridge that gap using the sent reply's in-reply-to URL.
+export async function listInboxThreads(db: Database, status?: WebmentionStatus): Promise<WebmentionRecord[]> {
+  const rows = await db.query<WebmentionRow & { sent_parent: string | null }>(
+    `SELECT w.*, json_extract(p.meta_json, '$.inReplyTo') AS sent_parent
+     FROM webmentions w LEFT JOIN posts p ON p.id = w.post_id AND p.kind = 'reply'
+     ${status ? "WHERE w.status = ?" : ""}
+     ORDER BY w.updated_at DESC LIMIT 200`,
+    status ? [status] : []
+  );
+  const sources = new Map(rows.map((row) => [row.source_url, row.source_provider]));
+  // Prefer the original post’s ID for moderation when both targets are present.
+  rows.sort((a, b) => Number(!!a.sent_parent) - Number(!!b.sent_parent));
+  return uniqueSocialReplies(rows.map((row) => {
+    const item = rowToRecord(row);
+    if (item.sourceProvider && row.sent_parent && sources.get(row.sent_parent) === item.sourceProvider &&
+        !sources.has(item.parentSourceUrl ?? "")) {
+      item.parentSourceUrl = row.sent_parent;
+    }
+    return item;
+  }));
+}
+
 export async function listWebmentionsForPost(
   db: Database,
   postId: string,
   targetUrl: string
 ): Promise<WebmentionRecord[]> {
-  const rows = await db.query<WebmentionRow>(
-    `SELECT * FROM webmentions
-     WHERE (post_id = ? OR target_url = ?) AND status = 'approved'
-     ORDER BY COALESCE(published_at, created_at) ASC`,
+  const rows = await db.query<WebmentionRow & { thread_parent: string | null }>(
+    // Follow only approved descendants attached to public sent replies.
+    // UNION stops repeated paths and cycles. Never pull an unlisted reply's
+    // own text into the page or bypass the original post's moderation.
+    `WITH RECURSIVE
+     originals AS (SELECT * FROM webmentions WHERE post_id = ? OR target_url = ?),
+     branches AS MATERIALIZED (
+       SELECT child.id, child.source_url, child.source_provider,
+              COALESCE(child.parent_source_url, json_extract(sent.meta_json, '$.inReplyTo')) AS thread_parent
+       FROM webmentions child JOIN posts sent ON sent.id = child.post_id
+       WHERE child.status = 'approved' AND child.kind = 'reply' AND child.source_provider IS NOT NULL
+         AND sent.kind = 'reply' AND sent.status = 'published'
+         AND COALESCE(json_extract(sent.meta_json, '$.privateReply'), 0) = 0
+         AND NOT EXISTS (
+           SELECT 1 FROM originals o WHERE o.source_url = child.source_url AND o.status != 'approved'
+         )
+     ),
+     thread AS (
+       SELECT id, source_url, source_provider, parent_source_url AS thread_parent
+       FROM originals WHERE status = 'approved'
+       UNION
+       SELECT child.* FROM thread parent JOIN branches child
+         ON child.source_provider = parent.source_provider AND child.thread_parent = parent.source_url
+     )
+     SELECT w.*, t.thread_parent FROM thread t JOIN webmentions w ON w.id = t.id
+     ORDER BY COALESCE(w.published_at, w.created_at) ASC`,
     [postId, targetUrl]
   );
-  return rows.map(rowToRecord);
+  return uniqueSocialReplies(rows.map((row) => ({
+    ...rowToRecord(row),
+    parentSourceUrl: row.thread_parent,
+  })));
 }
 
 export async function listAllWebmentions(

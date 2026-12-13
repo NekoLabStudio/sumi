@@ -384,7 +384,7 @@ export function serializeWebmention(
  * server-rendered HTML displays full conversation threads even without JS or
  * when upstream social networks are unavailable.
  */
-export function orderThreadedWebmentions(items: SerializedWebmention[]): SerializedWebmention[] {
+export function orderThreadedWebmentions(items: SerializedWebmention[], newestActivityFirst = false): SerializedWebmention[] {
   if (items.length === 0) return [];
 
   interface Node {
@@ -436,6 +436,15 @@ export function orderThreadedWebmentions(items: SerializedWebmention[]): Seriali
     }
   };
   sortChronologically(roots);
+  if (newestActivityFirst) {
+    const latest = (node: Node): string =>
+      node.children.reduce((date, child) => {
+        const childDate = latest(child);
+        return childDate > date ? childDate : date;
+      }, node.item.dateIso);
+    const activity = new Map(roots.map((root) => [root, latest(root)]));
+    roots.sort((a, b) => activity.get(b)!.localeCompare(activity.get(a)!));
+  }
 
   const out: SerializedWebmention[] = [];
   const flatten = (node: Node, rawDepth: number, rootIndex: number) => {
