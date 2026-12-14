@@ -89,6 +89,45 @@ describe("Following discovery, reciprocity, site tags and migrations", () => {
     expect(res.status).toBe(200);
   }
 
+  it("publishes both Fediverse network collections with first pages and only public actor IDs", async () => {
+    await enableBothProtocols();
+    const headers = { accept: "application/activity+json" };
+    const get = async (url: string) => {
+      const res = await h.request(url, { headers });
+      expect(res.status).toBe(200);
+      return await res.json() as { first: string; totalItems: number; next?: string; orderedItems?: string[] };
+    };
+    for (const path of ["followers", "following"]) {
+      const root = await get("/users/ivo/" + path);
+      expect(root.totalItems).toBe(0);
+      expect(root.first).toContain("/users/ivo/" + path + "?cursor=0");
+      expect((await get(root.first)).orderedItems ?? []).toEqual([]);
+      expect((await h.request("/users/other/" + path, { headers })).status).toBe(404);
+      expect((await h.request("/users/ivo/" + path + "?cursor=-1", { headers })).status).toBe(404);
+    }
+    await h.executeDb(`WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nums WHERE i<41)
+      INSERT INTO activitypub_followers (actor_uri, inbox_uri, accepted_at)
+      SELECT 'https://social.test/users/' || i, 'https://social.test/inbox/' || i, '2026-01-01' FROM nums`, []);
+    await h.executeDb(`INSERT INTO following (id,kind,target_id,status,created_at,updated_at)
+      SELECT actor_uri,'activitypub',actor_uri,'accepted',accepted_at,accepted_at FROM activitypub_followers`, []);
+    for (const [kind, status] of [["rss","active"], ["atproto","active"], ["activitypub","pending"], ["activitypub","rejected"]]) {
+      const id = kind + "-" + status;
+      await h.executeDb(`INSERT INTO following (id,kind,target_id,status,created_at,updated_at)
+        VALUES (?,?,?,?,'2026-01-01','2026-01-01')`, [id, kind, "https://private.test/" + id, status]);
+    }
+    for (const path of ["followers", "following"]) {
+      const root = await get("/users/ivo/" + path);
+      expect(root.totalItems).toBe(41);
+      const first = await get(root.first);
+      expect(first.orderedItems).toHaveLength(40);
+      expect(first.next).toBeTruthy();
+      const last = await get(first.next!);
+      expect(last.next).toBeUndefined();
+      expect([...(first.orderedItems ?? []), ...(last.orderedItems ?? [])].sort())
+        .toEqual(Array.from({ length: 41 }, (_, i) => "https://social.test/users/" + (i + 1)).sort());
+    }
+  });
+
   it("discovers ActivityPub via post attributedTo and ATProto via /.well-known/atproto-did (manton.org pattern), reciprocates on both, and unfollows both by URL", async () => {
     await enableBothProtocols();
 
@@ -166,6 +205,14 @@ describe("Following discovery, reciprocity, site tags and migrations", () => {
       return new Response("Not Found", { status: 404 });
     });
 
+    // Model an Accept arriving at the earliest possible moment: the
+    // outgoing activity has just been enqueued and send() hasn't returned.
+    await h.executeDb(`CREATE TRIGGER immediate_accept AFTER INSERT ON jobs
+      WHEN NEW.type = 'activitypub:task'
+      BEGIN
+        UPDATE following SET status = 'accepted'
+        WHERE kind = 'activitypub' AND status = 'pending' AND instr(NEW.payload_json, activity_id) > 0;
+      END`);
     const followRes = await h.request("/api/v1/following", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -184,6 +231,19 @@ describe("Following discovery, reciprocity, site tags and migrations", () => {
     const atRow = body.items.find((i) => i.kind === "atproto");
     expect(apRow?.targetId).toBe("https://manton.org/activitypub/manton");
     expect(apRow?.activityId).toContain("#follow-");
+    expect(apRow).toMatchObject({ status: "accepted" });
+    const retry = () => h.request("/api/v1/following/" + apRow!.id + "/retry", {
+      method: "POST", headers: { authorization: `Bearer ${token}` },
+    });
+    expect((await retry()).status).toBe(409);
+    await h.executeDb("UPDATE following SET status = 'pending', in_blogroll = 1 WHERE id = ?", [apRow!.id]);
+    expect((await retry()).status).toBe(200);
+    const [retried] = await h.queryDb<{ status: string; activity_id: string; in_blogroll: number }>(
+      "SELECT status, activity_id, in_blogroll FROM following WHERE id = ?", [apRow!.id]
+    );
+    expect(retried).toMatchObject({ status: "accepted", in_blogroll: 1 });
+    expect(retried?.activity_id).not.toBe(apRow?.activityId);
+    expect((await retry()).status).toBe(409);
     expect(apRow?.feedUrl).toBe("https://www.manton.org/feed.xml");
     expect(atRow?.targetId).toBe("did:plc:manton123");
     expect(atRow?.rkey).toBeTruthy();
@@ -487,6 +547,29 @@ describe("Following discovery, reciprocity, site tags and migrations", () => {
     expect(allJson.total).toBe(2);
     expect(allJson.items.every((i) => i.source === "bluesky-migration")).toBe(true);
     expect(allJson.items[0]!.feedUrl).toContain("https://bsky.app/profile/did:plc:friend");
+  });
+
+  it("verifies failed imports only for the authenticated matching feed", async () => {
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    await h.request("/api/v1/site", { method: "PATCH", headers, body: JSON.stringify({ features: { feedSync: true } }) });
+    const feedUrl = "https://gone.example/feed.xml";
+    await h.setMockFetch(async url => url === feedUrl
+      ? new Response("<rss version='2.0'><channel><title>Example</title></channel></rss>", { headers: { "content-type": "application/rss+xml" } })
+      : new Response(null, { status: 404 }));
+    const created = await h.request("/api/v1/following", { method: "POST", headers, body: JSON.stringify({ feedUrl }) });
+    expect(created.status).toBe(201);
+    const [row] = await h.queryDb<{ id: string; target_id: string; updated_at: string }>("SELECT id, target_id, updated_at FROM following");
+    const path = "/api/v1/following/" + row!.id + "/import-failure";
+    const report = { feedUrl, targetId: row!.target_id, reason: "gone", updatedAt: row!.updated_at };
+    const body = JSON.stringify(report);
+    await h.setMockFetch(async () => new Response(null, { status: 410 }));
+    expect((await h.request(path, { method: "POST", body })).status).toBe(401);
+    const missingRevision = JSON.stringify({ ...report, updatedAt: undefined });
+    expect((await h.request(path, { method: "POST", headers, body: missingRevision })).status).toBe(400);
+    const stale = JSON.stringify({ ...report, targetId: "other" });
+    expect(await (await h.request(path, { method: "POST", headers, body: stale })).json()).toEqual({ deleted: false });
+    expect(await (await h.request(path, { method: "POST", headers, body })).json()).toEqual({ deleted: true });
+    expect(await h.queryDb("SELECT id FROM following")).toHaveLength(0);
   });
 
   it("persists features.feedSync on site settings and exposes it via /api/v1/site and /api/v1/status", async () => {

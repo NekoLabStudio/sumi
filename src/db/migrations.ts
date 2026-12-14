@@ -514,6 +514,21 @@ export const MIGRATIONS: Migration[] = [
     statements: [],
     backfill: refreshMarkdownHtml,
   },
+  {
+    id: "0014_following_import_decision",
+    statements: [
+      `ALTER TABLE following ADD COLUMN import_decision TEXT`,
+      `CREATE TRIGGER following_reset_import_decision AFTER UPDATE OF feed_url, target_id ON following
+       WHEN OLD.feed_url IS NOT NEW.feed_url OR OLD.target_id IS NOT NEW.target_id
+       BEGIN UPDATE following SET import_decision = NULL WHERE id = NEW.id; END`,
+    ],
+  },
+  {
+    id: "0015_automatic_reader_imports",
+    statements: [
+      `UPDATE following SET import_decision = NULL WHERE import_decision = 'keep'`,
+    ],
+  },
 ];
 
 // Refresh derived HTML only. Editing through the publishing API would change

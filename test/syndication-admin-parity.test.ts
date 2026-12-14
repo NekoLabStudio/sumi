@@ -161,6 +161,28 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
     expect(statusAfter.capabilities.configuredSyndicationProviders.mastodon).toBe(false);
   });
 
+  it("shows the first readable line of notes without attachment markup in the admin list", async () => {
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const session = await h.request("/auth/session", { method: "POST", headers, body: JSON.stringify({ token }) });
+    const cookie = extractCookie(session);
+    for (const post of [
+      { markdown: "📍 **Kos**, Greece\n📷 iPhone 17 Pro Max\n![Image](/media/img-4581.jpg)" },
+      { markdown: "![Image](/media/img-4582.jpg)\n\n[Travel & food](https://example.org)\nSecond line" },
+      { markdown: "![Image](/media/img-4583.jpg)" },
+      { title: "RSS, Without the Noise", markdown: "Hidden article body" },
+    ]) {
+      const response = await h.request("/api/v1/posts", { method: "POST", headers, body: JSON.stringify(post) });
+      expect(response.ok).toBe(true);
+    }
+    const html = await (await h.request("/admin", { headers: { cookie } })).text();
+    expect(html).toContain(">📍 Kos, Greece</a>");
+    expect(html).toContain(">Travel &amp; food</a>");
+    expect(html).toContain(">Photo</a>");
+    expect(html).toContain(">RSS, Without the Noise</a>");
+    expect(html).toContain("1 photo");
+    expect(html).not.toMatch(/iPhone 17|Second line|Hidden article body|!\[Image\]|img-458/);
+  });
+
   it("renders JS-styled RSS feeds with content:encoded and serves /_sumi/feed.js", async () => {
     await h.request("/api/v1/posts", {
       method: "POST",
@@ -291,10 +313,19 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
     ).json()) as { item: { inBlogroll: boolean } };
     expect(standalonePatch.item.inBlogroll).toBe(true);
 
+    const rename = (displayName: string) => h.request(`/api/v1/following/${encodeURIComponent(standaloneItem.id)}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ displayName }),
+    });
+    expect((await rename("   ")).status).toBe(400);
+    expect(await (await rename("  Daring Fireball renamed  ")).json()).toMatchObject({
+      item: { id: standaloneItem.id, inBlogroll: true, displayName: "Daring Fireball renamed", feedUrl: standaloneItem.feedUrl },
+    });
     const opmlRes = await h.request("/blogroll.opml");
     expect(opmlRes.status).toBe(200);
     const opml = await opmlRes.text();
-    expect(opml).toContain("Daring Fireball");
+    expect(opml).toContain("Daring Fireball renamed");
     expect(opml).not.toContain("HN Private Lens");
     expect(await (await h.request("/")).text()).toContain('rel="blogroll"');
     expect(await (await h.request("/feed.xml")).text()).toContain("<source:blogroll>");
@@ -315,6 +346,11 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
       const res = await h.request(pagePath, { headers: { cookie } });
       expect(res.status, pagePath).toBe(200);
       const html = await res.text();
+      if (pagePath === "/admin/following") {
+        expect(html).toContain("Daring Fireball renamed");
+        expect(html).not.toContain("HN Private Lens");
+        expect(html).not.toContain("private reader source");
+      }
       if (pagePath !== "/admin/setup") {
         expect(html, `${pagePath} should load Sumi Drive`).toContain('src="/_sumi/runtime.js"');
         expect(html, `${pagePath} should declare navigation root`).toContain('id="admin-root"');

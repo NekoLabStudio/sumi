@@ -10,6 +10,7 @@ import {
   parseItemQuantityLimit,
   type CollectionReservationRecord,
 } from "../collections/db.js";
+import { followingRows } from "../following/presentation.js";
 import { listBlogrollFollowing, listFollowing } from "../following/db.js";
 import { escapeHtml, renderAdminShell } from "./shell.js";
 import { jsonForHtmlScript } from "../content/safe-html.js";
@@ -714,41 +715,41 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
     return c.redirect("/admin");
   }
 
-  const all = await listFollowing(ctx.runtime.db);
-  const standalone = all.filter((f) => f.role !== "lens_only");
-  const lensOnlyCount = all.length - standalone.length;
+  const standalone = await listFollowing(ctx.runtime.db, { role: "standalone" });
   const recommendedCount = standalone.filter((f) => f.inBlogroll && (f.feedUrl || f.siteUrl)).length;
 
+  const presented = await followingRows(ctx.runtime, standalone);
   const rows =
     standalone.length === 0
       ? `<div class="empty-state">You are not following any sites or accounts yet.</div>`
-      : `<ul class="entry-list">${standalone
-          .map((item) => {
-            const label = item.displayName || item.handle || item.siteUrl || item.feedUrl || item.targetId;
-            const link = item.siteUrl || item.feedUrl || "";
-            const kindBadge =
-              item.kind === "activitypub"
-                ? "Fediverse"
-                : item.kind === "atproto"
-                  ? "Atmosphere"
-                  : "RSS";
+      : `<ul class="entry-list">${presented
+          .map(({ item, label, link, source, subtitle, icon }) => {
+            const image = icon
+              ? `<img src="${escapeHtml(icon)}" loading="lazy" referrerpolicy="no-referrer" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" onerror="this.remove()">`
+              : "";
             const canRecommend = Boolean(item.feedUrl || item.siteUrl);
+            const website = item.id ? "" : escapeHtml(JSON.stringify({
+              kind: "rss", role: "standalone", url: item.siteUrl, feedUrl: item.feedUrl, displayName: label
+            }));
             return `<li class="entry-row">
+              <span aria-hidden="true" style="position:relative;display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;overflow:hidden;background:var(--line)">${escapeHtml(Array.from(label)[0]?.toUpperCase() || "?")}${image}</span>
               <div class="entry-main">
                 <div>${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener">${escapeHtml(label)}</a>` : escapeHtml(label)}</div>
+                <div class="entry-meta">${escapeHtml(source)}</div>
                 <div class="entry-meta">
-                  <span>${kindBadge}</span>
-                  ${item.handle ? `<span>${escapeHtml(item.handle)}</span>` : ""}
+                  <span style="overflow-wrap:anywhere">${escapeHtml(subtitle)}</span>
                   ${item.status === "pending" ? `<span class="badge badge-warn">Pending</span>` : ""}
+                  ${item.status === "pending" && item.kind === "activitypub" && item.inboxUri && ctx.site.features.activitypub
+                    ? `<button type="button" class="btn btn-ghost btn-sm" data-retry-follow="${escapeHtml(item.id)}">Retry follow</button>` : ""}
                 </div>
               </div>
               <div style="display:flex;gap:10px;align-items:center">
                 ${
                   canRecommend
-                    ? `<label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--muted);cursor:pointer"><input type="checkbox" data-blogroll-id="${escapeHtml(item.id)}"${item.inBlogroll ? " checked" : ""}> Recommend</label>`
+                    ? `<label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--muted);cursor:pointer"><input type="checkbox" data-blogroll-id="${escapeHtml(item.id)}"${website ? ` data-website="${website}"` : ""}${item.inBlogroll ? " checked" : ""}> Recommend</label>`
                     : ""
                 }
-                <button type="button" class="btn btn-ghost btn-danger btn-sm" data-unfollow-id="${escapeHtml(item.id)}">Unfollow</button>
+                ${item.id ? `<button type="button" class="btn btn-ghost btn-danger btn-sm" data-unfollow-id="${escapeHtml(item.id)}">Unfollow</button>` : ""}
               </div>
             </li>`;
           })
@@ -773,7 +774,6 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
       <h2>Following</h2>
       ${rows}
       <div class="hint" style="margin-top:14px">Only sites you mark as recommended are included in your public blogroll (<code>/blogroll.opml</code>).</div>
-      ${lensOnlyCount > 0 ? `<div class="hint" style="margin-top:6px">${lensOnlyCount} additional private reader source${lensOnlyCount === 1 ? "" : "s"} kept out of your public blogroll.</div>` : ""}
     </section>
   `;
 
@@ -802,20 +802,52 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
 
     document.querySelectorAll('[data-blogroll-id]').forEach(function(box) {
       box.addEventListener('change', async function() {
-        var res = await fetch('/api/v1/following/' + encodeURIComponent(box.dataset.blogrollId), {
-          method: 'PATCH',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ inBlogroll: box.checked })
-        });
-        if (res.ok) {
+        box.disabled = true;
+        try {
+          if (!box.dataset.blogrollId) {
+            var blog = JSON.parse(box.dataset.website);
+            var created = await fetch('/api/v1/following', {
+              method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(blog)
+            });
+            if (!created.ok) throw new Error();
+            var rss = (await created.json()).items.find(function(item) {
+              return item.kind === 'rss' && item.role === 'standalone' && item.targetId === blog.feedUrl;
+            });
+            if (!rss || !rss.id) throw new Error();
+            box.dataset.blogrollId = rss.id;
+          }
+          var res = await fetch('/api/v1/following/' + encodeURIComponent(box.dataset.blogrollId), {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ inBlogroll: box.checked })
+          });
+          if (!res.ok) throw new Error();
           window.sumiToast(box.checked ? 'Added to recommendations.' : 'Removed from recommendations.');
-        } else {
+          if (box.dataset.website) window.sumiReload();
+        } catch {
           box.checked = !box.checked;
           window.sumiToast('Could not update recommendation.');
+        } finally {
+          box.disabled = false;
         }
       });
     });
 
+    document.querySelectorAll('[data-retry-follow]').forEach(function(btn) {
+      btn.addEventListener('click', async function() {
+        btn.disabled = true;
+        try {
+          var res = await fetch('/api/v1/following/' + encodeURIComponent(btn.dataset.retryFollow) + '/retry', { method: 'POST' });
+          if (res.status === 409) { window.sumiReload(); return; }
+          if (!res.ok) throw new Error();
+          window.sumiToast('Follow request sent.');
+          btn.textContent = 'Sent';
+        } catch {
+          btn.disabled = false;
+          window.sumiToast('Could not resend the follow request.');
+        }
+      });
+    });
     document.querySelectorAll('[data-unfollow-id]').forEach(function(btn) {
       btn.addEventListener('click', async function() {
         var res = await fetch('/api/v1/following/' + encodeURIComponent(btn.dataset.unfollowId), { method: 'DELETE' });

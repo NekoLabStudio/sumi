@@ -7,7 +7,8 @@ import {
   resolvePdsDid,
   resolvePdsHandle,
 } from "../db/site.js";
-import { listPosts, type PostStatus } from "../db/posts.js";
+import { decodeHTML } from "entities";
+import { listPosts, type PostRecord, type PostStatus } from "../db/posts.js";
 import { countRemainingRecoveryCodes, getOwnerAuth, hasAnyOwnerLoginMethod, listActiveTokens, listPasskeys } from "../db/auth.js";
 import { sentReplyPreviews } from "./reply-previews.js";
 import { listProviderSummaries } from "../syndication/credentials.js";
@@ -87,6 +88,24 @@ async function requireAdminPage(c: AppContext): Promise<
 
 // --- 1. Posts list (/admin) ---
 
+function postListLabel(post: PostRecord): string {
+  if (post.title?.trim()) return post.title;
+  // Use the rendered text so inline links keep their labels and attached
+  // images never leak their Markdown or media paths into the list.
+  for (const line of post.html.split(/<br\s*\/?>|<\/p>|\r?\n/i)) {
+    const text = decodeHTML(line.replace(/<[^>]*>/g, "")).trim();
+    if (!text) continue;
+    const chars = Array.from(text);
+    return chars.length > 72 ? chars.slice(0, 71).join("").trimEnd() + "…" : text;
+  }
+  if (post.photos.length) {
+    const alt = post.photos[0]?.alt?.trim();
+    return alt && alt.toLowerCase() !== "image" ? alt : "Photo";
+  }
+  if (post.videos.length) return "Video";
+  return post.slug;
+}
+
 export async function handleAdminPosts(c: AppContext): Promise<Response> {
   const ctx = await requireAdminPage(c);
   if ("redirect" in ctx) return ctx.redirect;
@@ -112,10 +131,7 @@ export async function handleAdminPosts(c: AppContext): Promise<Response> {
       ? `<div class="empty-state">No posts here yet. <a href="/admin/write">Write your first post</a>.</div>`
       : `<ul class="entry-list">${postsRes.items
           .map((post) => {
-            const label =
-              post.title ||
-              post.markdown.replace(/\s+/g, " ").trim().slice(0, 72) ||
-              post.slug;
+            const label = postListLabel(post);
             const badge =
               post.status === "draft"
                 ? `<span class="badge">Draft</span>`
@@ -133,7 +149,7 @@ export async function handleAdminPosts(c: AppContext): Promise<Response> {
             return `<li class="entry-row">
               <div class="entry-main">
                 <div class="entry-title-line">
-                  <a class="entry-title" href="/admin/edit/${escapeHtml(post.id)}">${escapeHtml(label)}</a>
+                  <a class="entry-title${post.title ? "" : " entry-note"}" href="/admin/edit/${escapeHtml(post.id)}">${escapeHtml(label)}</a>
                   ${badge}
                 </div>
                 <div class="entry-meta">

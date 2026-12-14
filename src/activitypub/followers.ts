@@ -68,9 +68,10 @@ export async function removeFollower(db: Database, actorUri: string): Promise<vo
   await db.execute("DELETE FROM activitypub_followers WHERE actor_uri = ?", [actorUri]);
 }
 
-export async function listFollowers(db: Database): Promise<ActivityPubFollower[]> {
+export async function listFollowers(db: Database, page?: { limit: number; offset: number }): Promise<ActivityPubFollower[]> {
   const rows = await db.query<FollowerRow>(
-    "SELECT * FROM activitypub_followers ORDER BY accepted_at DESC"
+    "SELECT * FROM activitypub_followers ORDER BY accepted_at DESC, actor_uri" + (page ? " LIMIT ? OFFSET ?" : ""),
+    page ? [page.limit, page.offset] : []
   );
   return rows.map(rowToFollower);
 }

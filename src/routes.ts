@@ -169,6 +169,9 @@ import {
 } from "./activitypub/migrate.js";
 import {
   handleCreateFollowingApi,
+  handleFailedImportApi,
+  handleRetryFollowApi,
+  handleImportReviewApi,
   handleDeleteFollowingByIdApi,
   handleDeleteFollowingByUrlApi,
   handleListFollowingApi,
@@ -432,6 +435,9 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
   app.get("/api/v1/activitypub/following.csv", requireAuth("admin"), handleFollowingCsvApi);
   app.get("/api/v1/following", requireAuth("admin"), handleListFollowingApi);
   app.post("/api/v1/following", requireAuth("admin"), handleCreateFollowingApi);
+  app.post("/api/v1/following/:id/retry", requireAuth("admin"), handleRetryFollowApi);
+  app.post("/api/v1/following/:id/import-review", requireAuth("admin"), handleImportReviewApi);
+  app.post("/api/v1/following/:id/import-failure", requireAuth("admin"), handleFailedImportApi);
   app.patch("/api/v1/following/:id", requireAuth("admin"), handleUpdateFollowingApi);
   app.delete("/api/v1/following", requireAuth("admin"), handleDeleteFollowingByUrlApi);
   app.delete("/api/v1/following/:id", requireAuth("admin"), handleDeleteFollowingByIdApi);

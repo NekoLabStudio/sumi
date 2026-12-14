@@ -7,7 +7,9 @@ import { runMigrations } from "../src/db/migrations.js";
 import { getSiteSettings, updateSiteSettings } from "../src/db/site.js";
 import { storeSiteMedia } from "../src/media/store.js";
 import { upsertFollowing, getFollowingByTarget } from "../src/following/db.js";
-import { writePendingAtprotoFollows } from "../src/following/service.js";
+import { upsertReaderLens } from "../src/following/lenses.js";
+import { setFollowingBlogroll } from "../src/following/db.js";
+import { confirmReaderImport, reconcileFailedImport, writePendingAtprotoFollows } from "../src/following/service.js";
 import { ensurePdsAccount } from "../src/pds/keys.js";
 
 describe("Standalone media sweep and pending Bluesky follows", () => {
@@ -33,6 +35,89 @@ describe("Standalone media sweep and pending Bluesky follows", () => {
     });
     return handle;
   }
+
+  it("requires an independent 410 and rechecks sync, recommendations and lens membership", async () => {
+    const { runtime: rt } = await runtime();
+    const origin = "https://example.test";
+    const feedUrl = "https://blog.example.org/feed";
+    const { record } = await upsertFollowing(rt.db, { kind: "rss", targetId: feedUrl, feedUrl, source: "api" });
+    const features = (await getSiteSettings(rt.db, origin)).features;
+    await updateSiteSettings(rt.db, { features: { ...features, feedSync: false } });
+    let calls = 0;
+    let status = 410;
+    let recommend = false;
+    const client = { ...rt, resolveHostIps: async () => ["1.1.1.1"], fetch: async () => {
+      calls++;
+      if (recommend) await setFollowingBlogroll(rt.db, record.id, true);
+      return new Response(null, { status });
+    }};
+    const check = () => reconcileFailedImport(client, origin, record.id, feedUrl, feedUrl, "gone");
+    expect(await check()).toBe(false);
+    await updateSiteSettings(rt.db, { features: { ...features, feedSync: true } });
+    await upsertReaderLens(rt.db, { id: "lens", title: "Read", sourceFeedUrls: [feedUrl], paused: true });
+    expect(await check()).toBe(false);
+    expect(calls).toBe(0);
+    await upsertReaderLens(rt.db, { id: "lens", title: "Read", sourceFeedUrls: [] });
+    for (status of [200, 301, 403, 404, 429, 503]) expect(await check()).toBe(false);
+    status = 410;
+    recommend = true;
+    expect(await check()).toBe(false);
+    recommend = false;
+    expect(await check()).toBe(false);
+    await setFollowingBlogroll(rt.db, record.id, false);
+    expect(await check()).toBe(true);
+    expect(await getFollowingByTarget(rt.db, "rss", feedUrl)).toBeNull();
+  });
+
+  it("only removes a Bluesky follow for explicit deletion of the exact DID", async () => {
+    const { runtime: rt } = await runtime();
+    const origin = "https://example.test";
+    const did = "did:plc:abcdef";
+    const feedUrl = "https://bsky.app/profile/" + did + "/rss";
+    const features = (await getSiteSettings(rt.db, origin)).features;
+    await updateSiteSettings(rt.db, { features: { ...features, feedSync: true } });
+    const { record } = await upsertFollowing(rt.db, { kind: "atproto", targetId: did, feedUrl, source: "api" });
+    const check = (status: string, active = false, returned = did) => reconcileFailedImport({
+      ...rt, resolveHostIps: async () => ["1.1.1.1"],
+      fetch: async () => Response.json({ did: returned, active, status })
+    }, origin, record.id, feedUrl, did, "blueskyUnavailable");
+    for (const reason of ["deactivated", "suspended", "takendown", "desynchronized", ""]) expect(await check(reason)).toBe(false);
+    expect(await check("deleted", true)).toBe(false);
+    expect(await check("deleted", false, "did:plc:another")).toBe(false);
+    expect(await check("deleted")).toBe(true);
+    expect(await getFollowingByTarget(rt.db, "atproto", did)).toBeNull();
+  });
+
+  it("protects a successful import on another device during verification", async () => {
+    const { runtime: rt } = await runtime();
+    const origin = "https://example.test";
+    const features = (await getSiteSettings(rt.db, origin)).features;
+    await updateSiteSettings(rt.db, { features: { ...features, feedSync: true } });
+    const url = "https://blog.example.org/feed";
+    const { record } = await upsertFollowing(rt.db, { kind: "rss", targetId: url, feedUrl: url, source: "api" });
+    const client = { ...rt, resolveHostIps: async () => ["1.1.1.1"], fetch: async () => {
+      expect(await confirmReaderImport(rt, origin, record.id, url, url, record.updatedAt)).toBe(true);
+      return new Response(null, { status: 404 });
+    }};
+    expect(await reconcileFailedImport(client, origin, record.id, url, url, "missing", record.updatedAt)).toBe(false);
+    expect((await getFollowingByTarget(rt.db, "rss", url))?.importDecision).toBe("imported");
+  });
+
+  it("requires a current revision and independent 404 for repeated missing feeds", async () => {
+    const { runtime: rt } = await runtime();
+    const origin = "https://example.test";
+    const features = (await getSiteSettings(rt.db, origin)).features;
+    await updateSiteSettings(rt.db, { features: { ...features, feedSync: true } });
+    const url = "https://blog.example.org/feed";
+    const { record } = await upsertFollowing(rt.db, { kind: "rss", targetId: url, feedUrl: url, source: "api" });
+    const check = (status: number, revision = record.updatedAt) => reconcileFailedImport({
+      ...rt, resolveHostIps: async () => ["1.1.1.1"], fetch: async () => new Response(null, { status })
+    }, origin, record.id, url, url, "missing", revision);
+    expect(await check(404, "stale")).toBe(false);
+    for (const code of [200, 403, 429, 503]) expect(await check(code)).toBe(false);
+    expect(await check(404)).toBe(true);
+    expect(await getFollowingByTarget(rt.db, "rss", url)).toBeNull();
+  });
 
   const bytes = (text: string) => new TextEncoder().encode(text);
 

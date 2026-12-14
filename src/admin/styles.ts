@@ -344,6 +344,7 @@ a:hover { text-decoration: underline; }
   font-size: 15px;
   text-decoration: none;
 }
+.entry-note { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .entry-title:hover { color: var(--accent); text-decoration: none; }
 .entry-meta {
   margin-top: 3px;

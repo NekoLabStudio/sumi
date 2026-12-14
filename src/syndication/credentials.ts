@@ -8,7 +8,7 @@ import { resolveAdminAuth } from "../auth/middleware.js";
 import { getSiteSettings, updateSiteSettings, type SiteSettings } from "../db/site.js";
 import { sanitizeReturnTo } from "../content/safe-html.js";
 import { isSafePublicUrl, safePublicFetch } from "../core/safe-fetch.js";
-import { resolveBufferService } from "./buffer-channels.js";
+import { discoverBufferChannels, resolveBufferService } from "./buffer-channels.js";
 
 export const SYNDICATION_PROVIDERS = ["mastodon", "bluesky", "pixelfed", "flickr", "buffer"] as const;
 export type SyndicationProvider = (typeof SYNDICATION_PROVIDERS)[number];
@@ -549,40 +549,23 @@ export async function fetchBufferChannelsWithKey(
   runtime: SumiRuntime,
   apiKey: string
 ): Promise<BufferChannelItem[]> {
-  const res = await runtime.fetch("https://api.buffer.com", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${apiKey.trim()}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      query: `query Channels { account { organizations { channels { id service name displayName isDisconnected } } } }`,
-    }),
+  const rawChannels = await discoverBufferChannels(async (query, variables) => {
+    const res = await runtime.fetch("https://api.buffer.com", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiKey.trim()}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ query, variables }),
+    });
+    if (!res.ok) throw new Error(`Buffer API error (${res.status}): ${await res.text()}`);
+    const json = (await res.json()) as { data?: Record<string, unknown>; errors?: { message: string }[] };
+    if (json.errors?.length) {
+      throw new Error(`Buffer channel lookup failed: ${json.errors.map(e => e.message).join("; ")}`);
+    }
+    if (!json.data) throw new Error("Buffer returned no channel data.");
+    return json.data;
   });
-  if (!res.ok) {
-    throw new Error(`Buffer API error (${res.status}): ${await res.text()}`);
-  }
-  const json = (await res.json()) as {
-    data?: {
-      account?: {
-        organizations?: Array<{
-          channels?: Array<{
-            id: string;
-            service: string;
-            name?: string;
-            displayName?: string;
-            isDisconnected?: boolean;
-          }>;
-        }>;
-      };
-    };
-    errors?: Array<{ message: string }>;
-  };
-  if (json.errors && json.errors.length > 0) {
-    throw new Error(`Buffer rejected the API key: ${json.errors.map((e) => e.message).join("; ")}`);
-  }
-
-  const rawChannels = (json.data?.account?.organizations ?? []).flatMap((o) => o.channels ?? []);
   const eligible = rawChannels.filter((ch) => !resolveBufferService(ch.service).excluded);
 
   const countByCanonical = new Map<string, number>();

@@ -1,14 +1,17 @@
+import { listReaderLenses } from "./lenses.js";
+import { readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import type { SumiRuntime } from "../ports/index.js";
 import { getSiteSettings, type SiteSettings } from "../db/site.js";
 import { ensurePdsAccount, type PdsAccount } from "../pds/keys.js";
 import { applyRepoWrites } from "../pds/repo.js";
-import { sendActivityPubFollow, sendActivityPubUndoFollow } from "../activitypub/federation.js";
+import { prepareActivityPubFollow, sendActivityPubUndoFollow } from "../activitypub/federation.js";
 import {
   deleteFollowingById,
   findFollowingByUrl,
   getFollowingById,
   getFollowingByTarget,
   listFollowing,
+  normalizeMatchUrl,
   upsertFollowing,
   type FollowingRecord,
   type FollowingRole,
@@ -121,22 +124,11 @@ async function applyActivityPubFollow(
   displayNameOverride?: string
 ): Promise<{ record: FollowingRecord; created: boolean }> {
   const existing = await getFollowingByTarget(runtime.db, "activitypub", target.targetId);
-  let activityId = existing?.activityId ?? null;
-  let status = existing?.status;
-
-  // Only send a Follow activity if this is a brand-new follow (or was previously rejected)
-  if (!existing || existing.status === "rejected") {
-    const sent = await sendActivityPubFollow(
-      runtime,
-      site,
-      { actorUri: target.targetId, inboxUri: target.inboxUri },
-      fallbackOrigin
-    );
-    activityId = sent.activityId;
-    status = "pending";
-  }
-
-  return upsertFollowing(runtime.db, {
+  const follow = !existing || existing.status === "rejected"
+    ? await prepareActivityPubFollow(runtime, site,
+        { actorUri: target.targetId, inboxUri: target.inboxUri }, fallbackOrigin)
+    : null;
+  const result = await upsertFollowing(runtime.db, {
     kind: "activitypub",
     targetId: target.targetId,
     handle: target.handle,
@@ -145,10 +137,50 @@ async function applyActivityPubFollow(
     siteUrl: target.siteUrl,
     feedUrl: target.feedUrl,
     inboxUri: target.inboxUri,
-    activityId,
-    status,
+    activityId: follow?.activityId,
+    status: follow ? "pending" : undefined,
     source,
   });
+  if (!follow) return result;
+  try {
+    await follow.send();
+  } catch (error) {
+    // Only undo this attempt if no response or newer request superseded it.
+    const condition = "WHERE id = ? AND activity_id = ? AND status = 'pending'";
+    const args = [result.record.id, follow.activityId];
+    if (result.created) {
+      await runtime.db.execute("DELETE FROM following " + condition, args);
+    } else {
+      await runtime.db.execute("UPDATE following SET status = 'rejected', activity_id = ? " + condition,
+        [existing?.activityId ?? null, ...args]);
+    }
+    throw error;
+  }
+  const current = await getFollowingById(runtime.db, result.record.id);
+  return { record: current ?? result.record, created: result.created };
+}
+
+export async function retryPendingFollow(runtime: SumiRuntime, id: string, origin: string): Promise<boolean> {
+  const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
+  if (!site.features.activitypub) return false;
+  const item = await getFollowingById(runtime.db, id);
+  if (item?.kind !== "activitypub" || item.status !== "pending" || !item.inboxUri) return false;
+  const follow = await prepareActivityPubFollow(runtime, site,
+    { actorUri: item.targetId, inboxUri: item.inboxUri }, origin);
+  const updated = await runtime.db.execute(
+    `UPDATE following SET activity_id = ?, updated_at = ?
+     WHERE id = ? AND status = 'pending' AND target_id = ? AND activity_id IS ?`,
+    [follow.activityId, new Date().toISOString(), id, item.targetId, item.activityId]
+  );
+  if (!updated.changes) return false;
+  try {
+    await follow.send();
+  } catch (error) {
+    await runtime.db.execute("UPDATE following SET activity_id = ? WHERE id = ? AND activity_id = ? AND status = 'pending'",
+      [item.activityId, id, follow.activityId]);
+    throw error;
+  }
+  return true;
 }
 
 export async function followTarget(
@@ -319,4 +351,94 @@ export async function unfollowByUrl(
     ids.push(record.id);
   }
   return { deleted: ids.length, ids };
+}
+
+// A failed reader import is only a hint. Check the original source independently
+// and re-read the record after network I/O before touching a follow.
+export async function reconcileFailedImport(
+  runtime: SumiRuntime, origin: string, id: string, feedUrl: string, targetId: string, reason: string, updatedAt?: string
+): Promise<boolean> {
+  const siteUrl = runtime.config.siteUrl ?? origin;
+  const eligible = async () => {
+    const site = await getSiteSettings(runtime.db, siteUrl);
+    if (!site.features.feedSync) return null;
+    const item = await getFollowingById(runtime.db, id);
+    if (!item || (updatedAt !== undefined && item.updatedAt !== updatedAt) || item.importDecision !== "pending" || item.inBlogroll || item.role !== "standalone" || item.kind === "activitypub" ||
+        item.targetId !== targetId || item.feedUrl !== feedUrl || item.status !== "active") return null;
+    const keys = new Set([item.feedUrl, item.profileUrl, item.siteUrl].map(normalizeMatchUrl).filter(Boolean));
+    for (const actor of [item.handle?.replace(/^@/, ""), item.targetId]) {
+      if (!actor || !item.feedUrl.includes("bsky.app/profile/")) continue;
+      keys.add("bsky.app/profile/" + actor);
+      keys.add("bsky.app/profile/" + actor + "/rss");
+    }
+    const lenses = await listReaderLenses(runtime.db);
+    if (lenses.some(lens => lens.sourceFeedUrls.some(url => keys.has(normalizeMatchUrl(url))))) return null;
+    return { site, item };
+  };
+  const original = await eligible();
+  if (!original) return false;
+  const { item } = original;
+  const url = new URL(feedUrl);
+  const bluesky = /^(www\.)?bsky\.app$/i.test(url.hostname);
+  try {
+    if (item.kind === "atproto" || bluesky) {
+      if (reason !== "blueskyUnavailable" || !bluesky) return false;
+      const actor = decodeURIComponent(url.pathname.split("/")[2] ?? "");
+      const did = item.kind === "atproto" ? item.targetId : actor;
+      if (!did.startsWith("did:") || !url.pathname.startsWith("/profile/") ||
+          (actor.startsWith("did:") && actor !== did)) return false;
+      const statusURL = "https://bsky.network/xrpc/com.atproto.sync.getRepoStatus?did=" + encodeURIComponent(did);
+      const response = await safePublicFetch(runtime, statusURL, {}, { timeoutMs: 5000, maxRedirects: 0 });
+      if (!response.ok) return false;
+      const status = JSON.parse(await readResponseTextWithLimit(response, 16384));
+      if (status.did !== did || status.active !== false || status.status !== "deleted") return false;
+    } else {
+      if (item.kind !== "rss" || (reason !== "gone" && reason !== "missing")) return false;
+      if (reason === "missing" && updatedAt === undefined) return false;
+      const response = await safePublicFetch(runtime, feedUrl, { headers: { accept: "application/rss+xml, application/atom+xml, application/feed+json, */*" } },
+        { requireHttps: true, timeoutMs: 5000, maxRedirects: 0 });
+      await response.body?.cancel();
+      if (response.status !== (reason === "missing" ? 404 : 410)) return false;
+    }
+  } catch {
+    return false;
+  }
+  const current = await eligible();
+  if (!current || current.item.updatedAt !== item.updatedAt || current.item.kind !== item.kind) return false;
+  return removeFailedImport(runtime, current.site, current.item, origin);
+}
+
+// Claim the exact revision before removing it. A successful import
+// from another client must win over an outstanding failure check.
+async function removeFailedImport(runtime: SumiRuntime, site: SiteSettings, item: FollowingRecord, origin: string) {
+  const result = await runtime.db.execute(
+    `UPDATE following SET import_decision = 'removing'
+     WHERE id = ? AND target_id = ? AND feed_url = ? AND updated_at = ?
+       AND role = 'standalone' AND import_decision IS NULL`,
+    [item.id, item.targetId, item.feedUrl, item.updatedAt]
+  );
+  if (!result.changes) return false;
+  try {
+    await undoSingleFollow(runtime, site, item, origin);
+    return true;
+  } finally {
+    await runtime.db.execute("UPDATE following SET import_decision = NULL WHERE id = ? AND import_decision = 'removing'", [item.id]);
+  }
+}
+
+export async function confirmReaderImport(
+  runtime: SumiRuntime, origin: string, id: string, targetId: string, feedUrl: string, updatedAt: string
+): Promise<boolean> {
+  const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
+  if (!site.features.feedSync) return false;
+  const item = await getFollowingById(runtime.db, id);
+  if (!item || item.role !== "standalone" || item.feedUrl !== feedUrl || item.targetId !== targetId) return false;
+  if (item.importDecision === "imported") return true;
+  const result = await runtime.db.execute(
+    `UPDATE following SET import_decision = 'imported', updated_at = ?
+      WHERE id = ? AND target_id = ? AND feed_url = ? AND updated_at = ?
+        AND role = 'standalone' AND import_decision IS NULL`,
+    [new Date().toISOString(), id, targetId, feedUrl, updatedAt]
+  );
+  return result.changes > 0;
 }

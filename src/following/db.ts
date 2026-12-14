@@ -22,6 +22,7 @@ export interface FollowingRecord {
   rkey: string | null;
   status: FollowingStatus;
   source: FollowingSource;
+  importDecision?: string;
   inBlogroll: boolean;
   createdAt: string;
   updatedAt: string;
@@ -42,6 +43,7 @@ interface FollowingRow {
   rkey: string | null;
   status: string;
   source: string;
+  import_decision?: string | null;
   in_blogroll?: number | null;
   created_at: string;
   updated_at: string;
@@ -66,6 +68,7 @@ function rowToFollowing(row: FollowingRow): FollowingRecord {
     rkey: row.rkey,
     status: (row.status as FollowingStatus) || "active",
     source: (row.source as FollowingSource) || "api",
+    importDecision: row.import_decision ?? "pending",
     inBlogroll: role !== "lens_only" && Boolean(row.in_blogroll),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -275,6 +278,14 @@ export async function updateFollowingStatus(
   );
 }
 
+export async function renameFollowing(db: Database, id: string, displayName: string): Promise<FollowingRecord | null> {
+  await db.execute(
+    "UPDATE following SET display_name = ?, updated_at = ? WHERE id = ?",
+    [displayName, new Date().toISOString(), id]
+  );
+  return getFollowingById(db, id);
+}
+
 export async function setFollowingBlogroll(
   db: Database,
   id: string,
@@ -318,22 +329,12 @@ export async function updateFollowingStatusByActivityId(
   status: FollowingStatus,
   expectedTargetId?: string
 ): Promise<boolean> {
-  const existing = expectedTargetId
-    ? await db.first<{ id: string }>(
-        "SELECT id FROM following WHERE kind = 'activitypub' AND activity_id = ? AND target_id = ?",
-        [activityId, expectedTargetId]
-      )
-    : await db.first<{ id: string }>(
-        "SELECT id FROM following WHERE kind = 'activitypub' AND activity_id = ?",
-        [activityId]
-      );
-  if (!existing) return false;
-  await db.execute("UPDATE following SET status = ?, updated_at = ? WHERE id = ?", [
-    status,
-    new Date().toISOString(),
-    existing.id,
-  ]);
-  return true;
+  const result = await db.execute(
+    `UPDATE following SET status = ?, updated_at = ?
+     WHERE kind = 'activitypub' AND activity_id = ? AND (? IS NULL OR target_id = ?)`,
+    [status, new Date().toISOString(), activityId, expectedTargetId ?? null, expectedTargetId ?? null]
+  );
+  return result.changes > 0;
 }
 
 export async function deleteFollowingById(db: Database, id: string): Promise<void> {
@@ -387,14 +388,18 @@ export async function updateFollowingMovedTarget(
   return getFollowingById(db, id);
 }
 
-export async function countFollowing(db: Database, kind?: FollowingKind): Promise<number> {
-  const row = kind
-    ? await db.first<{ total: number }>(
-        "SELECT COUNT(*) AS total FROM following WHERE kind = ? AND status != 'rejected'",
-        [kind]
-      )
-    : await db.first<{ total: number }>(
-        "SELECT COUNT(*) AS total FROM following WHERE status != 'rejected'"
-      );
+// The public network excludes outgoing requests that have not been accepted.
+const publicFollowing = "kind = 'activitypub' AND role = 'standalone' AND status IN ('accepted', 'active')";
+
+export async function listPublicFollowing(db: Database, limit: number, offset: number): Promise<string[]> {
+  const rows = await db.query<{ target_id: string }>(
+    `SELECT target_id FROM following WHERE ${publicFollowing} ORDER BY created_at DESC, target_id LIMIT ? OFFSET ?`,
+    [limit, offset]
+  );
+  return rows.map(row => row.target_id);
+}
+
+export async function countPublicFollowing(db: Database): Promise<number> {
+  const row = await db.first<{ total: number }>(`SELECT COUNT(*) AS total FROM following WHERE ${publicFollowing}`);
   return Number(row?.total ?? 0);
 }

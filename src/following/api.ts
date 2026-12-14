@@ -1,6 +1,6 @@
 import type { AppContext } from "../core/context.js";
-import { listFollowing, setFollowingBlogroll, type FollowingKind, type FollowingRole } from "./db.js";
-import { followTarget, unfollowById, unfollowByUrl, type FollowRequestInput } from "./service.js";
+import { listFollowing, renameFollowing, setFollowingBlogroll, type FollowingKind, type FollowingRole } from "./db.js";
+import { retryPendingFollow, confirmReaderImport, reconcileFailedImport, followTarget, unfollowById, unfollowByUrl, type FollowRequestInput } from "./service.js";
 
 export async function handleListFollowingApi(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
@@ -46,11 +46,16 @@ export async function handleUpdateFollowingApi(c: AppContext): Promise<Response>
   if (!id) {
     return c.json({ error: "invalid_request", message: "Missing following id." }, 400);
   }
-  const body = (await c.req.json().catch(() => ({}))) as { inBlogroll?: unknown };
-  if (typeof body.inBlogroll !== "boolean") {
-    return c.json({ error: "invalid_request", message: "Provide a boolean inBlogroll value." }, 400);
+  const body = (await c.req.json().catch(() => ({}))) as { inBlogroll?: unknown; displayName?: unknown } | null;
+  const name = typeof body?.displayName === "string" ? body.displayName.trim() : "";
+  let updated;
+  if (name && body?.inBlogroll === undefined) {
+    updated = await renameFollowing(runtime.db, id, name);
+  } else if (typeof body?.inBlogroll === "boolean" && body.displayName === undefined) {
+    updated = await setFollowingBlogroll(runtime.db, id, body.inBlogroll);
+  } else {
+    return c.json({ error: "invalid_request", message: "Provide a nonempty displayName or a boolean inBlogroll." }, 400);
   }
-  const updated = await setFollowingBlogroll(runtime.db, id, body.inBlogroll);
   if (!updated) {
     return c.json({ error: "not_found", message: "Following entry not found." }, 404);
   }
@@ -88,4 +93,39 @@ export async function handleDeleteFollowingByUrlApi(c: AppContext): Promise<Resp
   }
   const result = await unfollowByUrl(runtime, targetUrl, origin);
   return c.json(result);
+}
+
+export async function handleFailedImportApi(c: AppContext): Promise<Response> {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  if (!id || typeof body?.feedUrl !== "string" || typeof body.targetId !== "string" ||
+      typeof body.updatedAt !== "string" || !["gone", "missing", "blueskyUnavailable"].includes(body.reason)) {
+    return c.json({ error: "invalid_request" }, 400);
+  }
+  const deleted = await reconcileFailedImport(c.get("runtime"), new URL(c.req.url).origin,
+    id, body.feedUrl, body.targetId, body.reason, body.updatedAt);
+  return c.json({ deleted });
+}
+
+export async function handleImportReviewApi(c: AppContext): Promise<Response> {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  if (!id || typeof body?.feedUrl !== "string" || typeof body.targetId !== "string" ||
+      typeof body.updatedAt !== "string" || body.action !== "imported") {
+    return c.json({ error: "invalid_request" }, 400);
+  }
+  const applied = await confirmReaderImport(c.get("runtime"), new URL(c.req.url).origin,
+    id, body.targetId, body.feedUrl, body.updatedAt);
+  return c.json({ applied });
+}
+
+export async function handleRetryFollowApi(c: AppContext): Promise<Response> {
+  const id = c.req.param("id");
+  if (!id) return c.json({ error: "invalid_request" }, 400);
+  try {
+    const sent = await retryPendingFollow(c.get("runtime"), id, new URL(c.req.url).origin);
+    return sent ? c.json({ sent }) : c.json({ error: "not_pending" }, 409);
+  } catch {
+    return c.json({ error: "delivery_failed" }, 502);
+  }
 }

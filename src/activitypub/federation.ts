@@ -50,10 +50,10 @@ import { ACTIVITYPUB_TASK_JOB, SqliteAlarmQueue } from "./queue.js";
 import { randomId } from "../auth/crypto.js";
 import { isSafePublicUrl, readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import {
-  countFollowing,
+  countPublicFollowing,
   deleteFollowingById,
   getFollowingByTarget,
-  listFollowing,
+  listPublicFollowing,
   updateFollowingMovedTarget,
   updateFollowingStatus,
   updateFollowingStatusByActivityId,
@@ -290,56 +290,47 @@ function createSharedBuilder() {
       return buildNoteForPost(ctx, site, handle, post);
     });
 
-  builder
-    .setFollowersDispatcher("/users/{identifier}/followers", async (ctx, identifier) => {
-      const runtime = ctx.data;
-      const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
-      const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
-      if (identifier.toLowerCase() !== handle) return null;
+  // Mastodon treats both lists as hidden if either collection lacks a first page.
+  const pageSize = 40;
+  const networkOwner = async (ctx: Context<SumiRuntime>, identifier: string) => {
+    const site = await getSiteSettings(ctx.data.db, ctx.data.config.siteUrl ?? ctx.origin);
+    return site.features.activitypub && identifier.toLowerCase() === (site.activitypubConfig.handle || "owner").toLowerCase();
+  };
+  const firstPage = async (ctx: Context<SumiRuntime>, identifier: string) =>
+    await networkOwner(ctx, identifier) ? "0" : null;
+  const offsetFor = (cursor: string) => /^(0|[1-9][0-9]{0,9})$/.test(cursor) ? Number(cursor) : null;
 
-      const followers = await listFollowers(runtime.db);
-      const items: Recipient[] = followers.map((f) => ({
+  builder
+    .setFollowersDispatcher("/users/{identifier}/followers", async (ctx, identifier, cursor) => {
+      if (!await networkOwner(ctx, identifier)) return null;
+      // Fedify also uses the no-cursor dispatcher for outbound delivery to all followers.
+      const offset = cursor == null ? 0 : offsetFor(cursor);
+      if (offset == null) return null;
+      const followers = await listFollowers(ctx.data.db, cursor == null ? undefined : { limit: pageSize + 1, offset });
+      const nextCursor = cursor != null && followers.length > pageSize ? String(offset + pageSize) : null;
+      const items: Recipient[] = (nextCursor ? followers.slice(0, pageSize) : followers).map((f) => ({
         id: new URL(f.actorUri),
         inboxId: new URL(f.inboxUri),
         endpoints: f.sharedInboxUri ? { sharedInbox: new URL(f.sharedInboxUri) } : null,
       }));
-      return { items };
+      return { items, nextCursor };
     })
-    .setCounter(async (ctx, identifier) => {
-      const runtime = ctx.data;
-      const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
-      const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
-      if (identifier.toLowerCase() !== handle) return null;
-      return countFollowers(runtime.db);
-    });
+    .setFirstCursor(firstPage)
+    .setCounter(async (ctx, identifier) =>
+      await networkOwner(ctx, identifier) ? countFollowers(ctx.data.db) : null);
 
   builder
-    .setFollowingDispatcher("/users/{identifier}/following", async (ctx, identifier) => {
-      const runtime = ctx.data;
-      const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
-      const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
-      if (identifier.toLowerCase() !== handle) return null;
-
-      const items = (
-        await listFollowing(runtime.db, { kind: "activitypub", includeRejected: false })
-      )
-        .map((f) => {
-          try {
-            return new URL(f.targetId);
-          } catch {
-            return null;
-          }
-        })
-        .filter((u): u is URL => u !== null);
-      return { items };
+    .setFollowingDispatcher("/users/{identifier}/following", async (ctx, identifier, cursor) => {
+      if (!await networkOwner(ctx, identifier) || cursor == null) return null;
+      const offset = offsetFor(cursor);
+      if (offset == null) return null;
+      const actors = await listPublicFollowing(ctx.data.db, pageSize + 1, offset);
+      const items = actors.slice(0, pageSize).flatMap(id => URL.canParse(id) ? [new URL(id)] : []);
+      return { items, nextCursor: actors.length > pageSize ? String(offset + pageSize) : null };
     })
-    .setCounter(async (ctx, identifier) => {
-      const runtime = ctx.data;
-      const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
-      const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
-      if (identifier.toLowerCase() !== handle) return null;
-      return countFollowing(runtime.db, "activitypub");
-    });
+    .setFirstCursor(firstPage)
+    .setCounter(async (ctx, identifier) =>
+      await networkOwner(ctx, identifier) ? countPublicFollowing(ctx.data.db) : null);
 
   builder
     .setOutboxDispatcher("/users/{identifier}/outbox", async (ctx, identifier) => {
@@ -435,6 +426,8 @@ function createSharedBuilder() {
         await removeFollower(runtime.db, undoActor);
       }
     })
+    // An explicit Follow ID from a prior attempt must not update a newer
+    // request. Fall back to the actor for peers that omit the Follow ID.
     .on(Accept, async (ctx, accept) => {
       const runtime = ctx.data;
       const actorId = accept.actorId?.href;
@@ -442,7 +435,7 @@ function createSharedBuilder() {
       const objId = accept.objectId?.href;
       if (objId) {
         const updated = await updateFollowingStatusByActivityId(runtime.db, objId, "accepted", actorId);
-        if (updated) return;
+        if (updated || objId.includes("#follow-")) return;
       }
       await updateFollowingStatus(runtime.db, "activitypub", actorId, "accepted");
     })
@@ -453,7 +446,7 @@ function createSharedBuilder() {
       const objId = reject.objectId?.href;
       if (objId) {
         const updated = await updateFollowingStatusByActivityId(runtime.db, objId, "rejected", actorId);
-        if (updated) return;
+        if (updated || objId.includes("#follow-")) return;
       }
       await updateFollowingStatus(runtime.db, "activitypub", actorId, "rejected");
     })
@@ -913,12 +906,12 @@ export async function handleListFollowersApi(c: AppContext): Promise<Response> {
   return c.json({ items, total: items.length, software: `sumi/${SUMI_VERSION}` });
 }
 
-export async function sendActivityPubFollow(
+export async function prepareActivityPubFollow(
   runtime: SumiRuntime,
   site: SiteSettings,
   target: { actorUri: string; inboxUri: string },
   fallbackOrigin: string
-): Promise<{ activityId: string }> {
+): Promise<{ activityId: string; send: () => Promise<void> }> {
   const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
   const origin = (site.url || fallbackOrigin).replace(/\/+$/, "");
   const federation = await buildFederationForSite(runtime, site, origin);
@@ -932,16 +925,17 @@ export async function sendActivityPubFollow(
     object: new URL(target.actorUri),
   });
 
-  await ctx.sendActivity(
-    { identifier: handle },
-    {
-      id: new URL(target.actorUri),
-      inboxId: new URL(target.inboxUri),
+  // The caller must persist the activity ID before delivery can trigger a reply.
+  return {
+    activityId,
+    async send() {
+      await ctx.sendActivity(
+        { identifier: handle },
+        { id: new URL(target.actorUri), inboxId: new URL(target.inboxUri) },
+        follow
+      );
     },
-    follow
-  );
-
-  return { activityId };
+  };
 }
 
 export async function sendActivityPubUndoFollow(
@@ -1110,19 +1104,9 @@ export async function handleIncomingActivityPubMove(
   if (alreadyFollowingNew) {
     await deleteFollowingById(runtime.db, existing.id);
   } else {
-    let followActivityId: string | null = null;
-    try {
-      const sent = await sendActivityPubFollow(
-        runtime,
-        site,
-        { actorUri: newActorUri, inboxUri: newInboxUri },
-        input.fallbackOrigin
-      );
-      followActivityId = sent.activityId;
-    } catch {
-      // Still update the follow record as pending even if immediate delivery queues/fails
-    }
-
+    const follow = await prepareActivityPubFollow(
+      runtime, site, { actorUri: newActorUri, inboxUri: newInboxUri }, input.fallbackOrigin
+    );
     await updateFollowingMovedTarget(runtime.db, existing.id, {
       targetId: newActorUri,
       handle: newHandle,
@@ -1131,9 +1115,14 @@ export async function handleIncomingActivityPubMove(
       siteUrl: existing.siteUrl,
       feedUrl: newFeedUrl,
       inboxUri: newInboxUri,
-      activityId: followActivityId,
+      activityId: follow.activityId,
       status: "pending",
     });
+    try {
+      await follow.send();
+    } catch {
+      // Preserve the verified move. Delivery can be retried from Following.
+    }
   }
 
   // Best-effort Undo(Follow) to the old server

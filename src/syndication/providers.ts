@@ -5,6 +5,7 @@ import { inferMimeType } from "../media/dimensions.js";
 import { prepareSyndicationImage, resolveBufferCompatibleImageUrl } from "./media.js";
 import {
   bufferChannelMatches,
+  discoverBufferChannels,
   parseSyndicationTarget,
   resolveBufferService,
 } from "./buffer-channels.js";
@@ -681,14 +682,7 @@ async function publishBuffer(
 
   const graphql = await createBufferClient(runtime, site);
 
-  // Resolve channel dynamically at publish time from BUFFER_API_KEY
-  const channelsData = await graphql(
-    `query Channels { account { organizations { channels { id service name displayName } } } }`
-  );
-  const orgs =
-    ((channelsData.account as { organizations?: Array<{ channels?: Array<{ id: string; service: string; name?: string; displayName?: string }> }> })
-      ?.organizations) ?? [];
-  const allChannels = orgs.flatMap((o) => o.channels ?? []);
+  const allChannels = await discoverBufferChannels(graphql);
   const matched = allChannels.filter((ch) => bufferChannelMatches(ch, service, account));
   if (matched.length === 0) {
     throw new Error(

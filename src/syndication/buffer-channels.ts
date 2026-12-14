@@ -101,3 +101,43 @@ export function bufferChannelMatches(
     .map((v) => v.replace(/^@/, "").toLowerCase());
   return candidates.some((c) => c === needle);
 }
+
+interface BufferChannel {
+  id: string;
+  service: string;
+  name?: string;
+  displayName?: string;
+  isDisconnected?: boolean;
+}
+
+type ChannelQuery = (query: string, variables?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+// A nested account query can fail the entire lookup for a single inaccessible
+// organization. Ask for channels in each organization the token can access.
+export async function discoverBufferChannels(graphql: ChannelQuery): Promise<BufferChannel[]> {
+  const fields = "id service name displayName isDisconnected";
+  const denied = (error: unknown) => error instanceof Error && /not authorized to access this resource/i.test(error.message);
+  try {
+    const result = await graphql(`query Channels { account { organizations { channels { ${fields} } } } }`);
+    const account = result.account as { organizations: { channels: BufferChannel[] }[] };
+    return account.organizations.flatMap(org => org.channels);
+  } catch (error) {
+    if (!denied(error)) throw error;
+    const result = await graphql("query Organizations { account { organizations { id } } }");
+    const account = result.account as { organizations: { id: string }[] };
+    const channels: BufferChannel[] = [];
+    for (const org of account.organizations) {
+      try {
+        const data = await graphql(
+          `query OrganizationChannels($input: ChannelsInput!) { channels(input: $input) { ${fields} } }`,
+          { input: { organizationId: org.id } }
+        );
+        channels.push(...(data.channels as BufferChannel[]));
+      } catch (orgError) {
+        if (!denied(orgError)) throw orgError;
+      }
+    }
+    if (!channels.length) throw error;
+    return channels;
+  }
+}

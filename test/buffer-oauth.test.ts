@@ -23,6 +23,44 @@ describe("Buffer OAuth 2.0 + PKCE and single-use rotating refresh tokens", () =>
     return row ? (JSON.parse(row.credentials_json) as Record<string, string>) : {};
   }
 
+  it("checks authorized organizations separately when the nested OAuth channel lookup is denied", async () => {
+    const denied = { errors: [{ message: "Not authorized to access this resource" }] };
+    await h.setMockFetch(async (_input, init) => {
+      const { query, variables } = JSON.parse(String(init?.body));
+      if (query.includes("query Organizations")) {
+        return Response.json({ data: { account: { organizations: [{ id: "other" }, { id: "mine" }] } } });
+      }
+      if (query.includes("channels(input:") && variables.input.organizationId === "mine") {
+        return Response.json({ data: { channels: [{ id: "c1", service: "twitter", name: "Alice" }] } });
+      }
+      return Response.json(denied);
+    });
+    const res = await h.request("/api/v1/syndication/providers/buffer", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ accessToken: "test-token", clientId: "test-client" }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ authType: "oauth", channels: [{ id: "c1" }] });
+  });
+
+  it("does not save an OAuth token when no organization authorizes channel access", async () => {
+    await h.setMockFetch(async (_input, init) => {
+      const { query } = JSON.parse(String(init?.body));
+      return query.includes("query Organizations")
+        ? Response.json({ data: { account: { organizations: [{ id: "other" }] } } })
+        : Response.json({ errors: [{ message: "Not authorized to access this resource" }] });
+    });
+    const res = await h.request("/api/v1/syndication/providers/buffer", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ accessToken: "denied-token", clientId: "test-client" }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "verification_failed", message: expect.stringContaining("channel lookup") });
+    expect(await readBufferCreds()).toEqual({});
+  });
+
   it("stores Buffer OAuth credentials, marks freshness as fresh beyond 1 year and rotates refresh tokens atomically on concurrent refreshes", async () => {
     let refreshCalls = 0;
     let lastUsedRefreshToken = "";
