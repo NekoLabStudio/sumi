@@ -1,108 +1,52 @@
-# Themes and appearance
+# Appearance and navigation
 
-Sumi renders your site with LiquidJS templates and ships with eight built-in themes. You can customise colours and links from the admin UI or install your own LiquidJS theme.
+Open **Appearance** in the web admin to change the design of your website. You can switch themes without editing posts or changing their addresses.
 
 In this guide you will learn:
 
-- how to switch built-in themes, accent colours and navigation links
-- how Sumi Drive speeds up page transitions
-- how to build and upload a custom LiquidJS theme
+- how to choose a theme and an accent colour
+- how to change your menu and profile links
+- how to install and update a custom theme
 
-## Built-in themes
+## Choose a theme
 
-Open **Appearance** in `/admin` to switch between the eight built-in themes:
+Compare the previews in **Appearance**. Check a long post, an untitled note and a photo on your own site when choosing a layout.
 
-- **Editorial** is a warm, serif-forward journal layout with generous typography.
-- **Minimal** is a crisp, compact layout using system sans-serif typography.
-- **Broadsheet** pairs a centred print masthead and featured lead story with a two-column newspaper grid.
-- **Folio** is a wide exhibition gallery with framed photo plates and quiet placard captions.
-- **Notebook** pairs a sticky left garden sidebar with a margin-dated commonplace ledger.
-- **Terminal** is a structured monospace field log with architectural rules and ISO timestamps.
-- **Nocturne** is a dark-first midnight salon with warm brass hairlines and framed cards.
-- **Zine** brings small-press Swiss risograph character with bold ink borders and offset cards.
+![The same homepage in Editorial, Minimal, Broadsheet, Folio, Notebook, Terminal, Nocturne and Zine](../assets/theme-previews.png)
 
-Pick one of the six curated accent swatches or choose any custom colour with the colour picker. Changes preview immediately on the theme cards.
+| Theme | Layout |
+| --- | --- |
+| Editorial | A single reading column with serif text |
+| Minimal | Compact spacing and a system sans-serif font |
+| Broadsheet | A newspaper layout with a featured story and two columns |
+| Folio | Large framed photos and captions |
+| Notebook | A sidebar and dates in the margin |
+| Terminal | Monospace text, horizontal rules and numeric dates |
+| Nocturne | A dark background with gold accents and framed posts |
+| Zine | Bold borders and offset cards |
+
+Choose a colour swatch or use the colour picker. The previews update as you change the colour. Check links in light and dark mode. A custom theme can set its own colours, including the [RSS preview accent](../developers/templates.md#feeds).
 
 ## Menu and profile links
 
-Use **Menu links** to control the top navigation bar. If you leave it empty, Sumi links your published static pages automatically.
+Use **Menu links** for the pages you want in the main menu. For example, add About with the address `/about/` and Reading with the address of your [reading list](lists.md). In Editorial, leaving the menu empty shows your published pages automatically.
 
-Use **Profile links** to list your profiles on other sites (such as GitHub, Mastodon or personal links). Sumi adds `rel="me"` automatically so Mastodon and IndieAuth services can verify your domain.
+Add links to your other accounts under **Profile links**. Built-in layouts can mark these links with `rel="me"` so services such as Mastodon can check that the profiles belong to you.
 
-## Sumi Drive
+With smooth page transitions enabled, Sumi Drive can replace the main content when a visitor follows an internal link. The theme decides which part of the page changes. Links still work as ordinary page loads without JavaScript.
 
-Sumi includes a lightweight client-side navigation runtime served at `/_sumi/runtime.js`. When enabled on a theme (and in the admin UI), internal links swap content in place with a delayed progress bar (and optional browser view transitions in custom themes), falling back to standard page loads if JavaScript is unavailable.
+## Install a custom theme
 
-## Building a custom theme
+Custom themes require media storage. On Workers, [enable R2](../deployment/cloudflare-workers.md#enable-uploads) first. Only install templates and scripts from a source you trust.
 
-A custom theme is a folder of `.liquid` templates, stylesheets and an optional `theme.json` manifest:
+In **Appearance**, expand **Install a custom theme**. For a local theme, select the folder containing the templates and `theme.json` if supplied. Choose **Upload theme**, then select the theme to use it.
 
-```json
-{
-  "id": "notebook",
-  "name": "Notebook",
-  "description": "A minimal personal theme.",
-  "version": "1.0.0"
-}
-```
+## Install from GitHub
 
-To match the RSS preview to your theme, add `"feedAccentColor": "#23a6d5"` to `theme.json`. Sumi adjusts the colour for readability in light and dark mode. Omit it to use the site accent. Feed readers still receive the full posts.
+For a public repository, enter `owner/repository`. If necessary, specify the branch and the subfolder containing the theme files. Choose **Install from GitHub**.
 
-For longer previews in a post list, use `{% assign preview = post | post_excerpt: 70 %}`. Render `{{ preview.excerptHtml }}` and show a link to the full post when `preview.hasMore` is true. Sumi finishes the block containing the 70th word unless the opening block is unusually long. A manual `<!-- more -->` marker takes priority.
+For a private repository, connect GitHub first. Give a fine-grained token read access to the repository's contents or connect GitHub in Inkstead. Select the repository and check the branch.
 
-Any template you omit falls back to **Editorial**, so you only need to include the files you want to override. Supported template filenames are:
+Use **Sync** to pull changes manually. Enable **Auto-update** if you want new commits on the chosen branch to reach your website automatically. If a change breaks the layout, switch to a built-in theme while you check the files.
 
-| File | Purpose |
-| --- | --- |
-| `layout.liquid` | Outer HTML shell (receives `content_for_layout`, `site`, `meta`) |
-| `home.liquid` | Homepage post list and pagination |
-| `post.liquid` | Single article or note (with replies and webmentions) |
-| `page.liquid` | Static page |
-| `category.liquid` | Category archive page |
-| `collection.liquid` | Optional custom layout for Lists |
-| `feed.xml.liquid` | Optional custom RSS 2.0 XML template |
-| `feed.json.liquid` | Optional custom JSON Feed template |
-| `404.liquid` | Not-found page |
-| `styles.css` | Theme stylesheet (served at `/_sumi/theme/<id>/v/<hash>/styles.css` with immutable caching) |
-| `public/...` | Optional static pages, binary assets and custom `.liquid` pages served at the site root |
-
-> **Note:** Custom themes require media storage to be enabled (Cloudflare R2 on Cloudflare Workers, or local disk on self-hosted instances) so static theme stylesheets, fonts and images are stored outside the database and cached at the edge.
-
-### Static pages and assets in `public/`
-
-Any files placed under `public/` in your custom theme are served from the site root when no post, page or list uses that path:
-
-- **Static HTML pages** such as `public/inkstead/indieauth/index.html` or `public/inkstead/buffer/callback/index.html` are served verbatim at `/inkstead/indieauth/` and `/inkstead/buffer/callback/` without wrapping them in `layout.liquid`.
-- **Binary assets** such as `public/favicon.ico`, `public/og-image.png`, `public/fonts/display.woff2` or `public/assets/icon.png` (up to 1 MiB per file) are stored with the theme and served with the matching `Content-Type`.
-- **Custom Liquid pages** such as `public/inkstead/index.liquid` render with full access to `site`, `posts`, `pages` and `categories`. Documents starting with `<!doctype html>` or `<html>` render standalone; fragments are wrapped in `layout.liquid`.
-
-To install a theme from your computer, expand **Install a custom theme** under **Appearance** in `/admin`, pick your theme folder and click **Upload theme**. You can also push themes programmatically via `PUT /api/v1/themes/:id` with an admin bearer token.
-
-## Developing a theme locally with the CLI
-
-You do not need to set up a full Sumi server to design or test a theme. The `sumi` binary includes local theme tooling with realistic sample posts, photos, comments, pages and lists:
-
-```bash
-sumi theme init ./my-theme --from editorial
-sumi theme dev ./my-theme --open
-sumi theme check ./my-theme
-```
-
-`sumi theme dev` starts a temporary preview server, watches your folder for edits and reloads the browser automatically on save. When you are ready to publish to your hosted site, sign in once and push it directly:
-
-```bash
-sumi login https://yourdomain.com
-sumi theme push ./my-theme --activate
-```
-
-### Using the CLI MCP server with coding agents
-
-If you build themes with a coding agent (such as Claude Code, Cursor, Codex or Antigravity), configure `sumi mcp` as a local MCP server. It bundles Sumi's documentation offline (`docs_search`, `docs_read`) alongside `theme_init`, `theme_check` and `theme_push`, so the agent can look up template variables and verify every route before pushing changes. Run `sumi mcp --print-config` to print the JSON snippet for your editor.
-
-## Installing a theme from GitHub
-
-You can install a theme directly from a GitHub repository under **Appearance -> Install a custom theme**:
-
-- **Public repositories** work without signing in to GitHub: enter `owner/repo` (and an optional branch or subfolder) and click **Install from GitHub**.
-- **Private repositories** reuse your site's GitHub connection. Connect with a fine-grained personal access token (`Contents: Read-only`) in the web admin or sign in with one tap in the Inkstead app, then pick a repository from the list.
-- Turn on **Auto-update when the repository changes** to check the branch automatically and pull new commits without re-uploading files, or click **Sync** on the theme card at any time.
+To design your own theme, use `sumi theme dev` to preview it with sample content. See [Building a theme](../developers/building-a-theme.md) and the [template reference](../developers/templates.md).

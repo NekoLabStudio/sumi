@@ -55,6 +55,7 @@ jobs:
           wait $PID 2>/dev/null || true
           ./dist/sumi auth recover --data-dir "$DATA_DIR" | grep -q '/admin/recover?token='
           ./dist/sumi migrate --data-dir "$DATA_DIR"
+          ./dist/sumi auth reset-password --data-dir "$DATA_DIR" --username owner --password smoke-test-only --clear-2fa | grep -q 'Two-factor authentication was disabled'
           ./dist/sumi mcp --print-config | grep -q '"command": "sumi"'
 
   test-docker:
@@ -73,6 +74,7 @@ jobs:
         with:
           fetch-depth: 0
       - run: sh -n support/install.sh
+      - run: python3 -B docs-site/test_build.py
       - run: python3 docs-site/build.py --output dist/docs-site
       - run: |
           test -s dist/docs-site/index.html

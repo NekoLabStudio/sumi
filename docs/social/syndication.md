@@ -1,38 +1,41 @@
-# Cross-posting and Webmentions
+# Cross-posting
 
-Beyond native Fediverse and Bluesky federation, Sumi can cross-post your new posts to social networks automatically and exchange replies with other indie websites via Webmentions.
+Cross-posting sends a copy of a new website post to an account you already use. Choose the accounts in **Social** under **Cross-posting**. If you want people to follow the website itself, see [Fediverse](fediverse.md) or [Bluesky](bluesky.md).
 
-All cross-posting credentials are stored privately in your Sumi database and configured straight from `/admin/social` or Inkstead's **Website Settings** (no Cloudflare secrets or config files needed).
+## Connect an account
 
-## Connecting accounts
+Choose **Connect** beside the service. Sumi saves the connection in the website database. After connecting, select the destinations you want to use and choose **Save social settings**.
 
-Open **Social & Federation** in `/admin` and scroll to **Cross-posting**. Click **Connect** beside any service to set it up:
+### Mastodon and Pixelfed
 
-| Service | How setup works |
-| --- | --- |
-| **Mastodon** | Enter your server domain and click **Sign in with Mastodon** (one-click OAuth). Hidden automatically when native Fediverse is on. |
-| **Pixelfed** | Enter your server domain and click **Sign in with Pixelfed** (one-click OAuth). |
-| **Bluesky** | Enter your handle and a dedicated Bluesky app password. Hidden automatically when the embedded Bluesky PDS is on. |
-| **Flickr** | Enter your Flickr app key and secret, then click **Sign in with Flickr** to complete 3-legged OAuth. Comments on syndicated Flickr photos also sync into your **Replies** inbox, and you can reply back to them. |
-| **Buffer** | Sign in with Buffer OAuth (one tap in Inkstead, or in the web admin when `BUFFER_CLIENT_ID` is set) or paste a Personal API key. Sumi loads your connected Buffer channels (X, LinkedIn, Threads, Facebook, Instagram, Pinterest, TikTok, YouTube) automatically so you can tick the ones you want. |
+Enter the server domain, such as `mastodon.social`, and choose the sign-in button for that service. Check the account in the browser before approving. Use a photo post to test Pixelfed.
 
-> **Note:** Buffer OAuth connections refresh tokens automatically in the background with single-use refresh token rotation. If you connect with a Personal API key instead, Buffer keys expire after 365 days and Sumi warns you in both the web admin and Inkstead starting 30 days before expiry.
+### Bluesky
 
-## Automatic cross-posting and retries
+Use your handle and an app password issued by your provider. Keep your main password for signing in or [transferring an account](bluesky.md#transfer-an-existing-account).
 
-When you publish a post, Sumi queues background jobs for each enabled target and retries automatically with exponential backoff if a network is temporarily unavailable. You can view the delivery status of each network in the editor sidebar on any published post.
+Sumi skips a separate Mastodon or Bluesky delivery when the site already publishes there through its own active account. After moving that account elsewhere, you can connect the new account here.
 
-Buffer sends a post to the network a moment after Sumi hands it over, so the link to it (on X, say) appears in the sidebar a few minutes later. If Buffer can't send it, the network shows as failed there with Buffer's reason.
+### Flickr
 
-Each post is shared once, when it is first published. Editing it later updates your website but doesn't post it again. To share a post that was never cross-posted (one written before you connected a network, say), or to try a network again after fixing its connection, click **Share now** in the editor sidebar.
+Create a [Flickr app key](https://www.flickr.com/services/apps/create/apply/). Enter its key and secret and choose **Sign in with Flickr**. Publish a photo to test the connection. Sumi uses the post text as the photo description. Comments on shared Flickr photos can appear in **Replies**, where you can answer them.
 
-### Cross-posting replies
+### Buffer
 
-A reply is only cross-posted to a network that can see the post it answers, so it never appears there out of context. A reply to a Bluesky post goes to Bluesky, and a reply to a Fediverse post goes to Mastodon. If a reply shows Mastodon as skipped and hovering over it asks you to reconnect, click **Connect** beside Mastodon again (finding the post being answered needs a permission that older connections don't have), then click **Retry** beside the reply under **Replies**, **Sent**. Retry also works for any reply that failed to cross-post.
+Sign in with Buffer through Inkstead or use **Sign in with Buffer** in the web admin if the server has `BUFFER_CLIENT_ID` configured. Alternatively, paste a personal API key. Choose the specific channels you want. If you have two accounts on the same network, check their names before saving.
 
-## Replies from other sites (Webmentions)
+Sumi renews a Buffer sign-in automatically when it can. If you see **Reconnect Buffer**, sign in again and check the selected channels. Reconnect disconnected channels in Buffer first. For a personal API key, Sumi warns you during the last 30 days of its expected one-year lifetime.
 
-Toggle **Replies from other sites (Webmentions)** on under **Social & Federation** to advertise your Webmention endpoint (`<link rel="webmention">`) on every page.
+## Check a delivery
 
-- **Outbound:** When you publish, edit or delete a post that links to another site, Sumi discovers that site's Webmention endpoint and notifies it automatically.
-- **Inbound:** Incoming Webmentions are verified against the source page before being stored, and wait in **Replies** -> **Pending** until you approve or hide them.
+Publish a post you are happy to share. Open the published post in the editor and check the delivery status in the sidebar. Buffer may accept the post before the network supplies its link. Wait for the status to update before trying again.
+
+Automatic sharing happens on first publication, including scheduled publication. Editing a published post does not resend it. Use **Share now** to send a previously unshared post or retry a missing destination after fixing its connection.
+
+If a writing app sends an empty list of destinations, Sumi skips cross-posting for that post. If the app leaves the choice out, Sumi uses the site's defaults. Your site's own federation settings apply separately.
+
+## Reply on the original network
+
+Sumi tries to find the post you are answering on the destination network. If it cannot find the original, it skips the reply so it does not appear as a separate post.
+
+Check **Sent** in **Replies**. If Mastodon needs additional permission to look up the original, reconnect Mastodon in **Social** and choose **Retry** beside the reply. For replies between websites, see [Webmentions](webmentions.md).

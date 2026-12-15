@@ -1,67 +1,50 @@
 # Sumi
 
-Sumi is a personal publishing engine for indie websites. It runs the same TypeScript core on **Cloudflare Workers** (a single SQLite Durable Object plus R2, fitting inside the free tier) or as a **self-hosted binary or Docker container** on macOS and Linux.
+Sumi lets you publish a blog, photos and lists on your own website. Write in Markdown at `/admin` or connect a writing app such as Inkstead. Readers can subscribe by RSS or follow your site on the Fediverse and Bluesky.
 
-## What Sumi includes
+## Try v3 locally
 
-- **Calm built-in admin (`/admin`):** Write articles, short notes, static pages and scheduled posts in Markdown with drag-and-drop photo/video uploads, categories, Lists and Sumi Drive transitions.
-- **Themes and feeds:** Eight built-in LiquidJS themes (Editorial, Minimal, Broadsheet, Folio, Notebook, Terminal, Nocturne and Zine), custom theme uploads and GitHub theme sync, styled browser RSS (`/feed.xml`), JSON Feed (`/feed.json`), sitemaps and portable Markdown ZIP exports.
-- **Lists and wishlists:** Structured public or unlisted collections with gift reservations, One/Multiple/Unlimited quantities and surprise-preserving reveal dates.
-- **Native social web:** Opt-in Fediverse support (ActivityPub via Fedify), an embedded single-user Bluesky ATProto PDS (OAuth 2.1, firehose, CAR backup and account migration), bidirectional Webmentions and DB-backed cross-posting (Mastodon, Pixelfed, Bluesky, Flickr and Buffer).
-- **Composable security:** Passkeys, username/password with optional TOTP 2FA and recovery codes, IndieAuth + Micropub for apps like Inkstead, plus emergency CLI and Cloudflare recovery.
-
-## Quick start
-
-### Self-hosted binary
-
-Install the standalone binary on macOS (Apple Silicon) or Linux (`x86_64` or `arm64`):
-
-```bash
-curl -fsSL https://oss.nekolab.studio/sumi/install.sh | sh
-sumi serve --data-dir ./data --site-url https://example.com
-```
-
-### Docker
-
-```bash
-docker run -d --name sumi --restart unless-stopped \
-  -p 3000:3000 -v sumi-data:/data \
-  -e SITE_URL=https://example.com \
-  ghcr.io/nekolabstudio/sumi:latest
-```
-
-### Cloudflare Workers
-
-```bash
-npm install
-npm run deploy
-```
-
-Or use **Create Website -> Host on Cloudflare (Free Tier)** inside the Inkstead app for guided one-tap setup.
-
-## Documentation
-
-Full guides live in `docs/` and publish to [oss.nekolab.studio/sumi](https://oss.nekolab.studio/sumi/):
-
-- [Getting started](docs/start/getting-started.md)
-- [Writing posts and pages](docs/start/writing-posts.md)
-- [Lists and wishlists](docs/start/lists.md)
-- [Themes and appearance](docs/start/themes.md)
-- [Commands](docs/start/commands.md)
-- [Hosting on Cloudflare Workers](docs/deployment/cloudflare-workers.md)
-- [Self-hosting](docs/self-hosting.md)
-- [Fediverse (ActivityPub)](docs/social/fediverse.md)
-- [Bluesky (ATProto PDS)](docs/social/bluesky.md)
-- [Cross-posting and Webmentions](docs/social/syndication.md)
-- [Security, sign-in and recovery](docs/extras/security.md)
-
-## Development
+From a checkout of the v3 branch, use Node.js 24 or later and npm to start a local site:
 
 ```bash
 npm ci
-npm run typecheck
-npm test              # Cloudflare Workers + Standalone Node + browser runtime tests
-npm run build:node    # Node CLI build
-npm run build:bundle  # Cloudflare Worker bundle
-python3 docs-site/build.py --output dist/docs-site
+npm run build:node
+node dist/node/cli.js serve --data-dir ./data
 ```
+
+Open [the local admin](http://127.0.0.1:3000/admin) and paste the initial admin token printed in the terminal. Set up a sign-in method, test it in another browser window and revoke **Initial admin token** in **Settings** under **Connected apps**. Keep the data directory when you restart Sumi.
+
+Choose **Write**, enter a few words and click **Publish**. Check [the homepage](http://127.0.0.1:3000/) and [the RSS feed](http://127.0.0.1:3000/feed.xml).
+
+## Host a site
+
+[Getting started](docs/start/getting-started.md) walks you through setup. You can [deploy to Cloudflare Workers](docs/deployment/cloudflare-workers.md) with Inkstead or Wrangler, or [run the standalone server or Docker image](docs/self-hosting.md). Both use SQLite. Workers use R2 for uploaded files. On your own server you can use local storage or an S3-compatible bucket.
+
+## Guides
+
+- [Write posts and pages](docs/start/writing-posts.md), [make a wishlist](docs/start/lists.md) or [change the appearance](docs/start/themes.md).
+- [Connect an app](docs/extras/app-connection.md), [join the Fediverse](docs/social/fediverse.md) or [host a Bluesky account](docs/social/bluesky.md).
+- [Cross-post to other accounts](docs/social/syndication.md) and [receive Webmentions](docs/social/webmentions.md).
+- [Back up and restore your site](docs/extras/backups.md), [recover access](docs/extras/security.md) or [upgrade Sumi](docs/upgrading/index.md).
+- [Build a theme](docs/developers/building-a-theme.md), [use the CLI](docs/start/commands.md) or [connect to the API and MCP](docs/developers/api.md).
+
+The [documentation site](https://oss.nekolab.studio/sumi/) includes a version picker. The guides in this branch describe v3.
+
+## Development
+
+After installing dependencies with `npm ci`, run the checks and build the Worker locally:
+
+```bash
+npm run typecheck
+npm test
+npm run build:bundle
+```
+
+To preview the guides, use Python 3.10 or later from the repository root:
+
+```bash
+python3 docs-site/build.py --output dist/preview/sumi
+python3 -m http.server 8080 --bind 127.0.0.1 --directory dist/preview
+```
+
+Open [the documentation preview](http://127.0.0.1:8080/sumi/). Run `npm run generate:docs` after changing guides to update the offline copy bundled with the CLI.

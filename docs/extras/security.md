@@ -1,49 +1,69 @@
-# Security, sign-in and recovery
+# Sign-in and recovery
 
-Sumi protects your admin area and API with composable owner authentication: you can use passkeys, a username and password (with optional two-factor authentication), or both together.
+If you are locked out, try another registered passkey or a recovery code first. If neither works, you can regain access through the server or Cloudflare account that runs your site.
 
-## Passkeys
+## Set up a second way in
 
-Passkeys (Face ID, Touch ID, 1Password, hardware security keys) are the quickest way to sign in. Register one or more passkeys under **Settings** -> **Sign-in & security** -> **Passkeys**.
+Open **Settings** and choose **Security**. You can register more than one passkey, set a username and password or use both methods. Test a new method in a private browser window while your original session is still open.
 
-> **Tip:** Register passkeys on at least two devices (or save one in a synced password manager) so losing one device never locks you out.
+A passkey belongs to the address where you registered it. Before [changing domains](../deployment/domains.md), check that you can sign in another way.
 
-## Username, password and 2FA
+Once you have a password, enable two-factor authentication and scan the QR code with an authenticator app. Save the eight single-use recovery codes somewhere you can reach without your phone. If you lose the phone, enter one of those codes in place of the authenticator code. Generating new codes replaces the previous set.
 
-Under **Settings** -> **Sign-in & security** -> **Username & password**, you can set a username and password (stored with PBKDF2-SHA256 at 100,000 iterations and per-user salts).
+## Retire the setup credential
 
-Once a password is set, you can enable **Two-factor authentication (TOTP)** by scanning the QR code in any authenticator app. Sumi generates eight single-use recovery codes when you turn 2FA on; store them somewhere safe.
+How you started Sumi determines what to do after setup.
 
-Sumi refuses to remove your last remaining sign-in method so you cannot accidentally lock yourself out from the UI.
+| Credential | What happens after setup |
+| --- | --- |
+| **Initial admin token** printed by the standalone server | Stays valid until you revoke it in **Settings** under **Connected apps**. Test your new sign-in first. |
+| `BOOTSTRAP_TOKEN` or `--bootstrap-token` you supplied | Works only while the site has no active token, password or passkey. Remove it from your deployment after setup. |
+| A link from `sumi auth recover` | Works once and expires after 15 minutes. |
 
-## Rate limiting
+Treat the first server logs as private. A person with an active admin token can change your sign-in settings. Review [connected apps](app-connection.md) if you think someone else has seen a token.
 
-Failed password, TOTP and recovery attempts are rate-limited per IP and username (10 failed attempts within 15 minutes temporarily lock further attempts for 15 minutes).
+## Recover a self-hosted site
 
-## Emergency recovery if you get locked out
-
-### Self-hosted sites
-
-From a shell on your server, generate a 15-minute single-use browser recovery link:
-
-```bash
-sumi auth recover --data-dir ./data --site-url https://example.com
-```
-
-Or reset your password (and optionally disable 2FA) directly in the terminal:
+Run the following command on the server. Use the same data directory as the running site. If you point Sumi at an empty directory, the recovery link will refer to a different database:
 
 ```bash
-sumi auth reset-password --data-dir ./data --disable-2fa
+sumi auth recover --data-dir /var/lib/sumi --site-url https://example.com
 ```
 
-### Cloudflare Workers sites
+For the [Compose installation](../self-hosting.md), run the command in the existing container:
 
-If you set up your site on Cloudflare through Inkstead, open **Website Settings** -> **Cloudflare Hosting** -> **Recover Admin Access** (or use **Recover Admin Access** inside **Connect Existing Website** if you are on a new device). Inkstead uses your Cloudflare API token to inject a temporary recovery secret, opens a single-use browser link straight to your security settings and cleans up the secret immediately afterwards.
+```bash
+docker compose exec sumi sumi auth recover --data-dir /data --site-url https://example.com
+```
 
-## Connected apps (IndieAuth and Micropub)
+Open the printed link or paste its token into `/admin/recover`. Register a new sign-in method and test it. Keep the link out of screenshots and support requests.
 
-Sumi supports IndieAuth (PKCE) and Micropub so apps like Inkstead, iA Writer, MarsEdit or Quill can connect by entering your website URL. You can review and revoke connected app tokens at any time under **Settings** -> **Connected apps**.
+If you need to reset your password and have also lost your authenticator, run this command and enter the new password at the prompt:
 
-When an app connects, the approval screen lists what it will be able to do. Writing apps get permission to publish, edit and upload. An app that asks for full access can do anything you can, including changing settings, sign-in and security, so keep that for apps you use to run your site.
+```bash
+sumi auth reset-password --data-dir /var/lib/sumi --clear-2fa
+```
 
-Apps without full access can still format posts with Markdown, but any HTML they send is shown as text rather than run as part of your site.
+Omit `--clear-2fa` to keep the authenticator requirement. If you cleared it, set it up again and save the new recovery codes.
+
+## Recover a Cloudflare site
+
+In Inkstead, open your website's Cloudflare hosting settings and choose **Recover Admin Access**. If the site is not connected, enter its address and choose **Locked out? Recover with Cloudflare**. Select the account and Worker that host the site, then follow the prompts to reconnect.
+
+If you manage the Worker yourself, check the account and Worker name in your deployment checkout. Generate a fresh random value in a password manager and enter it at the prompt:
+
+```bash
+npx wrangler secret put RECOVERY_TOKEN
+```
+
+Open `https://example.com/admin/recover` on your own domain and paste that value. Once you regain access, remove the temporary secret:
+
+```bash
+npx wrangler secret delete RECOVERY_TOKEN
+```
+
+Sumi records use of that value. Generate a different value for any later recovery. Check your sign-in methods and revoke any unfamiliar app tokens.
+
+## If sign-in is temporarily blocked
+
+Sumi limits password and authenticator attempts by address and across the owner account. Recovery has a separate address limit. Wait 15 minutes before trying again. If unrelated visitors repeatedly hit the same limit, check the [reverse proxy settings](../deployment/domains.md).

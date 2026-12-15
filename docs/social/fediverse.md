@@ -1,44 +1,48 @@
-# Fediverse (ActivityPub)
+# Fediverse
 
-Sumi includes native ActivityPub support powered by Fedify. When turned on, your website becomes a Fediverse account that anyone on Mastodon, Pixelfed, GoToSocial, Misskey or Threads can follow directly without a separate server.
+People on services such as Mastodon and Pixelfed can follow your website and reply to posts. Your site has its own handle, such as `@sam@example.com`. You can also [share posts with an existing Mastodon account](syndication.md) without moving it.
 
-## Turning it on
+## Choose your handle
 
-Open **Social & Federation** in `/admin` and toggle **Fediverse (Mastodon & friends)** on. Choose your handle (for example `you` on `example.com` gives `@you@example.com`) and click **Save social settings**.
+Use a [custom domain](../deployment/domains.md) first. Sumi disables Fediverse hosting on `workers.dev`. Once you have followers or federated posts, Sumi locks the handle and its domain.
 
-Sumi generates and stores your actor's RSA and Ed25519 keys in SQLite automatically and starts serving WebFinger (`/.well-known/webfinger`), NodeInfo and your ActivityPub actor profile.
+1. Open **Social** in the web admin and enable **Fediverse**.
+2. Enter the name part of your handle. For `@sam@example.com`, enter `sam`.
+3. Check the domain, click **Save social settings** and copy the resulting handle.
+4. Search for the full handle from a Mastodon account. Check the profile before sharing the address.
 
-## How posts federate
+Sumi uses ActivityPub to exchange posts with other servers. A note includes its text and attached media. An article gives readers the title and a link to the full post. Open **Replies** to read and moderate incoming replies.
 
-- **Untitled notes** publish as full-text ActivityPub Notes with all attached photos, videos and alt text.
-- **Titled articles** publish with the article title and a canonical link back to your site so readers can open the full piece.
-- **Replies and likes** arriving at your inbox appear under **Replies** in `/admin` (and in Inkstead's **Replies** view) for moderation.
+## Use the parent domain for your handle
 
-> **Note:** When native Fediverse federation is enabled, Sumi hides Mastodon from outbound cross-posting so your posts are never published twice.
+If your website lives at `blog.example.com` but you want `@sam@example.com`, expand **Advanced** under **Fediverse** and set **Custom handle domain** to `example.com` before federating.
 
-## Using a different handle domain
+On `example.com`, redirect `/.well-known/webfinger` to `https://blog.example.com/.well-known/webfinger`. Preserve the full query string, including the account being looked up. Test the handle again from another server.
 
-If your blog lives at `blog.example.com` but you want your handle to be `@you@example.com`, expand **Advanced: custom handle domain** under Fediverse in `/admin/social` and enter `example.com`.
+## Move an existing account here
 
-Then redirect `https://example.com/.well-known/webfinger` to `https://blog.example.com/.well-known/webfinger` (preserving the query string). Sumi handles the rest automatically.
+You can import posts and follows without transferring followers straight away. Make a copy of the old account's export first.
 
-## Moving an existing Fediverse account to Sumi
+### Import and link the old account
 
-To bring your followers, posts and following list from Mastodon, GoToSocial, Pixelfed, Pleroma, Akkoma or another ActivityPub server to your Sumi site:
+Open **Social**, then **Fediverse** and **Move an existing Fediverse account here**. Sign in to your old server to import recent public posts, media and follows. Sumi supports this sign-in flow for Mastodon, GoToSocial, Pixelfed, Pleroma and Akkoma.
 
-1. In Sumi, open **Social** -> **Fediverse** -> **Move an existing Fediverse account here**.
-2. Under **1. Import and link your old account**, sign in with your server (for Mastodon, GoToSocial, Pixelfed, Pleroma or Akkoma) to pull your recent public posts, media and follows and link your old account automatically. For larger histories or other ActivityPub servers, upload an ActivityPub export `.zip` archive (or individual `outbox.json` and `following_accounts.csv` files), or link your handle directly without importing posts. Direct messages and followers-only posts are skipped automatically.
-3. Under **2. Transfer your followers**, open your old server's account migration settings and enter your new Sumi handle. Do this last, because completing the move locks your old account. Your old server verifies the `alsoKnownAs` link and transfers your followers automatically.
+For a longer history, upload an ActivityPub export ZIP or the individual `outbox.json` and `following_accounts.csv` files. Direct messages and followers-only posts are skipped. If you want to leave your old posts where they are, link the old handle without importing them.
 
-## Moving your account somewhere else
+Check the linked account, imported posts and media. Finish any remaining imports before transferring followers.
 
-You can move your followers from your Sumi site to an account on Mastodon or another ActivityPub server. Your posts stay on your site.
+### Transfer followers
 
-1. On the new account, add your Sumi handle (such as `@you@example.com`) as an alias. In Mastodon this is under **Preferences** -> **Account** -> **Moving from a different account**.
-2. In Sumi, open **Social** -> **Fediverse** -> **Move this account somewhere else**, enter the new account's handle and click **Move account**.
+> **Warning:** Completing the move can lock the old account. Check that you can sign in to Sumi and that the new handle resolves first.
 
-Sumi checks that the new account lists yours as an alias, marks your profile as moved and tells your followers' servers, which then follow the new account instead. The same section has **Download following list**, a `following_accounts.csv` file you can import on the new account.
+Open the migration settings on the old server and enter your new Sumi handle. Your old server checks that the new profile links back to it and asks other servers to move their follows. Those servers decide when to process the request.
 
-Sumi then stops sending your replies from your site's account. To keep sharing new posts and replies on the new account, connect Mastodon under cross-posting in the same page.
+## Move away from Sumi
 
-> **Note:** **Undo move** removes the redirect from your profile, but followers who already moved stay with the new account.
+1. Add the Sumi handle as an alias on the new account. In Mastodon, look under **Preferences**, **Account** and **Moving from a different account**.
+2. Under **Fediverse** in Sumi, choose **Download following list**. Import the CSV on the new server if you want to follow the same people.
+3. Open **Move this account somewhere else**, enter the destination handle and choose **Move account**.
+
+Sumi checks the alias, marks the profile as moved and notifies followers' servers. Your posts stay on your website. Use [cross-posting](syndication.md) to share future posts through the new account.
+
+**Undo move** removes the redirect on your Sumi profile. Followers who already moved stay with the new account.

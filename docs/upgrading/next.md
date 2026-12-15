@@ -1,12 +1,21 @@
 # Sumi 3.0.0
 
-Sumi v3 is a full rewrite of Sumi as a TypeScript personal publishing backend running on both Cloudflare Workers (SQLite Durable Object + R2) and a self-hosted single binary or Docker container.
+You can now write, schedule and publish from your website at `/admin` or connect a writing app such as Inkstead. Publishing a post no longer requires a Git commit or a site build.
 
-## Highlights
+## Before switching from v2
 
-- Instant publishing for articles, notes, pages, photos, videos and scheduled posts with zero Git or CI build loops.
-- Built-in web admin at `/admin` powered by Sumi Drive, with passkeys, username/password + TOTP 2FA and emergency CLI/Cloudflare recovery.
-- Built-in Editorial and Minimal LiquidJS themes plus custom theme uploads, styled browser RSS feeds and JSON Feed.
-- Structured Lists and unlisted Wishlists with visitor gift reservations, One/Multiple/Unlimited quantities and surprise-preserving reveal dates.
-- Native opt-in Fediverse (ActivityPub via Fedify), embedded single-user Bluesky ATProto PDS, bidirectional Webmentions and DB-backed OAuth cross-posting (Mastodon, Pixelfed, Bluesky, Flickr, Buffer).
-- Portable Markdown ZIP exports with media, lists and custom themes.
+Sumi 3 runs a website backed by SQLite. A v2 folder is not a v3 installation. There is no built-in v2 importer. Keep a copy of the old source, media and published site. Set up v3 separately and check your content, theme, feeds and existing links before switching your domain.
+
+## Hosting and recovery
+
+Run Sumi on Cloudflare Workers, as a standalone program or in Docker. Register a passkey or use a username and password with optional two-factor authentication.
+
+Use a Markdown ZIP to take your writing elsewhere. Set up encrypted backups to preserve database records, social identity keys and media. Keep the recovery key separately.
+
+## Publishing and design
+
+Choose from eight built-in themes or install a Liquid theme from a folder or GitHub. Publish notes, articles and pages in Markdown. You can also share lists, take gift reservations and let visitors cancel with a private link.
+
+## Social accounts
+
+Readers can subscribe through RSS or JSON Feed. You can host a Fediverse or Bluesky account on your domain, receive replies from other websites and cross-post to Mastodon, Pixelfed, Bluesky, Flickr or selected Buffer channels.

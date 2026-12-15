@@ -1,36 +1,48 @@
-# Bluesky (ATProto PDS)
+# Bluesky
 
-Sumi includes a portable single-user ATProto Personal Data Server (PDS) built directly into both the Cloudflare Workers and self-hosted runtimes. When enabled, your domain hosts your own Bluesky identity, repository and media blobs with zero external hosting fees.
+You can host your Bluesky account on your own domain and keep reading and replying in a Bluesky app. Sumi calls this **Atmosphere** in the web admin. Your site acts as the personal data server (PDS) that stores your account's records and media.
 
-## Turning it on
+If you only want to share links with an existing account, [connect Bluesky for cross-posting](syndication.md) instead. You can leave the account with its current provider.
 
-Open **Social & Federation** in `/admin` and toggle **Bluesky (ATProto PDS)** on, then click **Save social settings**.
+## Prepare your domain
 
-Sumi creates your signing key, initialises your repository and serves your handle verification at `/.well-known/atproto-did`, your DID document and the full `com.atproto.*` XRPC and `subscribeRepos` firehose endpoints. It also notifies the Bluesky relay (`requestCrawl`) so your posts appear on Bluesky immediately.
+Use a [public HTTPS domain](../deployment/domains.md) you intend to keep. Sumi disables Atmosphere on `workers.dev` addresses. On your own server, check that the proxy supports WebSocket connections. Set up [media storage](../deployment/cloudflare-workers.md#enable-uploads) and [backups](../extras/backups.md) before transferring an account.
 
-> **Note:** When the embedded Bluesky PDS is enabled, Sumi hides Bluesky from outbound cross-posting so your posts are not duplicated.
+## Start a new account
 
-## Signing into Bluesky apps with your Sumi PDS
+Open **Social** in the web admin and enable **Atmosphere**. Check the handle, choose whether to publish Bluesky posts and click **Save social settings**. If you want to keep an existing account and its followers, use the transfer steps below before posting.
 
-Sumi implements ATProto OAuth 2.1 (PKCE, DPoP and PAR) backed by your Sumi admin sign-in. In the official Bluesky app or any compatible client:
+Sumi sets up the signing key and account records. Check `/.well-known/atproto-did` on your site for your account identifier. Sumi asks the relay to index your account. It can take time for other services to show new posts.
 
-1. Choose **Custom hosting provider** and enter your site URL (for example `https://example.com`).
-2. Enter your handle (your domain).
-3. Approve the sign-in with your Sumi passkey or password.
+## Transfer an existing account
 
-## Backing up your repository
+Make a copy of your old account's data first. Keep access to its email address. There can be two different email codes during the move.
 
-Click **Download backup** under the Bluesky section in `/admin/social` at any time to download a standard `.car` repository snapshot. You can import that CAR file into any other ATProto PDS if you ever decide to move.
+> **Warning:** If you skip media, photos, videos, your avatar and your banner may stop loading after the move. Enable storage and resolve any failed downloads before completing the transfer.
 
-## Moving an existing Bluesky account to Sumi
+### Import your account
 
-Expand **Move an existing Bluesky account here** in `/admin/social` and follow the two steps:
+1. In **Social**, expand **Move an existing Bluesky account here** under **Atmosphere**.
+2. Enter your current handle or email and your main Bluesky password. An app password cannot authorise the move. If prompted, enter the email sign-in code.
+3. Choose **Import account and send transfer code**. Sumi copies the repository and media, links matching posts and imports follows. It also tries to copy private preferences if the old server provides them.
+4. Check the result. If the import reports missing files, retry this step before using the transfer code.
 
-1. Enter your current Bluesky handle (or email) and main account password, then click **Import account and send transfer code**. Sumi resolves your current PDS automatically, imports your repository, media blobs, private Bluesky preferences and follows while keeping your old account untouched, and emails a confirmation code from Bluesky. If your current handle ends in `.bsky.social`, Sumi switches it to your site domain automatically because `.bsky.social` handles only resolve on Bluesky's own servers. If your account uses Bluesky email 2FA, Sumi prompts for that sign-in code automatically.
-2. Paste the confirmation code from Bluesky's email and click **Finish transfer**. Sumi preserves your existing PLC recovery keys, re-signs your repository head with Sumi's signing key, activates your account on your site, deactivates the old PDS and notifies the Bluesky relay.
+Your old provider still hosts the active account at this stage. A handle ending in `.bsky.social` changes to your site domain during the move. Check the proposed handle before continuing.
 
-> **Note:** Bluesky requires your main account password (not an app password) to authorise a PDS transfer. Sumi uses it only for the migration session and never stores it. Enable media storage (R2 or local disk) before migrating an account with images or videos. Once migrated, Sumi proxies `app.bsky.*` and `chat.bsky.*` requests so you can sign directly into `bsky.app` with your own PDS, and implements full migrate-out endpoints (`getServiceAuth`, `signPlcOperation` and paginated `listBlobs`) so you can leave for another PDS at any time.
+### Finish the transfer
 
-## Moving your account somewhere else
+Enter the transfer code from the second email and choose **Finish transfer**. This changes where the account is hosted. Sumi activates the account on your site, asks the previous server to deactivate its copy and notifies the relay.
 
-If you move your Bluesky account from Sumi to another PDS, the new PDS switches off your account on your site and Sumi stops publishing to Bluesky itself. To keep sharing new posts there, connect Bluesky under cross-posting in `/admin/social` with your handle and an app password from your new PDS.
+Sign in using your new hosting address. Check your profile, an older post with media and your following list. Make a new encrypted backup once you have verified the transfer.
+
+## Sign in to a Bluesky app
+
+Choose the custom hosting provider option and enter your site URL, such as `https://example.com`. Enter your handle and approve the request on your site using your Sumi passkey or password.
+
+If the old session is still open in the app, check which provider it uses. See [Troubleshooting](../extras/troubleshooting.md) if sign-in or indexing fails.
+
+## Save a copy or move away
+
+Use **Download backup** in the Atmosphere settings to save a `.car` file containing repository records. Keep separate copies of the media and [encrypted site backups](../extras/backups.md). The repository file alone cannot restore a whole website.
+
+To move away, follow the receiving provider's transfer process. Once your account is inactive on Sumi, connect Bluesky under [cross-posting](syndication.md) with an app password from the new provider if you still want to share website posts.

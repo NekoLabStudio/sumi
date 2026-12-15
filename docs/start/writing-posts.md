@@ -1,53 +1,64 @@
 # Writing posts and pages
 
-Sumi stores every post, note, reply and static page as Markdown so your writing stays portable and easy to back up.
+Use a post for something you want readers to see in their feed. Use a page for information they might want to find again, such as your contact details.
 
 In this guide you will learn:
 
-- the difference between articles, notes and static pages
-- how to add photos, videos and categories
-- how to save drafts and schedule posts for later
+- how to publish an article, note or page
+- how to format text, add media and organise posts
+- how to save a draft or schedule a post
 
-## Articles, notes and pages
+## Choose a format
 
-When you open **Write** in `/admin`, Sumi decides whether a post is an article or a short note based on whether you give it a title.
+Open **Write** in the web admin. Give the post a title to publish an article or leave it blank for a note. Your [theme](themes.md) decides how much of each post to show on the homepage.
 
-- **Articles** have a title and appear with a heading and summary on your homepage. On the Fediverse and Bluesky, they share the title and a link back to your site.
-- **Notes** leave the title blank. They appear inline on your timeline and federate with their full text and media.
-- **Pages** live at clean top-level addresses such as `/about/` or `/now/` and stay out of your blog timeline and RSS feed. Open **Pages** in the sidebar and click **New page** to create one.
+For an About page, open **Pages** and click **New page**. Give it the slug `about` to publish it at `/about/`. Pages stay out of your timeline and post feeds.
 
-## Line breaks
+## Format your writing
 
-Press Enter once to start a new line and twice to start a new paragraph. This keeps lines in a photo caption or poem together on your site, in feeds and in the full text of shared notes.
+Press Enter once to start a new line and twice to start a new paragraph. This keeps a photo caption or poem together on your site, in feeds and in the full text of shared notes.
 
-## Photos and video
+Try this example in the editor:
 
-Drag images or video files straight onto the editor, or click the image button in the editor toolbar. Sumi resizes oversized images before upload in the browser and generates optimised variants on the server when image processing is available.
+```markdown
+A morning walk in **Nara**.
 
-Videos stream natively with HTTP byte-range support so browsers can scrub smoothly. If you attach a video, you can set a custom cover image under **More options** in the sidebar.
+Nikon F2
+Kodak Portra 400
 
-> **Note:** Sumi cleans up uploaded files automatically when you remove them from a post, delete a post or abandon an unused upload after 24 hours.
+[More photographs](/photos/)
+```
 
-## Categories
+The camera and film appear on separate lines in one paragraph. Replace `/photos/` with a link to a page on your site.
 
-If you want to group posts by topic, add your category names once under **Settings** -> **Categories**. Configured categories appear as clickable pills in the editor sidebar so you never have to remember spellings.
+To choose where a preview ends, put `<!-- more -->` on a line by itself between paragraphs. Themes that show excerpts can use that break. Readers who open the post see the whole piece.
 
-Each category gets its own archive page at `/categories/<slug>/` along with dedicated RSS (`/categories/<slug>/feed.xml`) and JSON (`/categories/<slug>/feed.json`) feeds.
+## Add photos and video
 
-## Drafts and scheduling
+Drag a file onto the editor or use the image button. Add alternative text that describes what matters in the image. For example, in `![A deer beside the gate](/media/deer.jpg)` the text between the square brackets describes the photo. Use the address Sumi inserts for your upload.
 
-Use **Save draft** to keep a post private while you work on it. Drafts appear under the **Drafts** tab in **Posts** and are never exposed publicly or in feeds.
+The web editor resizes large images before upload. Sumi can generate smaller versions when image processing is available. For video, choose a cover image under **More options**. On Cloudflare, [enable R2](../deployment/cloudflare-workers.md) before uploading files.
 
-To schedule a post for a future time, tick **Schedule for later** in the sidebar, pick a date and time, and click **Schedule**. Sumi wakes up on its alarm or regular cron and publishes the post automatically, triggering any configured federation and cross-posting at publish time.
+> **Note:** Keep your original files. Sumi can remove media that no content uses after an edit or deletion. It also checks for abandoned uploads after 24 hours.
 
-## Custom web addresses
+## Organise posts
 
-By default, Sumi generates a clean slug from the title (or timestamp for untitled notes) and places posts at `/year/month/day/slug/` (or `/slug/` if you change **Post URLs** under **Settings** -> **Advanced site settings**). You can override an individual post's slug under **More options** in the editor sidebar.
+Add topics under **Settings** in **General**, then select them in the editor. A category called Travel has an archive at `/categories/travel/` and feeds at `/categories/travel/feed.xml` and `/categories/travel/feed.json`.
 
-## Replies
+By default a post titled Morning walk uses a dated address such as `/2026/03/17/morning-walk/`. For an untitled note Sumi tries the first six words after removing formatting. It uses a timestamp if it cannot make a slug from the text.
 
-You can reply to any URL on the open web from **Replies** -> **Send a reply** in `/admin`, or directly from Inkstead. Sumi delivers your reply via ActivityPub, Bluesky or Webmention depending on what the target site supports, and keeps replies out of your main blog timeline.
+Change the slug under **More options** before publishing. To use addresses such as `/morning-walk/`, find **Post URLs** in **Settings**. Changing a published address can break links people have saved.
 
-## Markdown counterparts
+## Save or schedule
 
-Sumi automatically serves clean Markdown versions of your published writing alongside the HTML, with `/index.md` for recent posts and a `.md` counterpart for every published post and page (such as `/about.md`). Each HTML page advertises its Markdown URL with `<link rel="alternate" type="text/markdown">` and responds with `text/markdown` directly when a client sends `Accept: text/markdown`. Drafts, scheduled posts, private replies and unlisted lists are never exposed.
+Choose **Save draft** to keep working privately. Return to **Posts** and open **Drafts** to continue.
+
+To publish later, select **Schedule for later**, choose a date and time and click **Schedule**. Check your site's time zone first. Sumi publishes when its next scheduled task runs and queues [cross-posts](../social/syndication.md) at that point.
+
+## Reply to another post
+
+Open **Replies** and choose **Send a reply**. Paste the address of the original post and write your response. Sumi keeps replies out of your main timeline. Delivery depends on the services both sites support, including [Webmentions](../social/webmentions.md).
+
+## Read a post as Markdown
+
+Open `/index.md` for recent posts or use a Markdown address such as `/about.md` for a published page. Clients can also request `Accept: text/markdown` on a post or page. Keep a [portable export](../extras/backups.md) if you want drafts and media as well.
