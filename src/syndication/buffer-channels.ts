@@ -86,7 +86,7 @@ export function resolveBufferService(service: string): BufferServiceInfo {
 }
 
 export function bufferChannelMatches(
-  channel: { service: string; name?: string | null; displayName?: string | null },
+  channel: { id?: string; service: string; name?: string | null; displayName?: string | null },
   targetService: string,
   targetAccount?: string
 ): boolean {
@@ -96,9 +96,10 @@ export function bufferChannelMatches(
   if (!serviceMatches) return false;
   if (!targetAccount) return true;
   const needle = targetAccount.replace(/^@/, "").toLowerCase();
+  if (needle.startsWith("id:")) return channel.id?.toLowerCase() === needle.slice(3);
   const candidates = [channel.name, channel.displayName]
     .filter((v): v is string => typeof v === "string" && v.length > 0)
-    .map((v) => v.replace(/^@/, "").toLowerCase());
+    .map((v) => v.trim().replace(/^@+/, "").toLowerCase());
   return candidates.some((c) => c === needle);
 }
 

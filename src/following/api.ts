@@ -99,7 +99,7 @@ export async function handleFailedImportApi(c: AppContext): Promise<Response> {
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => null);
   if (!id || typeof body?.feedUrl !== "string" || typeof body.targetId !== "string" ||
-      typeof body.updatedAt !== "string" || !["gone", "missing", "blueskyUnavailable"].includes(body.reason)) {
+      typeof body.updatedAt !== "string" || !["gone", "missing", "blueskyUnavailable", "blueskyRestricted"].includes(body.reason)) {
     return c.json({ error: "invalid_request" }, 400);
   }
   const deleted = await reconcileFailedImport(c.get("runtime"), new URL(c.req.url).origin,

@@ -23,25 +23,137 @@ describe("Buffer OAuth 2.0 + PKCE and single-use rotating refresh tokens", () =>
     return row ? (JSON.parse(row.credentials_json) as Record<string, string>) : {};
   }
 
+  const list = () => h.request("/api/v1/syndication/buffer/channels", { headers: { authorization: "Bearer " + adminToken } });
+  const success = () => Response.json({ data: { account: { organizations: [{ channels: [] }] } } });
+  async function connect() {
+    await h.setMockFetch(async () => success());
+    const result = await h.request("/api/v1/syndication/providers/buffer", {
+      method: "PUT", headers: { authorization: "Bearer " + adminToken, "content-type": "application/json" },
+      body: JSON.stringify({ clientId: "app", accessToken: "old", refreshToken: "once" }),
+    });
+    expect(result.status).toBe(200);
+  }
+
+  it("recovers from GraphQL authentication errors and delayed HTTP 401s with one rotation", async () => {
+    await connect();
+    let rotations = 0;
+    let stale = 0;
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    await h.setMockFetch(async (input, init) => {
+      if (String(input).includes("auth.buffer.com")) {
+        rotations++;
+        return Response.json({ access_token: "new", refresh_token: "next" });
+      }
+      if (new Headers(init?.headers).get("authorization") === "Bearer new") return success();
+      if (++stale === 1) {
+        await ready;
+        return new Response("invalid", { status: 401 });
+      }
+      return Response.json({ errors: [{ message: "Expired", extensions: { code: "UNAUTHENTICATED" } }] });
+    });
+    const first = list();
+    const second = list();
+    try {
+      expect((await Promise.race([first, second])).status).toBe(200);
+    } finally { release(); }
+    expect((await Promise.all([first, second])).map(r => r.status)).toEqual([200, 200]);
+    expect(rotations).toBe(1);
+    expect((await readBufferCreds()).refreshToken).toBe("next");
+  });
+
+  it.each(["invalid_grant", "missing_rotation"])("requires reconnection without replay or leaking errors for %s", async reason => {
+    await connect();
+    let rotations = 0;
+    await h.setMockFetch(async input => {
+      if (!String(input).includes("auth.buffer.com")) return new Response("private detail", { status: 401 });
+      rotations++;
+      return reason === "invalid_grant"
+        ? Response.json({ error: reason, error_description: "private detail" }, { status: 400 })
+        : Response.json({ access_token: "new" });
+    });
+    for (let i = 0; i < 2; i++) {
+      const result = await list();
+      expect(result.status).toBe(409);
+      expect(await result.json()).toEqual({ error: "buffer_reconnect_required", message: expect.not.stringContaining("private detail") });
+    }
+    expect(rotations).toBe(1);
+    expect(computeBufferFreshness(null, Date.now(), await readBufferCreds()).status).toBe("reconnect_required");
+  });
+
+  it("leaves a renewable connection intact after a temporary failure", async () => {
+    await connect();
+    await h.setMockFetch(async input => new Response("private detail", { status: String(input).includes("auth.buffer.com") ? 503 : 401 }));
+    const failed = await list();
+    expect(failed.status).toBe(400);
+    expect(await failed.text()).not.toContain("private detail");
+    expect((await readBufferCreds()).refreshToken).toBe("once");
+    await h.setMockFetch(async () => success());
+    expect((await list()).status).toBe(200);
+  });
+
+  it("keeps an account target stable as channels are added, reordered or removed", async () => {
+    const one = { id: "a", service: "twitter", name: "@first" };
+    const two = { id: "b", service: "twitter", name: "@second" };
+    let channels = [one];
+    await h.setMockFetch(async () => Response.json({ data: { account: { organizations: [{ channels }] } } }));
+    const headers = { authorization: "Bearer " + adminToken, "content-type": "application/json" };
+    const saved = await h.request("/api/v1/syndication/providers/buffer", {
+      method: "PUT", headers, body: JSON.stringify({ apiKey: "personal-token" })
+    });
+    expect(saved.status).toBe(200);
+    const targets = async () => {
+      const response = await h.request("/api/v1/syndication/buffer/channels", { headers });
+      const result = await response.json() as { channels: { target: string }[] };
+      return result.channels.map(ch => ch.target);
+    };
+    expect(await targets()).toEqual(["buffer:x@first"]);
+    channels = [two, one];
+    expect(await targets()).toEqual(["buffer:x@second", "buffer:x@first"]);
+    channels = [one];
+    expect(await targets()).toEqual(["buffer:x@first"]);
+    channels = [one, { ...two, name: one.name }];
+    expect(await targets()).toEqual(["buffer:x@id:a", "buffer:x@id:b"]);
+  });
+
   it("checks authorized organizations separately when the nested OAuth channel lookup is denied", async () => {
     const denied = { errors: [{ message: "Not authorized to access this resource" }] };
-    await h.setMockFetch(async (_input, init) => {
+    const tokens: string[] = [];
+    await h.setMockFetch(async (input, init) => {
+      if (String(input) === "https://auth.buffer.com/token") {
+        return Response.json({ access_token: "renewed", refresh_token: "rotated", expires_in: 3600 });
+      }
       const { query, variables } = JSON.parse(String(init?.body));
       if (query.includes("query Organizations")) {
         return Response.json({ data: { account: { organizations: [{ id: "other" }, { id: "mine" }] } } });
       }
       if (query.includes("channels(input:") && variables.input.organizationId === "mine") {
-        return Response.json({ data: { channels: [{ id: "c1", service: "twitter", name: "Alice" }] } });
+        tokens.push(new Headers(init?.headers).get("authorization") ?? "");
+        const channels = ["twitter", "linkedin", "instagram"].map(service => ({ id: service, service, name: "Alice" }));
+        return Response.json({ data: { channels } });
       }
       return Response.json(denied);
     });
     const res = await h.request("/api/v1/syndication/providers/buffer", {
       method: "PUT",
       headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ accessToken: "test-token", clientId: "test-client" }),
+      body: JSON.stringify({ accessToken: "test-token", clientId: "test-client", refreshToken: "initial-refresh" }),
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ authType: "oauth", channels: [{ id: "c1" }] });
+    const saved = await res.json() as { channels: { target: string }[] };
+    expect(saved.channels.map(channel => channel.target)).toEqual(["buffer:x@alice", "buffer:linkedin@alice", "buffer:instagram@alice"]);
+    const reload = async () => {
+      const response = await h.request("/api/v1/syndication/buffer/channels", {
+        headers: { authorization: `Bearer ${adminToken}` },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ authType: "oauth", channels: saved.channels });
+    };
+    await reload();
+    await h.executeDb("UPDATE syndication_credentials SET credentials_json = ? WHERE provider = 'buffer'",
+      [JSON.stringify({ ...await readBufferCreds(), expiresAt: new Date(0).toISOString() })]);
+    await reload();
+    expect(tokens).toEqual(["Bearer test-token", "Bearer test-token", "Bearer renewed"]);
   });
 
   it("does not save an OAuth token when no organization authorizes channel access", async () => {
@@ -141,7 +253,7 @@ describe("Buffer OAuth 2.0 + PKCE and single-use rotating refresh tokens", () =>
     };
     expect(putData.authType).toBe("oauth");
     expect(putData.freshness.status).toBe("fresh");
-    expect(putData.channels[0]?.target).toBe("buffer:x");
+    expect(putData.channels[0]?.target).toBe("buffer:x@ivonunes");
 
     // 2. Verify OAuth never triggers the 365-day personal API key expiry warning
     const twoYearsAgo = new Date(Date.now() - 730 * 24 * 60 * 60 * 1000).toISOString();

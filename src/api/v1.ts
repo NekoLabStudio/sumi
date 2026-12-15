@@ -74,6 +74,7 @@ export async function handleStatus(c: AppContext): Promise<Response> {
       hasPassword,
       hasOwnerLogin: passkeys.length > 0 || hasPassword,
       features: site.features,
+      honorsEmptySyndicationTargets: true,
       configuredSyndicationProviders: configuredMap,
       bufferFreshness,
     },

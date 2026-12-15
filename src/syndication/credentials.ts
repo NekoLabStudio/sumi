@@ -8,7 +8,7 @@ import { resolveAdminAuth } from "../auth/middleware.js";
 import { getSiteSettings, updateSiteSettings, type SiteSettings } from "../db/site.js";
 import { sanitizeReturnTo } from "../content/safe-html.js";
 import { isSafePublicUrl, safePublicFetch } from "../core/safe-fetch.js";
-import { discoverBufferChannels, resolveBufferService } from "./buffer-channels.js";
+import { bufferChannelMatches, discoverBufferChannels, resolveBufferService } from "./buffer-channels.js";
 
 export const SYNDICATION_PROVIDERS = ["mastodon", "bluesky", "pixelfed", "flickr", "buffer"] as const;
 export type SyndicationProvider = (typeof SYNDICATION_PROVIDERS)[number];
@@ -26,7 +26,7 @@ export interface StoredProviderCredential {
 }
 
 export interface BufferFreshness {
-  status: "fresh" | "expiring_soon" | "expired";
+  status: "fresh" | "expiring_soon" | "expired" | "reconnect_required";
   daysRemaining?: number;
   expiresAt?: string;
 }
@@ -86,6 +86,11 @@ export function computeBufferFreshness(
   credentials?: Record<string, string>
 ): BufferFreshness {
   if (credentials && isBufferOAuthCredentials(credentials)) {
+    if (credentials.reconnectRequired === "true" ||
+        (credentials.refreshAttempt && nowMs - Date.parse(credentials.refreshAttempt) >= 20000) ||
+        (!credentials.refreshToken && credentials.expiresAt && Date.parse(credentials.expiresAt) <= nowMs)) {
+      return { status: "reconnect_required" };
+    }
     return { status: "fresh" };
   }
   if (!connectedAt) return { status: "fresh" };
@@ -108,6 +113,12 @@ export function computeBufferFreshness(
   return { status: "fresh", daysRemaining, expiresAt };
 }
 
+class BufferReconnectRequired extends Error {
+  constructor() {
+    super("Buffer needs a new sign-in. Reconnect Buffer to continue.");
+  }
+}
+
 export async function refreshBufferOAuthToken(
   runtime: SumiRuntime,
   stored: StoredProviderCredential,
@@ -120,16 +131,22 @@ export async function refreshBufferOAuthToken(
 
   const run = (async (): Promise<string> => {
     // Re-read the latest row in case another refresh just committed before we acquired the lock.
-    const latest = (await getStoredProviderCredential(runtime.db, "buffer")) ?? stored;
+    const latest = await getStoredProviderCredential(runtime.db, "buffer");
+    if (!latest || latest.connectedAt !== stored.connectedAt) throw new Error("Buffer connection changed.");
+    if (latest.credentials.reconnectRequired === "true") throw new BufferReconnectRequired();
+    if (latest.credentials.refreshToken !== stored.credentials.refreshToken && latest.credentials.accessToken) {
+      return latest.credentials.accessToken;
+    }
     const refreshToken = (latest.credentials.refreshToken ?? "").trim();
     if (!refreshToken) {
-      throw new Error("Buffer OAuth refresh token is missing. Please reconnect Buffer.");
+      throw new BufferReconnectRequired();
     }
 
     const clientId = (latest.credentials.clientId || runtime.config.secrets.BUFFER_CLIENT_ID || "").trim();
-    const clientSecret = (latest.credentials.clientSecret || runtime.config.secrets.BUFFER_CLIENT_SECRET || "").trim();
+    const serverSecret = clientId === runtime.config.secrets.BUFFER_CLIENT_ID ? runtime.config.secrets.BUFFER_CLIENT_SECRET : "";
+    const clientSecret = (latest.credentials.clientSecret || serverSecret || "").trim();
     if (!clientId) {
-      throw new Error("Buffer OAuth client ID is missing. Please reconnect Buffer.");
+      throw new BufferReconnectRequired();
     }
 
     const form = new URLSearchParams({
@@ -141,7 +158,31 @@ export async function refreshBufferOAuthToken(
       form.set("client_secret", clientSecret);
     }
 
+    // The in-memory lock covers one DB instance. Claim the single-use token
+    // durably too, so a second process or a restart cannot replay an exchange.
+    if (latest.credentials.refreshAttempt) {
+      if (Date.now() - Date.parse(latest.credentials.refreshAttempt) < 20000) {
+        throw new Error("Buffer renewal is already in progress.");
+      }
+      throw new BufferReconnectRequired();
+    }
+    const attempt = new Date().toISOString();
+    const claimed = await runtime.db.execute(
+      "UPDATE syndication_credentials SET credentials_json = json_set(credentials_json, '$.refreshAttempt', ?) WHERE provider = 'buffer' AND connected_at = ? AND updated_at = ? AND json_extract(credentials_json, '$.refreshToken') = ? AND json_extract(credentials_json, '$.refreshAttempt') IS NULL",
+      [attempt, latest.connectedAt, latest.updatedAt, latest.credentials.refreshToken]
+    );
+    if (!claimed.changes) throw new Error("Buffer connection changed during refresh.");
+    const finishAttempt = async (reconnect: boolean) => {
+      // Only an explicit unsuccessful response permits retrying the same token.
+      await runtime.db.execute(
+        "UPDATE syndication_credentials SET credentials_json = ? WHERE provider = 'buffer' AND connected_at = ? AND json_extract(credentials_json, '$.refreshAttempt') = ?",
+        [JSON.stringify(reconnect ? { ...latest.credentials, refreshToken: "", reconnectRequired: "true" } : latest.credentials),
+         latest.connectedAt, attempt]
+      );
+    };
+
     const res = await runtime.fetch(BUFFER_TOKEN_URL, {
+      signal: AbortSignal.timeout(15000),
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded",
@@ -149,20 +190,25 @@ export async function refreshBufferOAuthToken(
       },
       body: form.toString(),
     });
-    if (!res.ok) {
-      const detail = (await res.text().catch(() => "")).slice(0, 200);
-      throw new Error(`Buffer OAuth refresh failed (HTTP ${res.status}): ${detail || "Please reconnect Buffer."}`);
-    }
-
-    const json = (await res.json()) as {
+    const json = await res.json().catch(() => null) as {
       access_token?: string;
       refresh_token?: string;
       expires_in?: number;
       error?: string;
-      error_description?: string;
-    };
-    if (json.error || !json.access_token) {
-      throw new Error(json.error_description || json.error || "Buffer did not return a refreshed access token.");
+    } | null;
+    if (res.status === 401 || (res.status < 500 && res.status !== 429 &&
+        ["invalid_grant", "invalid_client", "invalid_token", "unauthorized_client"].includes(json?.error ?? ""))) {
+      await finishAttempt(true);
+      throw new BufferReconnectRequired();
+    }
+    if (!res.ok || json?.error) {
+      await finishAttempt(false);
+      throw new Error(`Buffer renewal failed (HTTP ${res.status}).`);
+    }
+    // A successful exchange consumes the previous token. Never save it for reuse.
+    if (!json?.access_token?.trim() || !json.refresh_token?.trim() || json.refresh_token.trim() === refreshToken) {
+      await finishAttempt(true);
+      throw new BufferReconnectRequired();
     }
 
     const nowMs = Date.parse(nowIso);
@@ -174,7 +220,7 @@ export async function refreshBufferOAuthToken(
       ...latest.credentials,
       authType: "oauth",
       accessToken: json.access_token,
-      refreshToken: json.refresh_token?.trim() || refreshToken,
+      refreshToken: json.refresh_token.trim(),
       expiresAt: nextExpiresAt,
       clientId,
       lastRefreshedAt: new Date(baseMs).toISOString(),
@@ -183,12 +229,12 @@ export async function refreshBufferOAuthToken(
       updatedCredentials.clientSecret = clientSecret;
     }
 
-    await upsertProviderCredential(runtime.db, {
-      provider: "buffer",
-      credentials: updatedCredentials,
-      accountLabel: latest.accountLabel,
-      connectedAt: latest.connectedAt,
-    });
+    // Never recreate a disconnected account or overwrite a replacement grant.
+    const saved = await runtime.db.execute(
+      "UPDATE syndication_credentials SET credentials_json = ?, updated_at = ? WHERE provider = 'buffer' AND connected_at = ? AND updated_at = ? AND json_extract(credentials_json, '$.refreshToken') = ?",
+      [JSON.stringify(updatedCredentials), new Date().toISOString(), latest.connectedAt, latest.updatedAt, latest.credentials.refreshToken]
+    );
+    if (!saved.changes) throw new Error("Buffer connection changed during refresh.");
 
     return json.access_token;
   })();
@@ -206,40 +252,43 @@ export async function refreshBufferOAuthToken(
 export async function resolveValidBufferAccessToken(
   runtime: SumiRuntime,
   site: SiteSettings,
-  options: { forceRefresh?: boolean; nowIso?: string } = {}
+  options: { rejected?: { token: string; connectedAt: string | null }; nowIso?: string } = {}
 ): Promise<{ token: string; isOAuth: boolean; canRefresh: boolean; connectedAt: string | null; credentials: Record<string, string> }> {
   const resolved = await resolveProviderCredentials(runtime, site, "buffer");
   if (resolved.source === "none") {
     throw new Error("Buffer is not connected. Connect Buffer in Social & Federation.");
   }
 
+  if (options.rejected && (resolved.connectedAt !== options.rejected.connectedAt || !isBufferOAuthCredentials(resolved.credentials))) {
+    throw new Error("Buffer connection changed.");
+  }
   if (isBufferOAuthCredentials(resolved.credentials)) {
+    if (resolved.credentials.reconnectRequired === "true") throw new BufferReconnectRequired();
     const accessToken = (resolved.credentials.accessToken ?? "").trim();
     const refreshToken = (resolved.credentials.refreshToken ?? "").trim();
     const nowMs = options.nowIso ? Date.parse(options.nowIso) : Date.now();
     const expiresMs = resolved.credentials.expiresAt ? Date.parse(resolved.credentials.expiresAt) : NaN;
     const needsRefresh =
-      options.forceRefresh ||
+      options.rejected?.token === accessToken ||
       !accessToken ||
       (Number.isFinite(expiresMs) && expiresMs - nowMs <= BUFFER_REFRESH_LEAD_MS);
 
     if (needsRefresh && refreshToken) {
       const stored = await getStoredProviderCredential(runtime.db, "buffer");
-      if (stored) {
-        const refreshed = await refreshBufferOAuthToken(runtime, stored, options.nowIso);
-        const updated = await getStoredProviderCredential(runtime.db, "buffer");
-        return {
-          token: refreshed,
-          isOAuth: true,
-          canRefresh: true,
-          connectedAt: updated?.connectedAt ?? resolved.connectedAt,
-          credentials: updated?.credentials ?? resolved.credentials,
-        };
+      if (!stored || stored.connectedAt !== resolved.connectedAt) throw new Error("Buffer connection changed.");
+      if (stored.credentials.refreshToken !== refreshToken) {
+        return resolveValidBufferAccessToken(runtime, site, { nowIso: options.nowIso });
       }
+      const refreshed = await refreshBufferOAuthToken(runtime, stored, options.nowIso);
+      const updated = await getStoredProviderCredential(runtime.db, "buffer");
+      if (!updated || updated.connectedAt !== resolved.connectedAt || updated.credentials.accessToken !== refreshed) {
+        throw new Error("Buffer connection changed.");
+      }
+      return { token: refreshed, isOAuth: true, canRefresh: true, connectedAt: updated.connectedAt, credentials: updated.credentials };
     }
 
     if (!accessToken) {
-      throw new Error("Buffer OAuth token is missing. Please reconnect Buffer.");
+      throw new BufferReconnectRequired();
     }
     return {
       token: accessToken,
@@ -545,44 +594,62 @@ export async function listProviderSummaries(
   return { summaries, configuredMap, bufferFreshness };
 }
 
+type BufferAuth = Awaited<ReturnType<typeof resolveValidBufferAccessToken>>;
+
+export async function withBufferAuth<T>(
+  runtime: SumiRuntime, site: SiteSettings, valid: BufferAuth, request: (token: string) => Promise<T>
+): Promise<{ valid: BufferAuth; value: T }> {
+  try {
+    return { valid, value: await request(valid.token) };
+  } catch (error) {
+    if (!(error instanceof BufferReconnectRequired) || !valid.canRefresh) throw error;
+    const renewed = await resolveValidBufferAccessToken(runtime, site, { rejected: valid });
+    return { valid: renewed, value: await request(renewed.token) };
+  }
+}
+
+export async function bufferGraphql(runtime: SumiRuntime, token: string, query: string,
+  variables?: Record<string, unknown>, timeout = 15000): Promise<Record<string, unknown>> {
+  const res = await runtime.fetch("https://api.buffer.com", {
+    signal: AbortSignal.timeout(timeout),
+    method: "POST",
+    headers: { authorization: `Bearer ${token.trim()}`, "content-type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (res.status === 401) throw new BufferReconnectRequired();
+  if (!res.ok) throw new Error(`Buffer API error (${res.status}).`);
+  const json = await res.json() as { data?: Record<string, unknown>; errors?: { message: string; extensions?: { code?: string } }[] };
+  if (json.errors?.length) {
+    // Never replay a mutation that may have partially succeeded.
+    if ((!json.data || Object.values(json.data).every(value => value == null)) &&
+        json.errors.every(e => e.extensions?.code === "UNAUTHENTICATED" || /^access token is not valid[.]?$/i.test(e.message))) {
+      throw new BufferReconnectRequired();
+    }
+    if (json.errors.some(e => /not authorized to access this resource/i.test(e.message))) {
+      throw new Error("Buffer channel lookup failed: Not authorized to access this resource");
+    }
+    throw new Error("Buffer API request failed.");
+  }
+  if (!json.data) throw new Error("Buffer returned no data.");
+  return json.data;
+}
+
 export async function fetchBufferChannelsWithKey(
   runtime: SumiRuntime,
   apiKey: string
 ): Promise<BufferChannelItem[]> {
-  const rawChannels = await discoverBufferChannels(async (query, variables) => {
-    const res = await runtime.fetch("https://api.buffer.com", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${apiKey.trim()}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ query, variables }),
-    });
-    if (!res.ok) throw new Error(`Buffer API error (${res.status}): ${await res.text()}`);
-    const json = (await res.json()) as { data?: Record<string, unknown>; errors?: { message: string }[] };
-    if (json.errors?.length) {
-      throw new Error(`Buffer channel lookup failed: ${json.errors.map(e => e.message).join("; ")}`);
-    }
-    if (!json.data) throw new Error("Buffer returned no channel data.");
-    return json.data;
-  });
+  const rawChannels = await discoverBufferChannels((query, variables) => bufferGraphql(runtime, apiKey, query, variables));
   const eligible = rawChannels.filter((ch) => !resolveBufferService(ch.service).excluded);
-
-  const countByCanonical = new Map<string, number>();
-  for (const ch of eligible) {
-    const canon = resolveBufferService(ch.service).canonical;
-    countByCanonical.set(canon, (countByCanonical.get(canon) ?? 0) + 1);
-  }
 
   return eligible.map((ch) => {
     const info = resolveBufferService(ch.service);
     const displayName = (ch.displayName || ch.name || info.canonical).trim();
-    const accountSlug = (ch.name || displayName)
-      .replace(/^@+/, "")
-      .trim()
-      .toLowerCase();
-    const needsAccount = (countByCanonical.get(info.canonical) ?? 0) > 1 && accountSlug.length > 0;
-    const target = needsAccount ? `buffer:${info.canonical}@${accountSlug}` : `buffer:${info.canonical}`;
+    // Adding a second account must never change the first account's target.
+    const slug = (ch.name || ch.displayName || "").trim().replace(/^@+/, "").toLowerCase();
+    const account = slug && !slug.includes(",") && !slug.startsWith("id:") &&
+      eligible.filter(other => bufferChannelMatches(other, info.canonical, slug)).length === 1
+      ? slug : "id:" + ch.id;
+    const target = "buffer:" + info.canonical + "@" + account;
     return {
       id: ch.id,
       service: ch.service,
@@ -811,6 +878,10 @@ export async function handlePutSyndicationProviderApi(c: AppContext): Promise<Re
           : null;
   }
 
+  if (rawProvider === "buffer" && credentials.authType === "oauth" && (!credentials.refreshToken || !credentials.clientId)) {
+    return c.json({ error: "verification_failed", message: "Enable offline access for this Buffer app and sign in again." }, 400);
+  }
+
   const saved = await upsertProviderCredential(runtime.db, {
     provider: rawProvider,
     credentials,
@@ -889,12 +960,10 @@ export async function handleTestSyndicationProviderApi(c: AppContext): Promise<R
   }
 
   try {
-    let resolvedCreds = resolved.credentials;
-    if (rawProvider === "buffer" && isBufferOAuthCredentials(resolvedCreds)) {
-      const valid = await resolveValidBufferAccessToken(runtime, site);
-      resolvedCreds = { ...resolvedCreds, accessToken: valid.token };
-    }
-    const result = await verifyProviderCredentials(runtime, rawProvider, resolvedCreds);
+    const result = rawProvider === "buffer" && isBufferOAuthCredentials(resolved.credentials)
+      ? (await withBufferAuth(runtime, site, await resolveValidBufferAccessToken(runtime, site),
+          token => verifyProviderCredentials(runtime, rawProvider, { ...resolved.credentials, accessToken: token }))).value
+      : await verifyProviderCredentials(runtime, rawProvider, resolved.credentials);
     return c.json({ ok: true, accountLabel: result.accountLabel, channels: result.channels });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Connection test failed.";
@@ -908,25 +977,18 @@ export async function handleListBufferChannelsApi(c: AppContext): Promise<Respon
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
 
   try {
-    let valid = await resolveValidBufferAccessToken(runtime, site);
-    let channels: BufferChannelItem[];
-    try {
-      channels = await fetchBufferChannelsWithKey(runtime, valid.token);
-    } catch (firstErr) {
-      if (valid.canRefresh && firstErr instanceof Error && firstErr.message.includes("(401)")) {
-        valid = await resolveValidBufferAccessToken(runtime, site, { forceRefresh: true });
-        channels = await fetchBufferChannelsWithKey(runtime, valid.token);
-      } else {
-        throw firstErr;
-      }
-    }
+    const { valid, value: channels } = await withBufferAuth(runtime, site,
+      await resolveValidBufferAccessToken(runtime, site), token => fetchBufferChannelsWithKey(runtime, token));
     return c.json({
       channels,
       authType: valid.isOAuth ? "oauth" : "api_key",
       freshness: computeBufferFreshness(valid.connectedAt, Date.now(), valid.credentials),
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Could not load Buffer channels.";
+    if (err instanceof BufferReconnectRequired) {
+      return c.json({ error: "buffer_reconnect_required", message: err.message }, 409);
+    }
+    const msg = "Could not load Buffer channels. Please try again.";
     return c.json({ error: "buffer_error", message: msg }, 400);
   }
 }
@@ -948,6 +1010,9 @@ interface PendingSyndicationOAuth {
   returnTo: string;
 }
 
+// The app receives only the provider name after the authenticated exchange.
+const inksteadSyndicationCallback = "inkstead://syndication";
+
 export async function handleStartSyndicationOAuthApi(c: AppContext): Promise<Response> {
   const runtime = c.get("runtime");
   const rawProvider = (c.req.param("provider") ?? "").toLowerCase();
@@ -959,7 +1024,9 @@ export async function handleStartSyndicationOAuthApi(c: AppContext): Promise<Res
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? origin);
   const siteBase = (site.url || origin).replace(/\/+$/, "");
   const body = (await c.req.json().catch(() => ({}))) as Record<string, string | undefined>;
-  const returnTo = sanitizeReturnTo(body.returnTo, "/admin/social");
+  const returnTo = body.returnTo === inksteadSyndicationCallback && rawProvider !== "buffer"
+    ? inksteadSyndicationCallback
+    : sanitizeReturnTo(body.returnTo, "/admin/social");
 
   if (rawProvider === "mastodon" || rawProvider === "pixelfed") {
     const instanceUrl = normalizeUrl(body.instanceUrl ?? "");
@@ -1138,6 +1205,7 @@ export async function handleStartSyndicationOAuthApi(c: AppContext): Promise<Res
 
 /** Adds `connected=<provider>` to the page the owner started from, which may already have a query. */
 function withConnectedParam(returnTo: string, provider: string): string {
+  if (returnTo === inksteadSyndicationCallback) return `${inksteadSyndicationCallback}?connected=${provider}`;
   const url = new URL(returnTo, "https://sumi.invalid");
   url.searchParams.set("connected", provider);
   return `${url.pathname}${url.search}${url.hash}`;
@@ -1271,12 +1339,15 @@ export async function handleSyndicationOAuthCallback(c: AppContext): Promise<Res
       );
     }
 
+    if (!tokenJson.refresh_token?.trim()) {
+      return c.redirect("/admin/social?oauthError=" + encodeURIComponent("Enable offline access for this Buffer app and sign in again."));
+    }
     const nowMs = Date.now();
     const expiresInSec = typeof tokenJson.expires_in === "number" && tokenJson.expires_in > 0 ? tokenJson.expires_in : 3600;
     const credentials: Record<string, string> = {
       authType: "oauth",
       accessToken: tokenJson.access_token,
-      ...(tokenJson.refresh_token ? { refreshToken: tokenJson.refresh_token } : {}),
+      refreshToken: tokenJson.refresh_token.trim(),
       expiresAt: new Date(nowMs + expiresInSec * 1000).toISOString(),
       clientId: pending.clientId,
       ...(pending.clientSecret ? { clientSecret: pending.clientSecret } : {}),
@@ -1288,7 +1359,7 @@ export async function handleSyndicationOAuthCallback(c: AppContext): Promise<Res
       const verified = await verifyProviderCredentials(runtime, "buffer", credentials);
       accountLabel = verified.accountLabel;
     } catch {
-      // Keep fallback label if channel fetch fails momentarily
+      return c.redirect("/admin/social?oauthError=" + encodeURIComponent("Could not verify Buffer channels. Please try again."));
     }
 
     await upsertProviderCredential(runtime.db, {

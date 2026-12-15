@@ -17,7 +17,7 @@ import {
   truncateSyndicationText,
 } from "./text.js";
 import { resolveBskyReplyRefs } from "./reply-resolver.js";
-import { resolveProviderCredentials, resolveValidBufferAccessToken } from "./credentials.js";
+import { bufferGraphql, resolveProviderCredentials, resolveValidBufferAccessToken, withBufferAuth } from "./credentials.js";
 import { extractBlueskyAtUri, extractFlickrPhotoId } from "./replies-sync.js";
 import { isSafePublicUrl, readResponseBytesWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import { readMediaBody } from "../media/body.js";
@@ -605,30 +605,12 @@ type BufferGraphql = (query: string, variables?: Record<string, unknown>) => Pro
 /** One Buffer GraphQL connection: refreshes the access token once on a 401, and throws on GraphQL errors. */
 async function createBufferClient(runtime: SumiRuntime, site: SiteSettings): Promise<BufferGraphql> {
   let bufferAuth = await resolveValidBufferAccessToken(runtime, site);
-  const graphql = async (query: string, variables?: Record<string, unknown>, retried = false): Promise<Record<string, unknown>> => {
-    const res = await runtime.fetch("https://api.buffer.com", {
-      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${bufferAuth.token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ query, variables }),
-    });
-    if (res.status === 401 && bufferAuth.canRefresh && !retried) {
-      bufferAuth = await resolveValidBufferAccessToken(runtime, site, { forceRefresh: true });
-      return graphql(query, variables, true);
-    }
-    if (!res.ok) {
-      throw new Error(`Buffer GraphQL error (${res.status}): ${await res.text()}`);
-    }
-    const json = (await res.json()) as { data?: Record<string, unknown>; errors?: { message: string }[] };
-    if (json.errors && json.errors.length > 0) {
-      throw new Error(`Buffer API error: ${json.errors.map((e) => e.message).join("; ")}`);
-    }
-    return json.data ?? {};
+  return async (query, variables) => {
+    const { valid, value } = await withBufferAuth(runtime, site, bufferAuth,
+      token => bufferGraphql(runtime, token, query, variables, UPLOAD_TIMEOUT_MS));
+    bufferAuth = valid;
+    return value;
   };
-  return (query, variables) => graphql(query, variables);
 }
 
 export interface BufferPostOutcome {
@@ -689,12 +671,13 @@ async function publishBuffer(
       `No Buffer channel matched buffer:${service}${account ? `@${account}` : ""}.`
     );
   }
-  if (matched.length > 1 && !account) {
+  if (matched.length > 1) {
     throw new Error(
       `Multiple Buffer channels matched buffer:${service}. Specify buffer:${service}@<account>.`
     );
   }
   const channel = matched[0]!;
+  if (channel.isDisconnected) throw new Error("Buffer channel is disconnected.");
 
   if (info.longForm && !post.title?.trim()) {
     return { status: "skipped", reason: `${info.canonical} skips untitled notes.` };

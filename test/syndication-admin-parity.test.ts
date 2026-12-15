@@ -39,6 +39,29 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
     expect(expired.daysRemaining).toBe(0);
   });
 
+  it("returns from Flickr only to the exact Inkstead callback after saving credentials", async () => {
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    await h.setMockFetch(async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith("/request_token")) return new Response("oauth_token=request&oauth_token_secret=secret");
+      if (url.endsWith("/access_token")) return new Response("oauth_token=access&oauth_token_secret=private&username=reader");
+      return new Response(null, { status: 404 });
+    });
+    for (const [returnTo, expected] of [
+      ["inkstead://syndication", "inkstead://syndication?connected=flickr"],
+      ["inkstead://syndication.attacker", "/admin/social?connected=flickr"],
+    ]) {
+      const start = await h.request("/api/v1/syndication/oauth/flickr/start", {
+        method: "POST", headers, body: JSON.stringify({ consumerKey: "key", consumerSecret: "secret", returnTo }),
+      });
+      expect(start.status).toBe(200);
+      const [challenge] = await h.queryDb<{ id: string }>("SELECT id FROM auth_challenges WHERE kind LIKE 'flickr_oauth:%'");
+      const callback = `/admin/social/oauth/flickr/callback?state=${challenge!.id}&oauth_token=request&oauth_verifier=ok`;
+      const result = await h.request(callback, { headers });
+      expect(result.headers.get("location")).toBe(expected);
+    }
+  });
+
   it("connects providers in SQLite, discovers Buffer channels, never leaks secrets, and completes Mastodon OAuth", async () => {
     await h.setMockFetch(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -97,7 +120,7 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
     };
     expect(bufBody.ok).toBe(true);
     expect(bufBody.freshness.status).toBe("fresh");
-    expect(bufBody.channels.map((c) => c.target)).toEqual(["buffer:x", "buffer:linkedin"]);
+    expect(bufBody.channels.map((c) => c.target)).toEqual(["buffer:x@ivonunes", "buffer:linkedin@ivo"]);
 
     // 2. Verify secrets never appear in /api/v1/site, /api/v1/export or /api/v1/syndication/providers.
     const siteText = await (await h.request("/api/v1/site", { headers: { authorization: `Bearer ${token}` } })).text();

@@ -166,6 +166,7 @@ export interface CreatePostInput {
 }
 
 export interface UpdatePostInput {
+  syndicateTo?: string[];
   slug?: string;
   title?: string | null;
   markdown?: string;
@@ -539,7 +540,7 @@ export async function createPost(
     httpUrlOrNull(input.inReplyTo) || httpUrlOrNull(replyTarget?.url) || httpUrlOrNull(replyTarget?.uri);
   if (inReplyTo) meta.inReplyTo = inReplyTo;
   if (replyTarget) meta.replyTarget = replyTarget;
-  if (Array.isArray(input.syndicateTo) && input.syndicateTo.length > 0) {
+  if (Array.isArray(input.syndicateTo)) {
     meta.syndicateTo = input.syndicateTo;
   }
   if (input.privateReply) {
@@ -724,7 +725,8 @@ export async function updatePost(
 
   const categories = input.categories !== undefined ? normalizeCategories(input.categories) : current.categories;
   const poster = effectivePoster || videos[0]?.poster || null;
-  const meta = input.meta !== undefined ? { ...current.meta, ...input.meta } : current.meta;
+  const meta = { ...current.meta, ...input.meta };
+  if (Array.isArray(input.syndicateTo)) meta.syndicateTo = input.syndicateTo;
 
   // A share job may have saved its result since we read the post.
   const row = await db.first<PostRow>(

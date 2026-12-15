@@ -1175,7 +1175,9 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
   const bufferInfo = providerByName.get("buffer");
 
   const bufferExpiryBanner =
-    bufferFreshness?.status === "expired"
+    bufferFreshness?.status === "reconnect_required"
+      ? `<div class="hint" style="color:var(--danger);margin:8px 0">Reconnect Buffer to load your channels.</div>`
+    : bufferFreshness?.status === "expired"
       ? `<div class="hint" style="color:var(--danger);margin:8px 0">Your Buffer API key has expired (older than 1 year). Generate a fresh key in Buffer and update it below.</div>`
       : bufferFreshness?.status === "expiring_soon"
         ? `<div class="hint" style="color:var(--accent);margin:8px 0">Your Buffer API key expires in ${bufferFreshness.daysRemaining ?? 0} day${bufferFreshness.daysRemaining === 1 ? "" : "s"}. Rotate it soon so cross-posting keeps running.</div>`
@@ -1639,7 +1641,9 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
                 <span class="muted" style="font-size:12.5px;margin-left:6px">X, LinkedIn, Threads, Instagram, TikTok, YouTube</span>
                 ${
                   bufferInfo?.configured
-                    ? bufferFreshness?.status === "expired"
+                    ? bufferFreshness?.status === "reconnect_required"
+                      ? `<span class="badge badge-danger" style="margin-left:8px">Reconnect Buffer</span>`
+                    : bufferFreshness?.status === "expired"
                       ? `<span class="badge badge-danger" style="margin-left:8px">Key expired</span>`
                       : bufferFreshness?.status === "expiring_soon"
                         ? `<span class="badge badge-warn" style="margin-left:8px">Expires in ${bufferFreshness.daysRemaining ?? 0}d</span>`
@@ -2088,8 +2092,19 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
         var cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.dataset.bufferTarget = String(ch.target || '');
-        cb.checked = current.indexOf(String(ch.target || '').toLowerCase()) !== -1;
-        cb.addEventListener('change', function() { syncTargetCheckboxToRaw(cb.dataset.bufferTarget, cb.checked); });
+        var legacy = 'buffer:' + ch.canonicalService;
+        var unique = channels.filter(function(other){ return other.canonicalService === ch.canonicalService; }).length === 1;
+        var migrate = unique && current.indexOf(legacy) !== -1 && !ch.isDisconnected;
+        if (migrate) {
+          syncTargetCheckboxToRaw(legacy, false);
+          syncTargetCheckboxToRaw(cb.dataset.bufferTarget, true);
+        }
+        cb.disabled = !!ch.isDisconnected;
+        cb.checked = migrate || current.indexOf(cb.dataset.bufferTarget.toLowerCase()) !== -1;
+        cb.addEventListener('change', function() {
+          syncTargetCheckboxToRaw(legacy, false);
+          syncTargetCheckboxToRaw(cb.dataset.bufferTarget, cb.checked);
+        });
         var span = document.createElement('span');
         span.textContent = String(ch.displayName || '') + ' (' + String(ch.canonicalService || '') + ')';
         label.appendChild(cb);
@@ -2180,7 +2195,10 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
     });
     if (${bufferInfo?.configured ? "true" : "false"}) {
       fetch('/api/v1/syndication/buffer/channels')
-        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(r) {
+          if (r.status === 409) window.sumiToast("Reconnect Buffer to load your channels.");
+          return r.ok ? r.json() : null;
+        })
         .then(function(data) { if (data && Array.isArray(data.channels)) renderBufferChannels(data.channels); })
         .catch(function(){});
     }

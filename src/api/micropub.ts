@@ -232,7 +232,7 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
     const publishedAt = firstString(props.published);
     const statusRaw = firstString(props["post-status"]);
     const status: PostStatus = statusRaw === "draft" ? "draft" : "published";
-    const syndicateTo = stringArray(props["mp-syndicate-to"]);
+    const syndicateTo = "mp-syndicate-to" in props ? stringArray(props["mp-syndicate-to"]) : undefined;
     const inReplyTo = firstString(props["in-reply-to"]) ?? null;
     const kind = inReplyTo && !title ? "reply" : "post";
 
@@ -298,7 +298,9 @@ export async function handleMicropubPost(c: AppContext): Promise<Response> {
   const statusRaw = firstString(form["post-status"]);
   const status: PostStatus = statusRaw === "draft" ? "draft" : "published";
   const inReplyTo = firstString(form["in-reply-to"]) ?? null;
-  const syndicateTo = [...stringArray(form["mp-syndicate-to"]), ...stringArray(form["mp-syndicate-to[]"])];
+  const syndicateTo = "mp-syndicate-to" in form || "mp-syndicate-to[]" in form
+    ? [...stringArray(form["mp-syndicate-to"]), ...stringArray(form["mp-syndicate-to[]"])]
+    : undefined;
   const kind = inReplyTo && !title ? "reply" : "post";
   const categories = [...stringArray(form.category), ...stringArray(form["category[]"])];
   const photos = normalizePhotos(form.photo ?? form["photo[]"]);

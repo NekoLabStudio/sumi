@@ -761,6 +761,13 @@ describe("Cross-posting reliability", () => {
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify(body),
       });
+    await createPost({ markdown: "Website only.", syndicateTo: [] });
+    const local = await createPost({ markdown: "Changed my mind.", status: "draft", syndicateTo: ["mastodon"] });
+    expect((await patch(local.id, { syndicateTo: [] })).status).toBe(200);
+    expect((await patch(local.id, { status: "published" })).status).toBe(200);
+    await h.runScheduled();
+    expect(statuses).toBe(0);
+
     expect((await patch(draft.id, { status: "published" })).status).toBe(200);
     await h.runScheduled();
     expect(statuses).toBe(1);

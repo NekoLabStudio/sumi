@@ -381,7 +381,25 @@ export async function reconcileFailedImport(
   const url = new URL(feedUrl);
   const bluesky = /^(www\.)?bsky\.app$/i.test(url.hostname);
   try {
-    if (item.kind === "atproto" || bluesky) {
+    if (reason === "blueskyRestricted") {
+      // A generic 403 (rate limit, proxy, outage) cannot authorise an unfollow.
+      // Require an explicit account restriction and a fresh denial for this exact RSS URL.
+      if (!updatedAt || !bluesky || url.protocol !== "https:" || url.port || url.search || url.hash ||
+          url.username || url.password || !/^\/profile\/[^/]+\/rss$/.test(url.pathname)) return false;
+      const actor = decodeURIComponent(url.pathname.split("/")[2]!);
+      const profileURL = "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=" + encodeURIComponent(actor);
+      const profileResponse = await safePublicFetch(runtime, profileURL, {}, { timeoutMs: 5000, maxRedirects: 0 });
+      if (!profileResponse.ok) return false;
+      const profile = JSON.parse(await readResponseTextWithLimit(profileResponse, 65536));
+      if (typeof profile.did !== "string" || !profile.did.startsWith("did:") ||
+          (actor !== profile.did && actor !== profile.handle) ||
+          (item.kind === "atproto" && item.targetId !== profile.did) ||
+          !Array.isArray(profile.labels) || !profile.labels.some((label: { val?: string; src?: string; neg?: boolean }) =>
+            label.val === "!no-unauthenticated" && label.src === profile.did && !label.neg)) return false;
+      const rss = await safePublicFetch(runtime, feedUrl, {}, { timeoutMs: 5000, maxRedirects: 0 });
+      await rss.body?.cancel();
+      if (rss.status !== 403) return false;
+    } else if (item.kind === "atproto" || bluesky) {
       if (reason !== "blueskyUnavailable" || !bluesky) return false;
       const actor = decodeURIComponent(url.pathname.split("/")[2] ?? "");
       const did = item.kind === "atproto" ? item.targetId : actor;

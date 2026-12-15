@@ -84,6 +84,7 @@ export function limitUntrustedCreateInput(input: Record<string, unknown>): Creat
 /** `existingMarkdown` is the post's current Markdown, whose own raw HTML may be kept. */
 export function limitUntrustedUpdateInput(input: Record<string, unknown>, existingMarkdown: string): UpdatePostInput {
   return withoutUndefined<UpdatePostInput>({
+    syndicateTo: stringList(input.syndicateTo),
     slug: optionalString(input.slug),
     title: nullableString(input.title),
     markdown: typeof input.markdown === "string" ? escapeRawHtmlInMarkdown(input.markdown, existingMarkdown) : undefined,

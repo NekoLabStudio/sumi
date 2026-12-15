@@ -10,6 +10,7 @@ import { upsertFollowing, getFollowingByTarget } from "../src/following/db.js";
 import { upsertReaderLens } from "../src/following/lenses.js";
 import { setFollowingBlogroll } from "../src/following/db.js";
 import { confirmReaderImport, reconcileFailedImport, writePendingAtprotoFollows } from "../src/following/service.js";
+import { deleteProviderCredential, getStoredProviderCredential, refreshBufferOAuthToken, upsertProviderCredential } from "../src/syndication/credentials.js";
 import { ensurePdsAccount } from "../src/pds/keys.js";
 
 describe("Standalone media sweep and pending Bluesky follows", () => {
@@ -67,6 +68,40 @@ describe("Standalone media sweep and pending Bluesky follows", () => {
     await setFollowingBlogroll(rt.db, record.id, false);
     expect(await check()).toBe(true);
     expect(await getFollowingByTarget(rt.db, "rss", feedUrl)).toBeNull();
+  });
+
+  it("does not restore Buffer after disconnecting during a token refresh", async () => {
+    const { runtime: rt } = await runtime();
+    const stored = await upsertProviderCredential(rt.db, {
+      provider: "buffer", credentials: { refreshToken: "old", clientId: "test", authType: "oauth" }
+    });
+    await expect(refreshBufferOAuthToken({ ...rt, fetch: async () => {
+      await deleteProviderCredential(rt.db, "buffer");
+      return Response.json({ access_token: "new", refresh_token: "rotated" });
+    } }, stored)).rejects.toThrow("connection changed");
+    expect(await getStoredProviderCredential(rt.db, "buffer")).toBeNull();
+  });
+
+  it("requires both a self-imposed restriction and a fresh RSS denial for the same account", async () => {
+    const { runtime: rt } = await runtime();
+    const origin = "https://example.test";
+    const did = "did:plc:restricted";
+    const feedUrl = "https://bsky.app/profile/" + did + "/rss";
+    const features = (await getSiteSettings(rt.db, origin)).features;
+    await updateSiteSettings(rt.db, { features: { ...features, feedSync: true } });
+    const { record } = await upsertFollowing(rt.db, { kind: "atproto", targetId: did, feedUrl, source: "api" });
+    const check = (src: string, status: number, revision = record.updatedAt) => reconcileFailedImport({
+      ...rt, resolveHostIps: async () => ["1.1.1.1"],
+      fetch: async input => String(input).includes("getProfile")
+        ? Response.json({ did, labels: [{ src, val: "!no-unauthenticated" }] })
+        : new Response("", { status })
+    }, origin, record.id, feedUrl, did, "blueskyRestricted", revision);
+    expect(await check("did:plc:other", 403)).toBe(false);
+    expect(await check(did, 200)).toBe(false);
+    expect(await check(did, 503)).toBe(false);
+    expect(await check(did, 403, "old")).toBe(false);
+    expect(await check(did, 403)).toBe(true);
+    expect(await getFollowingByTarget(rt.db, "atproto", did)).toBeNull();
   });
 
   it("only removes a Bluesky follow for explicit deletion of the exact DID", async () => {

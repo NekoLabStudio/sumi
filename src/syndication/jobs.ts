@@ -79,7 +79,7 @@ export function registerSyndicationHooks(): void {
     const rawExplicit = Array.isArray(post.meta.syndicateTo)
       ? post.meta.syndicateTo.map(String)
       : [];
-    const hasExplicitTargets = rawExplicit.length > 0;
+    const hasExplicitTargets = Array.isArray(post.meta.syndicateTo);
     const explicitTargets = rawExplicit.filter((t) => t !== "webmention");
 
     if (!site.features.syndication && explicitTargets.length === 0) return;
@@ -109,7 +109,7 @@ export function registerSyndicationHooks(): void {
         }
       }
     } else {
-      targets = explicitTargets.length > 0 ? explicitTargets : (site.syndicationConfig.targets ?? []);
+      targets = hasExplicitTargets ? explicitTargets : (site.syndicationConfig.targets ?? []);
     }
 
     targets = await filterRedundantTargets(runtime, site, targets);
