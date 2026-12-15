@@ -5,7 +5,7 @@ import { getPostById, listPosts, type PostRecord } from "../db/posts.js";
 import { getSiteSettings } from "../db/site.js";
 import { canonicalPostUrl, htmlToPlainText } from "./text.js";
 import { resolveProviderCredentials } from "./credentials.js";
-import { pruneMissingSyncedReplies, upsertWebmention } from "../webmentions/db.js";
+import { pruneMissingSyncedReplies, upsertWebmention, type WebmentionRecord } from "../webmentions/db.js";
 
 interface MastodonStatusItem {
   id?: string;
@@ -72,6 +72,48 @@ function extractMastodonAuthorHandle(url: string | undefined): string {
   return m?.[1]?.toLowerCase() ?? "";
 }
 
+// Author context belongs to authenticated conversations only. Keep it out of
+// the moderation queue, public webmentions and incoming notification counts.
+type ThreadContext = {
+  authors: Parameters<typeof upsertWebmention>[1][];
+  parents: Record<string, string>;
+};
+
+function threadKey(postId: string, provider: string) {
+  return `reply-context:${postId}:${provider}`;
+}
+
+async function saveContext(db: Database, postId: string, provider: string, context: ThreadContext) {
+  const key = threadKey(postId, provider);
+  if (!context.authors.length) {
+    await db.execute("DELETE FROM kv_store WHERE key = ?", [key]);
+    return;
+  }
+  await db.execute("INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES (?, ?, NULL)",
+    [key, JSON.stringify(context)]);
+}
+
+export async function withAuthorReplies(db: Database, items: WebmentionRecord[]) {
+  const keys = new Set<string>();
+  for (const item of items) {
+    if (item.postId && item.sourceProvider) keys.add(threadKey(item.postId, item.sourceProvider));
+  }
+  if (!keys.size) return items;
+  const rows = await db.query<{ key: string; value: string }>(
+    "SELECT key, value FROM kv_store WHERE key IN (SELECT value FROM json_each(?))",
+    [JSON.stringify([...keys])]
+  );
+  const contexts = new Map(rows.map(row => [row.key, JSON.parse(row.value) as ThreadContext]));
+  const incoming = items.map(item => {
+    const parent = contexts.get(threadKey(item.postId ?? "", item.sourceProvider ?? ""))?.parents[item.sourceUrl];
+    return parent ? { ...item, parentSourceUrl: parent } : item;
+  });
+  return [...incoming, ...Array.from(contexts.values()).flatMap(context =>
+    context.authors.map(item => ({
+      ...item, id: `author:${item.postId}:${item.sourceUrl}`, isOwnReply: true
+    })))];
+}
+
 async function syncMastodonContext(
   runtime: SumiRuntime,
   post: PostRecord,
@@ -79,7 +121,8 @@ async function syncMastodonContext(
   provider: "mastodon" | "pixelfed",
   instanceUrl: string,
   statusId: string,
-  statusUrl?: string
+  statusUrl: string | undefined,
+  contextOnly: boolean
 ): Promise<{ synced: number; pruned: number }> {
   const base = instanceUrl.replace(/\/+$/, "");
   const endpoint = `${base}/api/v1/statuses/${encodeURIComponent(statusId)}/context`;
@@ -91,6 +134,7 @@ async function syncMastodonContext(
   const descendants = data.descendants;
   const ownerHandle = extractMastodonAuthorHandle(statusUrl);
   let synced = 0;
+  const context: ThreadContext = { authors: [], parents: {} };
 
   // Map Mastodon status IDs to their canonical URLs so nested replies preserve threading
   const idToUrl = new Map<string, string>();
@@ -105,20 +149,18 @@ async function syncMastodonContext(
     if (!item?.id || !item.account) continue;
     const acct = (item.account.acct ?? item.account.username ?? "").toLowerCase();
     const localPart = acct.split("@")[0];
-    // Skip author's own thread continuations if on the same instance
-    if (ownerHandle && localPart === ownerHandle && !acct.includes("@")) continue;
+    const own = ownerHandle && localPart === ownerHandle && !acct.includes("@");
 
     const sourceUrl = item.url || `${base}/statuses/${item.id}`;
     const contentHtml = item.content ?? "";
     const contentText = htmlToPlainText(contentHtml).slice(0, 600);
     if (!contentText) continue;
 
-    seenSourceUrls.add(sourceUrl);
     const parentId = item.in_reply_to_id ? String(item.in_reply_to_id) : "";
     const parentSourceUrl =
       parentId && parentId !== String(statusId) ? (idToUrl.get(parentId) ?? null) : null;
 
-    await upsertWebmention(runtime.db, {
+    const reply: Parameters<typeof upsertWebmention>[1] = {
       postId: post.id,
       targetUrl: canonicalUrl,
       sourceUrl,
@@ -132,11 +174,19 @@ async function syncMastodonContext(
       contentHtml: contentHtml || null,
       publishedAt: item.created_at || new Date().toISOString(),
       status: "approved",
-    });
+    };
+    if (own) {
+      context.authors.push(reply);
+      continue;
+    }
+    if (contextOnly) continue;
+    seenSourceUrls.add(sourceUrl);
+    await upsertWebmention(runtime.db, reply);
     synced++;
   }
 
-  const pruned = await pruneMissingSyncedReplies(runtime.db, canonicalUrl, provider, seenSourceUrls);
+  await saveContext(runtime.db, post.id, provider, context);
+  const pruned = contextOnly ? 0 : await pruneMissingSyncedReplies(runtime.db, canonicalUrl, provider, seenSourceUrls);
   return { synced, pruned };
 }
 
@@ -144,7 +194,9 @@ async function syncBlueskyThread(
   runtime: SumiRuntime,
   post: PostRecord,
   canonicalUrl: string,
-  postAtUri: string
+  postAtUri: string,
+  context: ThreadContext,
+  contextOnly: boolean
 ): Promise<{ ok: boolean; synced: number; sourceUrls: Set<string> }> {
   const endpoint = `https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?depth=10&uri=${encodeURIComponent(postAtUri)}`;
   let res: Response;
@@ -163,17 +215,17 @@ async function syncBlueskyThread(
   let synced = 0;
   const sourceUrls = new Set<string>();
 
-  const walk = async (nodes: BskyThreadNode[], parentSourceUrl: string | null): Promise<void> => {
+  const walk = async (nodes: BskyThreadNode[], parentSourceUrl: string | null, threadParent = parentSourceUrl): Promise<void> => {
     for (const node of nodes) {
       const p = node?.post;
       let nextParent = parentSourceUrl;
+      let nextThreadParent = threadParent;
       if (p?.uri && p.author) {
         const handle = p.author.handle ?? "";
         const webUrl = handle ? blueskyWebUrl(p.uri, handle) : p.uri;
         const text = (p.record?.text ?? "").trim();
-        if (text && (!rootDid || p.author.did !== rootDid)) {
-          sourceUrls.add(webUrl);
-          await upsertWebmention(runtime.db, {
+        if (text) {
+          const reply: Parameters<typeof upsertWebmention>[1] = {
             postId: post.id,
             targetUrl: canonicalUrl,
             sourceUrl: webUrl,
@@ -186,13 +238,23 @@ async function syncBlueskyThread(
             contentText: text.slice(0, 600),
             publishedAt: p.record?.createdAt || p.indexedAt || new Date().toISOString(),
             status: "approved",
-          });
-          synced++;
-          nextParent = webUrl;
+          };
+          nextThreadParent = webUrl;
+          if (rootDid && p.author.did === rootDid) {
+            context.authors.push({ ...reply, parentSourceUrl: threadParent });
+          } else {
+            if (threadParent && threadParent !== parentSourceUrl) context.parents[webUrl] = threadParent;
+            sourceUrls.add(webUrl);
+            if (!contextOnly) {
+              await upsertWebmention(runtime.db, reply);
+              synced++;
+            }
+            nextParent = webUrl;
+          }
         }
       }
       if (Array.isArray(node?.replies) && node.replies.length > 0) {
-        await walk(node.replies, nextParent);
+        await walk(node.replies, nextParent, nextThreadParent);
       }
     }
   };
@@ -353,19 +415,21 @@ async function syncFlickrComments(
   consumerKey: string,
   photoId: string,
   ownerNsid: string,
-  ownerUsername: string
+  ownerUsername: string,
+  contextOnly: boolean
 ): Promise<{ synced: number; pruned: number }> {
   const result = await fetchFlickrPhotoCommentsResult(runtime, consumerKey, photoId);
   if (!result.ok) return { synced: 0, pruned: 0 };
   let synced = 0;
+  const context: ThreadContext = { authors: [], parents: {} };
   const seenSourceUrls = new Set<string>();
 
   for (const item of result.comments) {
-    if (ownerNsid && item.authorNsid && item.authorNsid.toLowerCase() === ownerNsid.toLowerCase()) continue;
-    if (ownerUsername && item.authorUsername && item.authorUsername.toLowerCase() === ownerUsername.toLowerCase()) continue;
+    const own = ownerNsid && item.authorNsid
+      ? item.authorNsid.toLowerCase() === ownerNsid.toLowerCase()
+      : ownerUsername && item.authorUsername.toLowerCase() === ownerUsername.toLowerCase();
 
-    seenSourceUrls.add(item.permalink);
-    await upsertWebmention(runtime.db, {
+    const reply: Parameters<typeof upsertWebmention>[1] = {
       postId: post.id,
       targetUrl: canonicalUrl,
       sourceUrl: item.permalink,
@@ -379,11 +443,19 @@ async function syncFlickrComments(
       contentHtml: item.html,
       publishedAt: item.publishedAt,
       status: "approved",
-    });
+    };
+    if (own) {
+      context.authors.push(reply);
+      continue;
+    }
+    if (contextOnly) continue;
+    seenSourceUrls.add(item.permalink);
+    await upsertWebmention(runtime.db, reply);
     synced++;
   }
 
-  const pruned = await pruneMissingSyncedReplies(runtime.db, canonicalUrl, "flickr", seenSourceUrls);
+  await saveContext(runtime.db, post.id, "flickr", context);
+  const pruned = contextOnly ? 0 : await pruneMissingSyncedReplies(runtime.db, canonicalUrl, "flickr", seenSourceUrls);
   return { synced, pruned };
 }
 
@@ -658,6 +730,28 @@ export async function syncSyndicatedReplies(
   ]);
   const posts = [...regularPosts, ...outboundReplies];
 
+  // Backfill older conversations gradually on app syncs. A historical
+  // thread can be incomplete upstream, so never prune or re-import its inbox.
+  const history = new Set<string>();
+  if (options.maxAgeMs === undefined && options.maxPosts === undefined) {
+    const older = await runtime.db.query<{ id: string }>(
+      `SELECT p.id FROM posts p JOIN webmentions w ON w.post_id = p.id
+       LEFT JOIN kv_store k ON k.key = 'reply-history:' || p.id
+       WHERE p.kind = 'post' AND p.status = 'published'
+         AND w.source_provider IN ('bluesky','mastodon','pixelfed','flickr')
+         AND p.id NOT IN (SELECT value FROM json_each(?))
+         AND (k.expires_at IS NULL OR k.expires_at <= ?)
+       GROUP BY p.id ORDER BY MAX(w.updated_at) DESC, p.id LIMIT 2`,
+      [JSON.stringify(regularPosts.map(post => post.id)), Date.now()]
+    );
+    for (const { id } of older) {
+      const post = await getPostById(runtime.db, id);
+      if (!post) continue;
+      history.add(id);
+      posts.push(post);
+    }
+  }
+
   // Also load any embedded PDS app.bsky.feed.post URIs mapped by post_id
   const pdsAccount = await runtime.db.first<{ did: string }>("SELECT did FROM pds_account WHERE id = 1");
   const pdsByPostId = new Map<string, string>();
@@ -683,6 +777,7 @@ export async function syncSyndicatedReplies(
         continue;
       }
     }
+    const contextOnly = history.has(post.id);
     const canonicalUrl = canonicalPostUrl(site.url, post.urlPath);
     let checkedThisPost = false;
 
@@ -710,7 +805,8 @@ export async function syncSyndicatedReplies(
           provider,
           instance,
           entry.id,
-          entry.url
+          entry.url,
+          contextOnly
         );
         syncedReplies += res.synced;
         prunedReplies += res.pruned;
@@ -734,11 +830,12 @@ export async function syncSyndicatedReplies(
 
     if (bskyUris.size > 0) {
       let allBskyOk = true;
+      const context: ThreadContext = { authors: [], parents: {} };
       const allBskySourceUrls = new Set<string>();
       for (const uri of bskyUris) {
         checkedThisPost = true;
         try {
-          const res = await syncBlueskyThread(runtime, post, canonicalUrl, uri);
+          const res = await syncBlueskyThread(runtime, post, canonicalUrl, uri, context, contextOnly);
           if (!res.ok) {
             allBskyOk = false;
           } else {
@@ -750,7 +847,8 @@ export async function syncSyndicatedReplies(
         }
       }
       if (allBskyOk) {
-        prunedReplies += await pruneMissingSyncedReplies(
+        await saveContext(runtime.db, post.id, "bluesky", context);
+        if (!contextOnly) prunedReplies += await pruneMissingSyncedReplies(
           runtime.db,
           canonicalUrl,
           "bluesky",
@@ -770,7 +868,8 @@ export async function syncSyndicatedReplies(
           flickrApiKey,
           flickrEntry.id,
           flickrOwnerNsid,
-          flickrOwnerName
+          flickrOwnerName,
+          contextOnly
         );
         syncedReplies += res.synced;
         prunedReplies += res.pruned;
@@ -779,6 +878,12 @@ export async function syncSyndicatedReplies(
       }
     }
 
+    if (contextOnly) {
+      await runtime.db.execute(
+        "INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES (?, ?, ?)",
+        [`reply-history:${post.id}`, "1", Date.now() + 24 * 60 * 60 * 1000]
+      );
+    }
     if (checkedThisPost) checkedPosts++;
   }
 

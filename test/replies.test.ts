@@ -452,7 +452,18 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
                   author: { did: "did:plc:maya", handle: "maya.bsky.social", displayName: "Maya" },
                   record: { text: "Great read from Bluesky!", createdAt: "2026-12-01T11:00:00Z" },
                 },
-                replies: [],
+                replies: [{
+                  post: {
+                    uri: "at://did:plc:ivo/app.bsky.feed.post/author",
+                    author: { did: "did:plc:ivo", handle: "ivo.uk" },
+                    record: { text: "My answer" },
+                  },
+                  replies: [{ post: {
+                    uri: "at://did:plc:maya/app.bsky.feed.post/thanks",
+                    author: { did: "did:plc:maya", handle: "maya.bsky.social" },
+                    record: { text: "Thanks!" },
+                  } }],
+                }],
               },
             ],
           },
@@ -468,13 +479,40 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     expect(syncRes.status).toBe(200);
     const synced = (await syncRes.json()) as { checkedPosts: number; syncedReplies: number };
     expect(synced.checkedPosts).toBe(1);
-    expect(synced.syncedReplies).toBe(2);
+    expect(synced.syncedReplies).toBe(3);
+    const readInbox = async (query: string) => {
+      const res = await h.request("/api/v1/webmentions" + query, { headers: { authorization: `Bearer ${token}` } });
+      expect(res.status).toBe(200);
+      return (await res.json() as { items: Array<{ isOwnReply?: boolean; sourceUrl: string; parentSourceUrl: string; contentText: string }> }).items;
+    };
+    const inbox = await readInbox("?includeAuthor=1");
+    const answer = inbox.find(row => row.contentText === "My answer");
+    expect(answer?.isOwnReply).toBe(true);
+    expect(answer?.parentSourceUrl).toBe(inbox.find(row => row.contentText === "Great read from Bluesky!")?.sourceUrl);
+    expect(inbox.find(row => row.contentText === "Thanks!")?.parentSourceUrl).toBe(answer?.sourceUrl);
+    expect(inbox.find(row => row.contentText === "My own follow-up")?.isOwnReply).toBe(true);
+    expect(await readInbox("")).toHaveLength(3);
 
     // Both Mastodon and Bluesky replies now render on the post page (and owner's own thread post was skipped)
     const postHtml = await (await h.request(post.urlPath)).text();
     expect(postHtml).toContain("Loved this from Mastodon!");
     expect(postHtml).toContain("Great read from Bluesky!");
     expect(postHtml).not.toContain("My own follow-up");
+
+    // Simulate upgrading a site with a conversation outside the 30 newest posts.
+    await h.executeDb("DELETE FROM kv_store WHERE key LIKE 'reply-context:%'", []);
+    await h.executeDb(
+      `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 30)
+       INSERT INTO posts (id, kind, status, slug, url_path, markdown, html, published_at, updated_at)
+       SELECT 'new-'||i, 'post', 'published', 'new-'||i, '/new-'||i||'/', '', '',
+              '2099-01-01T00:00:00Z', '2099-01-01T00:00:00Z' FROM n`, []
+    );
+    const backfill = await h.request("/api/v1/replies/sync", {
+      method: "POST", headers: { authorization: `Bearer ${token}` },
+    });
+    expect(await backfill.json()).toMatchObject({ syncedReplies: 0, prunedReplies: 0 });
+    expect((await readInbox("?includeAuthor=1")).filter(item => item.isOwnReply)).toHaveLength(2);
+    expect(await readInbox("")).toHaveLength(3);
   });
 
   it("extracts Flickr photo IDs and serves GET /api/v1/flickr/comments when Flickr is connected", async () => {

@@ -1,3 +1,4 @@
+import { withAuthorReplies } from "../syndication/replies-sync.js";
 import type { AppContext } from "../core/context.js";
 import { getPostByUrlPath } from "../db/posts.js";
 import { getSiteSettings } from "../db/site.js";
@@ -282,7 +283,7 @@ export async function handleListWebmentionsApi(c: AppContext): Promise<Response>
       : undefined;
   const postId = c.req.query("postId")?.trim() || undefined;
   const items = await listAllWebmentions(runtime.db, status, postId);
-  return c.json({ items });
+  return c.json({ items: !status && c.req.query("includeAuthor") === "1" ? await withAuthorReplies(runtime.db, items) : items });
 }
 
 export async function handleUpdateWebmentionApi(c: AppContext): Promise<Response> {
