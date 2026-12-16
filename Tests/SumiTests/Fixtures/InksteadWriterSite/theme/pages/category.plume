@@ -1,3 +1,0 @@
-<h1>{title}</h1>
-@PostList(posts, showAuthor: false, showReadMore: false)
-@Pagination(pagination)

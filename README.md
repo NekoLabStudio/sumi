@@ -1,36 +1,50 @@
 # Sumi
 
-Sumi is an opinionated publishing engine for personal indie websites. Write in Markdown, build a static site, deploy anywhere, and optionally syndicate posts to social media.
+Sumi lets you publish a blog, photos and lists on your own website. Write in Markdown at `/admin` or connect a writing app such as Inkstead. Readers can subscribe by RSS or follow your site on the Fediverse and Bluesky.
 
-Sumi supports macOS and Linux.
+## Try v3 locally
 
-## Get Started
-
-Install the `sumi` launcher. On macOS, use Homebrew:
+From a checkout of the v3 branch, use Node.js 24 or later and npm to start a local site:
 
 ```bash
-brew install nekolabstudio/tap/sumi
+npm ci
+npm run build:node
+node dist/node/cli.js serve --data-dir ./data
 ```
 
-On Linux, or without Homebrew, use the install script:
+Open [the local admin](http://127.0.0.1:3000/admin) and paste the initial admin token printed in the terminal. Set up a sign-in method, test it in another browser window and revoke **Initial admin token** in **Settings** under **Connected apps**. Keep the data directory when you restart Sumi.
+
+Choose **Write**, enter a few words and click **Publish**. Check [the homepage](http://127.0.0.1:3000/) and [the RSS feed](http://127.0.0.1:3000/feed.xml).
+
+## Host a site
+
+[Getting started](docs/start/getting-started.md) walks you through setup. You can [deploy to Cloudflare Workers](docs/deployment/cloudflare-workers.md) with Inkstead or Wrangler, or [run the standalone server or Docker image](docs/self-hosting.md). Both use SQLite. Workers use R2 for uploaded files. On your own server you can use local storage or an S3-compatible bucket.
+
+## Guides
+
+- [Write posts and pages](docs/start/writing-posts.md), [make a wishlist](docs/start/lists.md) or [change the appearance](docs/start/themes.md).
+- [Connect an app](docs/extras/app-connection.md), [join the Fediverse](docs/social/fediverse.md) or [host a Bluesky account](docs/social/bluesky.md).
+- [Cross-post to other accounts](docs/social/syndication.md) and [receive Webmentions](docs/social/webmentions.md).
+- [Back up and restore your site](docs/extras/backups.md), [recover access](docs/extras/security.md) or [upgrade Sumi](docs/upgrading/index.md).
+- [Build a theme](docs/developers/building-a-theme.md), [use the CLI](docs/start/commands.md) or [connect to the API and MCP](docs/developers/api.md).
+
+The [documentation site](https://oss.nekolab.studio/sumi/) includes a version picker. The guides in this branch describe v3.
+
+## Development
+
+After installing dependencies with `npm ci`, run the checks and build the Worker locally:
 
 ```bash
-curl -fsSL https://oss.nekolab.studio/sumi/install.sh | sh
+npm run typecheck
+npm test
+npm run build:bundle
 ```
 
-Then create and preview a site:
+To preview the guides, use Python 3.10 or later from the repository root:
 
 ```bash
-sumi init my-site
-cd my-site
-./sumi doctor
-./sumi dev
+python3 docs-site/build.py --output dist/preview/sumi
+python3 -m http.server 8080 --bind 127.0.0.1 --directory dist/preview
 ```
 
-The full documentation is available at [oss.nekolab.studio/sumi](https://oss.nekolab.studio/sumi).
-
-Inside a site, use the generated `./sumi` command. It keeps that site on the Sumi version recorded in `sumi.json`. Use `sumi init --help` to see options for publishing, CI, syndication, and Inkstead app setup.
-
-## Templates
-
-Sumi themes are written in Sumi's own templating language, which brings HTML, styles, assets, and behaviour into one authoring model. Theme commands run through `./sumi theme ...`.
+Open [the documentation preview](http://127.0.0.1:8080/sumi/). Run `npm run generate:docs` after changing guides to update the offline copy bundled with the CLI.

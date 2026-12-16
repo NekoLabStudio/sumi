@@ -1,224 +1,64 @@
-# Writing Posts
+# Writing posts and pages
 
-Every post on your site is a Markdown file in `content/posts`. This page covers the different kinds of post, how their URLs and categories work and what you can put in the frontmatter, the block between the `---` lines at the top of a file.
+Use a post for something you want readers to see in their feed. Use a page for information they might want to find again, such as your contact details.
 
 In this guide you will learn:
 
-- how articles, notes, photo notes and video notes differ
-- how permalinks, categories and pagination work
-- how excerpts are chosen for index pages and feeds
-- which frontmatter fields posts understand
+- how to publish an article, note or page
+- how to format text, add media and organise posts
+- how to save a draft or schedule a post
 
-A minimal post looks like this:
+## Choose a format
 
-```md
----
-title: A Post Title
-date: 2026-05-10T18:30:00+01:00
----
+Open **Write** in the web admin. Give the post a title to publish an article or leave it blank for a note. Your [theme](themes.md) decides how much of each post to show on the homepage.
 
-Your post content goes here.
+For an About page, open **Pages** and click **New page**. Give it the slug `about` to publish it at `/about/`. Pages stay out of your timeline and post feeds.
+
+## Format your writing
+
+Press Enter once to start a new line and twice to start a new paragraph. This keeps a photo caption or poem together on your site, in feeds and in the full text of shared notes.
+
+Try this example in the editor:
+
+```markdown
+A morning walk in **Nara**.
+
+Nikon F2
+Kodak Portra 400
+
+[More photographs](/photos/)
 ```
 
-Dates accept ISO 8601 timestamps or a plain date like `date: 2026-05-10`. Timestamps without an explicit offset and plain dates are treated as UTC.
+The camera and film appear on separate lines in one paragraph. Replace `/photos/` with a link to a page on your site.
 
-To create a post locally with the right filename and frontmatter:
+To choose where a preview ends, put `<!-- more -->` on a line by itself between paragraphs. Themes that show excerpts can use that break. Readers who open the post see the whole piece.
 
-```bash
-./sumi new post
-```
+## Add photos and video
 
-Sumi asks whether the post is a long article or a note. Articles get a `title` field and an empty body; notes use the text you enter as the body and omit `title`.
+Drag a file onto the editor or use the image button. Add alternative text that describes what matters in the image. For example, in `![A deer beside the gate](/media/deer.jpg)` the text between the square brackets describes the photo. Use the address Sumi inserts for your upload.
 
-If [syndication](../syndication/index.md) is enabled for the site, new articles and notes include the enabled text-capable providers in `syndicate` by default. Media-only providers are skipped for text posts.
+The web editor resizes large images before upload. Sumi can generate smaller versions when image processing is available. For video, choose a cover image under **More options**. On Cloudflare, [enable R2](../deployment/cloudflare-workers.md) before uploading files.
 
-The paths on this page use the default site structure. You can change the content folders in [Site Configuration](site-configuration.md).
+> **Note:** Keep your original files. Sumi can remove media that no content uses after an edit or deletion. It also checks for abandoned uploads after 24 hours.
 
-## Articles, notes, photo notes and video notes
+## Organise posts
 
-You never declare a kind of post. Sumi infers it from the content:
+Add topics under **Settings** in **General**, then select them in the editor. A category called Travel has an archive at `/categories/travel/` and feeds at `/categories/travel/feed.xml` and `/categories/travel/feed.json`.
 
-- Posts with a `title` are articles.
-- Posts without a `title` are notes.
-- Untitled posts with images are photo notes.
-- Untitled posts with videos are video notes.
+By default a post titled Morning walk uses a dated address such as `/2026/03/17/morning-walk/`. For an untitled note Sumi tries the first six words after removing formatting. It uses a timestamp if it cannot make a slug from the text.
 
-Sumi infers photo notes from `photos` frontmatter or Markdown/HTML images in the body, and video notes from `videos` (or `video`) frontmatter or `<video>` elements in the body.
+Change the slug under **More options** before publishing. To use addresses such as `/morning-walk/`, find **Post URLs** in **Settings**. Changing a published address can break links people have saved.
 
-Pages live in `content/pages` and never syndicate.
+## Save or schedule
 
-## Collections
+Choose **Save draft** to keep working privately. Return to **Posts** and open **Drafts** to continue.
 
-Some content does not belong in the blog timeline: books you have read, projects, albums, talks or links. Custom collections hold that kind of structured content, as Markdown files in `content/collections/<name>`:
+To publish later, select **Schedule for later**, choose a date and time and click **Schedule**. Check your site's time zone first. Sumi publishes when its next scheduled task runs and queues [cross-posts](../social/syndication.md) at that point.
 
-```txt
-content/collections/books/the-left-hand-of-darkness.md
-```
+## Reply to another post
 
-A collection item is an ordinary Markdown file whose frontmatter carries whatever fields you need:
+Open **Replies** and choose **Send a reply**. Paste the address of the original post and write your response. Sumi keeps replies out of your main timeline. Delivery depends on the services both sites support, including [Webmentions](../social/webmentions.md).
 
-```md
----
-title: The Left Hand of Darkness
-author: Ursula K. Le Guin
-order: 1
----
+## Read a post as Markdown
 
-Notes about the book.
-```
-
-The collection name is used as a name in [templates](themes.md), so keep it to letters and numbers with no spaces, such as `books` or `projects`. Frontmatter fields are exposed to templates, and the Markdown body is available as rendered HTML.
-
-Items with `status: draft` are skipped. Items sort by `order` ascending when present, then by `date` descending, then by title and path.
-
-See [Collections](../extras/collections.md) to publish a collection page automatically with configurable layouts, grouping, sorting and optional wishlist reservations, or [Themes](themes.md) for rendering collections directly in custom templates.
-
-## Permalinks
-
-Posts use dated permalinks by default:
-
-```txt
-/2026/05/10/my-post/
-```
-
-That keeps URLs stable even if two posts share similar titles over time.
-
-## Photos
-
-When you want to post a photo, add a Markdown image to an untitled post:
-
-```md
----
-date: 2026-05-10T18:30:00+01:00
----
-
-Morning coffee.
-
-![](/media/coffee.jpg)
-```
-
-You can keep original files in the media folder and reference the public path you want your theme to render.
-
-During builds, Sumi copies the media folder to `/media/`. It resizes very large JPEG, PNG and WebP images to a reasonable web size and strips metadata from the copied files on macOS and Linux. Your originals are left unchanged. Passthrough assets are not optimised.
-
-You can tune or disable this in `sumi.json`:
-
-```json
-{
-  "media": {
-    "optimize": true,
-    "maxWidth": 2400,
-    "maxHeight": 2400,
-    "quality": 82
-  }
-}
-```
-
-## Videos
-
-To attach one or more videos to a post, place the video files (such as `.mp4`, `.mov` or `.webm`) in `content/media` and reference them in `videos` frontmatter:
-
-```md
----
-date: 2026-05-10T18:30:00+01:00
-videos:
-  - /media/walk.mp4
-poster: /media/walk-poster.jpg
-alt: Walking along the coast at dusk.
----
-
-Evening walk by the sea.
-```
-
-The default theme renders each video with native playback controls (`<video controls playsinline>`), and RSS and JSON feeds include video enclosures and attachments automatically. Sumi copies video files to `/media/` untouched and serves them with byte-range support in `./sumi dev`.
-
-> **Note:** Git repositories and some static hosts enforce file-size limits (for example, 25 MiB per file on Cloudflare Workers Static Assets and 100 MiB on GitHub), so keep self-hosted clips short and compressed.
-
-## Categories
-
-To group related posts, give them one or more categories:
-
-```yaml
-categories:
-  - Photography
-  - Travel
-```
-
-When categories are present, Sumi generates paginated category indexes at `/categories/<category>/`, RSS feeds at `/categories/<category>/feed.xml` and JSON feeds at `/categories/<category>/feed.json`.
-
-Posts in nested folders under `content/posts` also receive categories from their directory names. For example, `content/posts/essays/my-post.md` is assigned to `Essays` even without category frontmatter. Posts directly inside `content/posts` only use frontmatter categories.
-
-## Pagination
-
-Sumi paginates the homepage and category indexes automatically. By default, each index page shows 20 posts before creating pages like:
-
-```txt
-/page/2/
-/categories/photography/page/2/
-```
-
-The default theme includes `Newer` and `Older` links when more pages exist.
-
-To change the number of posts per page:
-
-```json
-{
-  "pagination": {
-    "postsPerPage": 10
-  }
-}
-```
-
-## Excerpts
-
-Index pages show a short excerpt of each article rather than the whole post. You control what appears with `summary` frontmatter:
-
-```yaml
-summary: A short custom introduction for index pages.
-```
-
-Without `summary`, Sumi uses the content before `<!--more-->`:
-
-```md
-This appears on index pages.
-
-<!--more-->
-
-This only appears on the post page.
-```
-
-Themes can use `post.excerpt` and `post.hasMore`. `post.excerpt` is rendered HTML, so Markdown links and formatting work on index pages.
-
-If neither `summary` nor `<!--more-->` exists, Sumi creates a short excerpt from the post body automatically.
-
-## Frontmatter reference
-
-Posts understand these frontmatter fields. Everything except `date` is optional.
-
-| Field | What it does |
-| --- | --- |
-| `title` | The post title. Posts without one are notes. |
-| `date` | When the post was published. ISO 8601 timestamps and plain dates work; values without an offset are UTC. |
-| `lastmod` | When the post was last updated. Feeds use it for the modified date. |
-| `summary` | A custom excerpt for index pages and feeds. |
-| `categories` | A list of category names. |
-| `status` | Set to `draft` to keep the post out of builds. |
-| `url` | A custom permalink that replaces the default dated URL. |
-| `photos` | Image paths to treat as the post's photos, in addition to images in the body. |
-| `videos` | Video paths to attach to the post (a single `video` string is also accepted). |
-| `poster` | Optional poster image path shown before a video plays, and sent as a thumbnail on supported syndication providers. |
-| `alt` | Alt text for the post's primary image or video, available to themes as `post.alt`. |
-| `syndicate` | The providers this post should syndicate to. See [Syndication](../syndication/index.md). |
-| `syndication` | Written by Sumi after [syndication](../syndication/index.md), recording each provider's status and link. You normally never edit this. |
-
-Pages in `content/pages` use `title`, and collection items can carry any fields your templates want; see [Collections](#collections).
-
-## Markdown flavour
-
-Posts render with CommonMark plus GitHub Flavored Markdown extensions: tables, strikethrough, task lists, autolinked URLs and footnotes. Fenced code blocks keep their language as a `language-<name>` class for client-side highlighters.
-
-Smart punctuation is applied outside code: `...` becomes `…`, straight quotes become curly quotes and `--`/`---` become en and em dashes. Code spans and code blocks are left untouched.
-
-## Raw HTML and line breaks
-
-Markdown supports raw HTML and hard line breaks by default. That means small HTML snippets are preserved, and single newlines inside a paragraph render as `<br>`.
+Open `/index.md` for recent posts or use a Markdown address such as `/about.md` for a published page. Clients can also request `Accept: text/markdown` on a post or page. Keep a [portable export](../extras/backups.md) if you want drafts and media as well.

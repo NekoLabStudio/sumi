@@ -1,9 +1,11 @@
 node_modules/
 .build/
 dist/
+data/
+.wrangler/
+.dev.vars
+.sumi-wrangler-*.json
 .env
 .env.*
 !.env.example
 .DS_Store
-*.vsix
-editors/nova/Sumi.novaextension/Syntaxes/libtree-sitter-sumi.dylib

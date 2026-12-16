@@ -22,6 +22,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the Sumi documentation site.")
+    parser.add_argument("--releases", type=Path, help="GitHub releases and uploaded assets as JSON")
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", type=Path, default=Path("dist/docs-site"))
     args = parser.parse_args()
@@ -33,6 +34,8 @@ def main() -> None:
 
     reset_output(output)
     copy_static(repo, output)
+    releases = json.loads(args.releases.read_text(encoding="utf-8")) if args.releases else []
+    write_latest_release_manifest(releases, output)
     build_all_versions(repo, output)
     write_not_found(output)
 
@@ -265,6 +268,41 @@ def reset_output(output: Path) -> None:
     output.mkdir(parents=True)
 
 
+def write_latest_release_manifest(releases: list[dict], output: Path) -> None:
+    """Use stable, published releases with complete downloads. A tag can precede its assets."""
+    required = {"sumi-worker.js", "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "sumi-darwin-arm64",
+                "sumi-linux-x64", "sumi-linux-arm64", "sumi-windows-x64.exe"}
+    latest: dict[int, tuple[int, int, int]] = {}
+    for release in releases:
+        if release["draft"] or release["prerelease"] or not release["published_at"]:
+            continue
+        match = re.fullmatch(r"v([3-9]|[1-9][0-9]+)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", release["tag_name"])
+        if not match:
+            continue
+        assets = {a["name"] for a in release["assets"] if a["state"] == "uploaded" and a["size"] > 0}
+        if not required <= assets:
+            continue
+        major, minor, patch = map(int, match.groups())
+        latest[major] = max(latest.get(major, (0, 0, 0)), (major, minor, patch))
+
+    versions = {str(k): ".".join(map(str, latest[k])) for k in sorted(latest)}
+    manifest = {}
+    if latest:
+        major = max(latest)
+        version = versions[str(major)]
+        base = f"{REPOSITORY_URL}/releases/download/v{version}"
+        manifest = {
+            "version": version,
+            "major": major,
+            "tag": f"v{version}",
+            "prerelease": False,
+            "workerUrl": f"{base}/sumi-worker.js",
+            "checksumsUrl": f"{base}/SHA256SUMS.txt",
+        }
+    manifest["byMajor"] = versions
+    (output / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
 def copy_static(repo: Path, output: Path) -> None:
     """The site's own files (styles, font, studio cat) plus the Sumi icons, under /static/."""
     shutil.copytree(STATIC, output / "static")
@@ -272,9 +310,11 @@ def copy_static(repo: Path, output: Path) -> None:
         shutil.copy2(repo / "docs" / "assets" / name, output / "static" / name)
     # The documented install command is `curl -fsSL <origin>/sumi/install.sh | sh`.
     shutil.copy2(repo / "support" / "install.sh", output / "install.sh")
-    # sumi.json's $schema points here, so editors can validate a site's config.
-    (output / "schema").mkdir()
-    shutil.copy2(repo / "support" / "sumi.schema.json", output / "schema" / "sumi.json")
+    # sumi.json's $schema points here for v2 sites if present.
+    schema_src = repo / "support" / "sumi.schema.json"
+    if schema_src.exists():
+        (output / "schema").mkdir()
+        shutil.copy2(schema_src, output / "schema" / "sumi.json")
 
 
 def build_docs_set(docs: Path, output: Path, version: DocsVersion, versions: list[DocsVersion]) -> None:
@@ -419,14 +459,67 @@ def docs_pages(docs: Path) -> list[dict[str, str]]:
 
 def docs_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
     return [
+        ("Getting started", [
+            ("start/getting-started", "start/getting-started.md"),
+            ("start/writing-posts", "start/writing-posts.md"),
+            ("start/lists", "start/lists.md"),
+            ("start/themes", "start/themes.md"),
+            ("extras/app-connection", "extras/app-connection.md"),
+        ]),
+        ("Hosting", [
+            ("deployment/cloudflare-workers", "deployment/cloudflare-workers.md"),
+            ("self-hosting", "self-hosting.md"),
+            ("deployment/domains", "deployment/domains.md"),
+        ]),
+        ("Social", [
+            ("social/fediverse", "social/fediverse.md"),
+            ("social/bluesky", "social/bluesky.md"),
+            ("social/syndication", "social/syndication.md"),
+            ("social/webmentions", "social/webmentions.md"),
+        ]),
+        ("Managing your site", [
+            ("extras/security", "extras/security.md"),
+            ("extras/backups", "extras/backups.md"),
+            ("upgrading", "upgrading/index.md"),
+            ("extras/troubleshooting", "extras/troubleshooting.md"),
+        ]),
+        ("Developers", [
+            ("start/commands", "start/commands.md"),
+            ("developers/building-a-theme", "developers/building-a-theme.md"),
+            ("developers/templates", "developers/templates.md"),
+            ("developers/api", "developers/api.md"),
+        ]),
+        ("Release notes", [("upgrading/changelog", "upgrading/changelog.md")]),
+    ]
+
+
+def legacy_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
+    """Keep the navigation used by previously released documentation sets."""
+    return [
         (
             "Start",
             [
                 ("start/getting-started", "start/getting-started.md"),
                 ("start/writing-posts", "start/writing-posts.md"),
+                ("start/lists", "start/lists.md"),
                 ("start/site-configuration", "start/site-configuration.md"),
                 ("start/themes", "start/themes.md"),
                 ("start/commands", "start/commands.md"),
+            ],
+        ),
+        (
+            "Hosting",
+            [
+                ("deployment/cloudflare-workers", "deployment/cloudflare-workers.md"),
+                ("self-hosting", "self-hosting.md"),
+            ],
+        ),
+        (
+            "Social",
+            [
+                ("social/fediverse", "social/fediverse.md"),
+                ("social/bluesky", "social/bluesky.md"),
+                ("social/syndication", "social/syndication.md"),
             ],
         ),
         (
@@ -444,7 +537,6 @@ def docs_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
             "Deployment",
             [
                 ("deployment", "deployment/index.md"),
-                ("deployment/cloudflare-workers", "deployment/cloudflare-workers.md"),
                 ("deployment/netlify", "deployment/netlify.md"),
                 ("deployment/github-pages", "deployment/github-pages.md"),
                 ("deployment/gitlab-pages", "deployment/gitlab-pages.md"),
@@ -473,6 +565,7 @@ def docs_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
         (
             "Extras",
             [
+                ("extras/security", "extras/security.md"),
                 ("extras/app-connection", "extras/app-connection.md"),
                 ("extras/collections", "extras/collections.md"),
                 ("extras/webmentions", "extras/webmentions.md"),
@@ -486,15 +579,10 @@ def docs_nav_groups() -> list[tuple[str, list[tuple[str, str]]]]:
 
 
 def docs_nav_groups_with_upgrading(docs: Path) -> list[tuple[str, list[tuple[str, str]]]]:
-    """The curated nav plus the Upgrading section.
-
-    The section holds the index (whose release list the build regenerates to
-    cover every version across every docs set) and the generated Changelog
-    page for this set's series, so the sidebar stays two entries no matter how
-    many releases exist. next.md (unreleased working notes) deliberately never
-    builds — the site documents what people can install.
-    """
-    groups = docs_nav_groups()
+    """Keep the original sidebar for releases that predate the v3 guides."""
+    if (docs / "developers/templates.md").exists():
+        return docs_nav_groups()
+    groups = legacy_nav_groups()
     upgrading = docs / "upgrading"
     if not upgrading.exists():
         return groups
@@ -533,6 +621,8 @@ def docs_nav(pages: list[dict[str, str]], current_slug: str, base: str) -> str:
 def docs_link_resolver(source: Path, slug_by_source: dict[Path, str], url_prefix: str) -> Callable[[str], str]:
     def resolve(value: str) -> str:
         target, separator, fragment = value.partition("#")
+        if target.startswith("../assets/"):
+            return url_prefix + "/" + value.removeprefix("../")
         if not target.endswith(".md"):
             return value
 
@@ -777,10 +867,11 @@ def markdown_title(markdown: str) -> str | None:
 
 
 def strip_html_comments(markdown: str) -> str:
-    """Remove <!-- --> comments outside fenced code blocks."""
+    """Strip comments, preserving examples in code spans and fenced blocks."""
     output: list[str] = []
     in_fence = False
     in_comment = False
+    token = re.compile(r"`[^`]+`|<!--")
     for line in markdown.splitlines():
         if not in_comment and line.lstrip().startswith("```"):
             in_fence = not in_fence
@@ -789,26 +880,26 @@ def strip_html_comments(markdown: str) -> str:
         if in_fence:
             output.append(line)
             continue
-        while line:
+        parts: list[str] = []
+        pos = 0
+        while pos < len(line):
             if in_comment:
-                end = line.find("-->")
-                if end == -1:
-                    line = ""
+                end = line.find("-->", pos)
+                if end < 0:
                     break
-                line = line[end + 3 :]
+                pos = end + 3
                 in_comment = False
             else:
-                start = line.find("<!--")
-                if start == -1:
+                match = token.search(line, pos)
+                if not match:
+                    parts.append(line[pos:])
                     break
-                end = line.find("-->", start + 4)
-                if end == -1:
-                    line = line[:start]
-                    in_comment = True
-                else:
-                    line = line[:start] + line[end + 3 :]
-        if line.strip() or not in_comment:
-            output.append(line)
+                in_comment = match[0] == "<!--"
+                parts.append(line[pos:match.start() if in_comment else match.end()])
+                pos = match.end()
+        visible = "".join(parts)
+        if visible.strip() or not in_comment:
+            output.append(visible)
     return "\n".join(output)
 
 
@@ -1062,17 +1153,19 @@ def markdown_to_html(
 
 
 def inline_markup(text: str, url_prefix: str = "", url_resolver: Callable[[str], str] | None = None) -> str:
-    escaped = html.escape(text)
-    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
-    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
-
     def replace_link(match: re.Match[str]) -> str:
         href = rewrite_markdown_url(html.unescape(match.group(2)), url_prefix, url_resolver)
         attrs = ' target="_blank" rel="noopener noreferrer"' if href.startswith(("http://", "https://")) else ""
         return f'<a href="{html.escape(href)}"{attrs}>{match.group(1)}</a>'
 
-    escaped = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", replace_link, escaped)
-    return escaped
+    parts = re.split(r"(`[^`]+`)", html.escape(text))
+    for index, part in enumerate(parts):
+        if index % 2:
+            parts[index] = f"<code>{part[1:-1]}</code>"
+        else:
+            part = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", part)
+            parts[index] = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", replace_link, part)
+    return "".join(parts)
 
 
 def rewrite_markdown_url(value: str, url_prefix: str = "", url_resolver: Callable[[str], str] | None = None) -> str:
@@ -1082,7 +1175,7 @@ def rewrite_markdown_url(value: str, url_prefix: str = "", url_resolver: Callabl
             return resolved
     if not url_prefix or not value.startswith("/") or value.startswith("//"):
         return value
-    return value if value.startswith(f"{url_prefix}/") else f"{url_prefix}{value}"
+    return value if value.startswith((f"{ROOT}/", f"{url_prefix}/")) else f"{url_prefix}{value}"
 
 
 def code_block(code: str, language: str) -> str:

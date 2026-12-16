@@ -1,120 +1,48 @@
-# Getting Started
+# Getting started
 
-Sumi turns a folder of Markdown files into a personal website. You write posts in plain text, preview them on your own machine and publish the result as a static site. This guide takes you from nothing to a working site.
+You can try Sumi on your computer before choosing where to host it. If you already have a website address and want to publish there, start with the hosting options below.
 
 In this guide you will learn:
 
-- how to install the Sumi launcher
-- how to create a site and preview it locally
-- how to write your first post
-- how to build the site and publish it
+- how to try Sumi locally
+- where to host your website
+- how to sign in and publish your first post
 
-## Installing Sumi
+## Try Sumi on your computer
 
-Sumi runs on macOS and Linux. On macOS, install the launcher with Homebrew:
-
-```bash
-brew install nekolabstudio/tap/sumi
-```
-
-Homebrew keeps it up to date when you run `brew upgrade`.
-
-On Linux, or if you don't use Homebrew, use the install script:
+If you have [installed the v3 command](../self-hosting.md), open a terminal in a folder where you want to keep your site and run:
 
 ```bash
-curl -fsSL https://oss.nekolab.studio/sumi/install.sh | sh
+sumi serve --data-dir ./data
 ```
 
-The script writes to `/usr/local/bin` by default. To install somewhere else, pass a directory:
+Leave the terminal open. Visit [the local admin](http://127.0.0.1:3000/admin) and paste the initial admin token printed on first start. If you are working from source, follow the [README](https://github.com/NekoLabStudio/sumi/blob/v3/README.md#try-v3-locally) to build the CLI first.
 
-```bash
-curl -fsSL https://oss.nekolab.studio/sumi/install.sh | sh -s -- --dir "$HOME/.local/bin"
-```
+This site is only available on your computer. Press Ctrl+C to stop it. Run the same command in the same folder to return to it. To take your writing to another installation, see [Backups and restoration](../extras/backups.md).
 
-## Creating a site
+## Choose where to host your site
 
-With the launcher installed, create a site and start the local preview:
+[Cloudflare Workers](../deployment/cloudflare-workers.md) runs Sumi in your Cloudflare account. You can set it up in Inkstead or from the terminal. You need R2 for uploads and a custom domain to host a Fediverse or Bluesky account.
 
-```bash
-sumi init my-site
-cd my-site
-./sumi dev
-```
+[Self-hosting](../self-hosting.md) lets you run Sumi on your own server with a standalone executable or Docker. You manage HTTPS, storage and updates. Choose a [public address](../deployment/domains.md) before registering passkeys or announcing your social accounts.
 
-During `init`, you choose where you want to publish, whether you want automated publishing, whether posts should syndicate to social media and whether you want to configure the Inkstead app connection. You can accept the defaults and add more later in `sumi.json`, the site's settings file.
+## Set up your site
 
-Inside a site, use the `./sumi` wrapper rather than the global command; it keeps the site on the Sumi version recorded in `sumi.json`. See [the `./sumi` wrapper](commands.md#the-sumi-wrapper) for how it works.
+Open `/admin` on the site you started. With a manual Cloudflare deployment, use the `BOOTSTRAP_TOKEN` you set after deployment. Inkstead guides you through setup in the app.
 
-![A starter Sumi website running locally.](/assets/getting-started-site.png)
+In the web admin, complete the following steps:
 
-## The starter content
+1. Give your site a name and a short description.
+2. Choose a [theme and accent colour](themes.md). You can change both later.
+3. Register a passkey or set a username and password. You can also set up an authenticator app.
+4. Choose whether to connect to the Fediverse, Bluesky or Webmentions. You can leave these off and return to **Social** later.
 
-Open the local URL printed by `./sumi dev`, then edit the starter content. It lives in a few folders:
+> **Warning:** The initial admin token printed by the standalone server stays valid until revoked. Test your new sign-in in a separate private window, then revoke **Initial admin token** in **Settings** under **Connected apps**. A configured `BOOTSTRAP_TOKEN` follows [different rules](../extras/security.md).
 
-- `content/posts` contains dated posts for your homepage and feeds.
-- `content/pages` contains standalone pages like About or Now.
-- `content/media` contains original photo files you want to keep with the site.
-- `content/collections` can contain Markdown collections for structured content.
+## Publish your first post
 
-These are the default folders. You can change them in `sumi.json`; see [Site Configuration](site-configuration.md).
+Choose **Write**. Leave the title blank and type a short note. Click **Publish** and open the homepage in another tab. If you are testing on a public site, choose **Save draft** instead until the post is ready for readers.
 
-## Your first post
+On a public site, share the link to `/feed.xml` with anyone who wants to subscribe by RSS. Sumi also publishes a JSON Feed at `/feed.json`.
 
-A post is a Markdown file with a small header called frontmatter, the block between the `---` lines. Create one in `content/posts`:
-
-```md
----
-title: Hello From My Website
-date: 2026-05-10T18:30:00+01:00
----
-
-This is my first Sumi post.
-```
-
-Run `./sumi dev` and the post appears on the homepage. Posts use dated permalinks by default, such as `/2026/05/10/hello-from-my-website/`.
-
-You can also create posts from the command line. `./sumi new post` asks a couple of questions and writes the file with the right name and frontmatter.
-
-See [Writing Posts](writing-posts.md) for everything posts can do.
-
-## Local preview
-
-While you write, keep the preview running:
-
-```bash
-./sumi dev
-```
-
-`dev` builds the site, serves it locally and watches for changes. When you save a post or template, the site rebuilds and open pages reload in the browser automatically.
-
-To use a different port:
-
-```bash
-./sumi dev --port 8080
-```
-
-## Building the site
-
-When you are ready to generate the static site:
-
-```bash
-./sumi build
-```
-
-The built site is written to `dist`. Everything in that folder is plain HTML, CSS and JavaScript, ready for any static host.
-
-## Publishing
-
-When you want the site online, and you chose a publishing target during `init`, publish with:
-
-```bash
-./sumi publish
-```
-
-`publish` builds the site, deploys it, syndicates any posts that ask to be syndicated, then updates the site again if new syndication links were added.
-
-Before publishing from your own machine, copy the generated `.env.example` to `.env` and fill in the values. If you chose automated publishing, add the same names as CI secrets or variables instead.
-
-> **Tip:** Run `./sumi doctor` before publishing. It reports anything missing; see [what doctor checks](commands.md#what-doctor-checks) for the full list.
-
-See [Deployment](../deployment/index.md) for the publishing targets and what each one needs.
+Next, [add photos, schedule a post or create an About page](writing-posts.md).

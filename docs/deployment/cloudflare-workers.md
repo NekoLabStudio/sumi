@@ -1,48 +1,64 @@
-# Cloudflare Workers
+# Hosting on Cloudflare Workers
 
-Cloudflare Workers hosts your site on Cloudflare's global network. Sumi publishes to it directly through the Cloudflare API, so there is no extra tooling to install. You need a Cloudflare account and two values from it, described below.
+You can run Sumi in your own Cloudflare account without maintaining a server. Each site uses a Worker and a SQLite Durable Object. Enable R2 if you want to upload files or install custom themes. Check your account's usage and billing settings when choosing a plan.
 
-## Configuration
+## Set up with Inkstead
 
-Choose Cloudflare Workers during `sumi init`, or add this to `sumi.json` later:
+1. Choose **Create Website** in Inkstead and follow the link to create a scoped Cloudflare API token.
+2. Paste the token into Inkstead. If it has access to several accounts, select the one that owns your domain.
+3. Choose an address. A `workers.dev` address lets you try the site. Choose a [custom domain](domains.md) before hosting your Fediverse or Bluesky account.
+4. Complete the prompts to create the site. Open the website to check its address and set up a passkey if you want to use the web admin.
 
-```json
-{
-  "deploy": {
-    "provider": "cloudflare-workers",
-    "projectName": "my-website"
-  }
-}
+If you have already created the site, [connect to it](../extras/app-connection.md) instead of deploying a second Worker.
+
+## Deploy from a checkout
+
+Use a v3 checkout with Node.js 24 or later and npm. The deploy command needs the source files, `wrangler.jsonc` and Wrangler. Run it from the repository root.
+
+Review the Worker name and bucket in `wrangler.jsonc` before deploying. The defaults are `sumi` and `sumi-media`. Choose distinct names for separate sites. Sign in to the account where you want to create the Worker:
+
+```bash
+npm ci
+npx wrangler login
+npx wrangler whoami
 ```
 
-Change `projectName` to the Worker name you want to deploy. A Worker is what Cloudflare calls a deployed project; your site lives inside one.
+Deploy the Worker. This builds the local CLI and runs its deploy command:
 
-## Environment variables
+```bash
+npm run deploy
+```
 
-Deploying needs two values from your Cloudflare account:
+The helper tries to create the default bucket. If you changed its name, pass the same name with `npm run deploy -- --bucket my-bucket`. For a site without uploads, use `npm run deploy -- --no-r2`.
 
-| Variable | What it is |
+## Set the first sign-in secret
+
+On a new manual deployment, the helper prints the next command. Generate a long random value in a password manager. Run this command and paste the value when Wrangler prompts you:
+
+```bash
+npx wrangler secret put BOOTSTRAP_TOKEN
+```
+
+Open the deployed address followed by `/admin`. Paste the same value and [finish setup](../start/getting-started.md). Test your passkey or password in a private window. Once you have a working sign-in, remove the setup secret:
+
+```bash
+npx wrangler secret delete BOOTSTRAP_TOKEN
+```
+
+If you lose access later, use [emergency recovery](../extras/security.md). Setting a new bootstrap secret will not sign you in to an existing site with active credentials.
+
+## Enable uploads
+
+If the deployment reports that it skipped R2, check that R2 is active and the token can create and access the bucket. Cloudflare may ask for billing details. In Inkstead, use the storage option in your website settings. For a manual installation, run the same deployment again without `--no-r2`. Check that the Worker has a `MEDIA` binding and try uploading a photo to a draft.
+
+| Binding | Purpose |
 | --- | --- |
-| `CLOUDFLARE_ACCOUNT_ID` | Your Cloudflare account ID. |
-| `CLOUDFLARE_API_TOKEN` | A Cloudflare API token with Workers write access (plus Workers KV Storage edit access for webmentions or collection reservations, included in Cloudflare's Edit Cloudflare Workers template). |
-| `SUMI_COLLECTIONS_OWNER_TOKEN` | Optional secret token used by apps like Inkstead to read revealed collection reservations from your Worker. |
+| `SITE` | Required Durable Object for posts, accounts, settings and jobs |
+| `MEDIA` | Optional R2 bucket for uploads and theme assets |
+| `IMAGES` | Optional Cloudflare Images binding for resized images |
 
-For local publishing, put those values in `.env`. For automated publishing, add them as CI secrets or variables.
+The supplied Worker configuration runs scheduled tasks every five minutes. If posts stay scheduled, check the cron trigger and [troubleshooting guide](../extras/troubleshooting.md).
 
-Before the first publish, confirm the Cloudflare variables are available:
+## Maintain the site
 
-```bash
-./sumi doctor
-```
-
-## Publishing
-
-With the variables in place, publish the site:
-
-```bash
-./sumi publish
-```
-
-You do not need Wrangler, Cloudflare's own command line tool, installed. Sumi creates or updates the Worker named by `projectName` and publishes the configured build output to it.
-
-Pointing your own domain at the site happens in the Cloudflare dashboard, not in Sumi. The same goes for routes and workers.dev subdomains. Sumi deploys the Worker named by `projectName` and nothing else.
+Set the [public address](domains.md), make an [encrypted backup](../extras/backups.md) and check [how to update the Worker](../upgrading/index.md). R2 storage for live uploads and a separate backup destination serve different purposes. Keep a copy you can access if the hosting account becomes unavailable.

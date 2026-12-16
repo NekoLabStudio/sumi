@@ -1,62 +1,28 @@
-# Inkstead app
+# Connecting apps
 
-The Inkstead app can connect to a Sumi site so it knows which repository to edit, where posts and media live and which posting categories or syndication providers are available. You can set this up during `sumi init`, add it to `sumi.json` later or leave it to be detected automatically.
+You can write in Inkstead or another compatible app while publishing to the same website. Each connection has its own permissions and can be revoked separately.
 
-## Configuring the connection
+## Connect Inkstead
 
-Add an `inkstead` section to `sumi.json`:
+1. Open your site's `/admin` address in a browser. Check that you can sign in with a passkey or password.
+2. In Inkstead, choose the option to sign in to an existing website. Enter the public address, such as `https://blog.example.com`. Leave off `/admin`.
+3. Check the site name and address Inkstead finds. Choose **Sign In to Website**.
+4. Sign in on your website when prompted. Review the permissions, approve the connection and return to Inkstead.
 
-```json
-{
-  "inkstead": {
-    "provider": "github",
-    "repository": "owner/site",
-    "branch": "main",
-    "categories": ["Notes", "Photos"]
-  }
-}
-```
+Open the site's posts and save a draft. Check that it appears in **Posts** under **Drafts** in the web admin. If you created the site through Inkstead, it may already be connected.
 
-The keys:
+Inkstead requests admin access because it can manage your site, including backups and sign-in methods. Only approve a request you started. If you cannot sign in, use [account recovery](security.md).
 
-| Key | What it does |
-| --- | --- |
-| `provider` | Where the repository lives: `github`, `gitlab` or `forgejo` |
-| `repository` | The repository owner and name, such as `owner/site` |
-| `branch` | The branch to edit; defaults to the branch detected by CI when available |
-| `instanceUrl` | The server address, useful for Forgejo or self-managed GitLab instances |
-| `categories` | Optional shortcuts the app offers when composing posts |
+## Connect a writing app
 
-## Automatic detection
+An app that supports IndieAuth and Micropub can discover where to sign in and send posts from your homepage. Enter your site address, then approve the permissions you need. An app that only creates posts usually needs less access than one that edits or deletes them.
 
-If you leave `inkstead` out of the config, Sumi still tries to infer useful values during CI builds. On GitHub Actions, GitLab CI or Forgejo Actions, the build can usually detect the provider, repository, branch and instance URL from environment variables.
+Apps without admin access can use Markdown. Sumi treats raw HTML they add as text. If discovery fails after a theme change, compare the links in your layout with the [template reference](../developers/templates.md).
 
-If repository details are not available, the app can ask for them during setup.
+## Manage access
 
-## The published site file
+Open **Settings** and choose **Connected apps**. Select **Revoke** beside an app you no longer use. The connection will need fresh approval to work again. Published posts stay on your site.
 
-During builds, Sumi publishes a small public file at the root of your site:
+For software that accepts a token, expand **Create a manual access token**. Give it a recognisable name, choose **Create token** and copy it into the app's private credential store. Prefer browser approval when available so you can review the requested permissions.
 
-```text
-/sumi.json
-```
-
-It does not contain tokens or secrets, only public setup information for the app. It looks like this:
-
-```json
-{
-  "branch": "main",
-  "categories": ["Notes", "Photos"],
-  "mediaPath": "content/media",
-  "owner": "owner",
-  "postsPath": "content/posts",
-  "provider": "github",
-  "repo": "site",
-  "siteName": "My Website",
-  "syndicationProviders": ["mastodon"]
-}
-```
-
-The file also includes a `version` field recording the Sumi release that built the site.
-
-Authentication happens in the app. Sumi never writes access tokens into the built site.
+For scripts, see the [command reference](../start/commands.md). For an assistant that connects to your site, see [API and MCP](../developers/api.md).

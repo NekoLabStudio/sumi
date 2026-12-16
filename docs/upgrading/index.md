@@ -1,64 +1,58 @@
 # Upgrading
 
-Every Sumi release gets a page here. It lists whatever the release
-needs from your site, with the fix for each: a changed command, a changed
-configuration key, an edit only you can make. A release that needs nothing
-says so.
+These instructions update an existing Sumi v3 site. Choose the method you used to install it. Sumi applies database migrations automatically when the new version starts or handles a request.
 
-## Updating a site
+## Before updating
 
-Sumi sites commit a small root `./sumi` command. It reads the version in `sumi.json` and downloads the matching release when needed. That keeps each site on the Sumi version it records.
+Check the installed version in **Settings** under **Updates** and read the release notes below. Make a fresh [encrypted backup](../extras/backups.md) and check that you have its recovery key. Record the current version, domain and storage location.
 
-The globally installed `sumi` command is mainly for creating sites and managing cached binaries. Inside a site, use `./sumi`.
+> **Warning:** A v2 site needs a separate migration. Keep the original site files and generated output. The commands below do not convert a v2 site or its theme.
 
-To update a site to the latest Sumi release:
+## Update a Cloudflare Worker
 
-```bash
-./sumi update
-```
+In Inkstead, open your website's Cloudflare hosting settings and choose **Update Sumi Engine**. Check that you have selected the correct website.
 
-For CI or release-check scripts, `./sumi update --check` reports whether a newer release is available without changing files and exits with a non-zero status when the site is out of date. To preview the exact migration without writing changes, run:
+If you use the [CLI](../start/commands.md) and have configured self-updates on the site, check the available version and then update your connected Worker:
 
 ```bash
-./sumi update --dry-run
+sumi update worker --site blog --check
+sumi update worker --site blog
 ```
 
-## Migrations
+For a direct update without saved self-update credentials, provide `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_WORKER_NAME` and `CLOUDFLARE_API_TOKEN` in your local environment. Pass `--site-url https://example.com` to identify the site for follow-up checks.
 
-The `migrate` command compares the version recorded in `sumi.json` with the binary you are running. It applies needed migrations, refreshes generated workflow files and the site command, then updates the recorded version. Some releases do not need a site migration.
+For a deployment from source, check out the intended release and compare `wrangler.jsonc` with your current settings. Keep the Worker name, Durable Object and bucket bindings. Repeat the [deployment steps](../deployment/cloudflare-workers.md#deploy-from-a-checkout) without setting another bootstrap secret.
 
-To apply migrations for the version already recorded in the site:
+## Update a standalone installation
+
+For an executable installed directly, check the available version and update from the server. Replace the example data directory with your own:
 
 ```bash
-./sumi migrate
+sumi update binary --check
+sumi update binary --data-dir /var/lib/sumi
 ```
 
-Then run:
+Restart the service after the update. If Homebrew manages the installation, use `brew upgrade nekolabstudio/tap/sumi` and restart the service instead.
+
+## Update Docker
+
+For a pinned image, set the new tag in your Compose file. From the same project directory, keeping your existing volume, run:
 
 ```bash
-./sumi doctor
-./sumi build
+docker compose pull
+docker compose up -d
+docker compose logs sumi
 ```
 
-If you use custom templates, check your theme against the current [Themes](/start/themes/) context values after major upgrades.
+If you started the container with `docker run`, pull the new image and recreate the container with the same volume and environment settings.
 
-If Sumi reports a manual migration, finish that change and run `./sumi migrate` again. The recorded version is not advanced while a required manual step is still outstanding.
+## Check the result
 
-## The binary cache
-
-To inspect or prune downloaded binaries:
-
-```bash
-./sumi cache list
-./sumi cache clean --dry-run
-./sumi cache clean
-```
-
-The cache defaults to `~/Library/Caches/sumi` on macOS and `${XDG_CACHE_HOME:-$HOME/.cache}/sumi` on Linux. Set `SUMI_CACHE_DIR` to use a different location.
+Check the running version in **Updates**. Open an existing post, load a photo, sign in and save a draft. Visit `/feed.xml` and check its links. If the site looks empty, check the data directory or Worker bindings before restoring anything. See [Troubleshooting](../extras/troubleshooting.md).
 
 ## Versions
 
-<!-- newest-first: prepare-release.sh inserts each release's line below -->
+<!-- newest-first -->
 - [Sumi 2.6.0](/upgrading/2.6.0/)
 - [Sumi 2.5.0](/upgrading/2.5.0/)
 - [Sumi 2.4.1](/upgrading/2.4.1/)
