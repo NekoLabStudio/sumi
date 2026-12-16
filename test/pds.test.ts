@@ -1,8 +1,22 @@
+import { importP256SigningKey } from "../src/pds/keys.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decodeFirst } from "@atcute/cbor";
 import { fromUint8Array as readCar } from "@atcute/car";
 import { bytesToBase64Url, sha256Base64Url } from "../src/auth/crypto.js";
 import { createTestHarness, type TestHarness } from "./setup.js";
+
+it("preserves a stored P-256 signing identity and rejects mismatched coordinates", async () => {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+  const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey) as JsonWebKey;
+  const imported = await importP256SigningKey(jwk);
+  const message = new TextEncoder().encode("stored key");
+  expect(await crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" }, pair.publicKey, await imported.sign(message), message
+  )).toBe(true);
+  const other = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+  const { x, y } = await crypto.subtle.exportKey("jwk", other.publicKey) as JsonWebKey;
+  await expect(importP256SigningKey({ ...jwk, x, y })).rejects.toThrow();
+});
 
 async function makeDpopKeyAndSigner() {
   const pair = (await crypto.subtle.generateKey(
