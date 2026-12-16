@@ -18,8 +18,8 @@ describe("Public site rendering, themes and feeds", () => {
 
   it("keeps photo caption lines in previews, existing posts, excerpts, RSS and JSON feeds", async () => {
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-    const caption = "📍 Tokyo, Japan\u00a0\n📷 Nikon F2\n🔭 Nikkor-HC 50mm f/2\n🎞️ Kodak Portra 400";
-    const markdown = caption + "\n\n![](/media/tokyo.jpeg)";
+    const caption = "📍 Port, Coast\u00a0\n📷 Film camera\n🔭 Prime 35mm f/2\n🎞️ Colour film 200";
+    const markdown = caption + "\n\n![](/media/port.jpeg)";
     const paragraph = "<p>" + caption.replaceAll("\n", "<br>") + "</p>";
     const preview = await h.request("/api/v1/preview", {
       method: "POST", headers, body: JSON.stringify({ markdown: markdown.replaceAll("\n", "\r\n") }),
@@ -28,26 +28,26 @@ describe("Public site rendering, themes and feeds", () => {
 
     // Simulate a post imported before this Worker upgrade, with stale HTML.
     const date = "2026-03-27T12:00:00.000Z";
-    const path = "/2026/03/27/tokyo-japan/";
+    const path = "/2026/03/27/port-coast/";
     await h.executeDb(
       `INSERT INTO posts (id, slug, url_path, markdown, html, excerpt_html, categories_json, published_at, updated_at)
-       VALUES ('tokyo', 'tokyo-japan', ?, ?, 'stale', 'stale', '["Japan"]', ?, ?)`,
+       VALUES ('port', 'port-coast', ?, ?, 'stale', 'stale', '["Coast"]', ?, ?)`,
       [path, markdown, date, date]
     );
     await h.executeDb("DELETE FROM _migrations WHERE id = '0013_markdown_line_breaks'");
     const migrate = await h.request("/api/v1/admin/migrate", { method: "POST", headers });
     expect(migrate.status).toBe(200);
-    expect(await h.firstDb("SELECT markdown, excerpt_html, updated_at, published_at FROM posts WHERE id = 'tokyo'"))
+    expect(await h.firstDb("SELECT markdown, excerpt_html, updated_at, published_at FROM posts WHERE id = 'port'"))
       .toEqual({ markdown, excerpt_html: paragraph, updated_at: date, published_at: date });
     expect(await h.queryDb("SELECT id FROM jobs")).toHaveLength(0);
     for (const page of ["/", path]) {
       expect(await (await h.request(page)).text()).toContain(paragraph);
     }
-    for (const base of ["", "/categories/japan"]) {
+    for (const base of ["", "/categories/coast"]) {
       const rss = await (await h.request(base + "/feed.xml")).text();
       expect(rss).toContain("<description><![CDATA[" + paragraph);
       expect(rss).toContain("<content:encoded><![CDATA[" + paragraph);
-      expect(rss).toContain('src="https://example.test/media/tokyo.jpeg"');
+      expect(rss).toContain('src="https://example.test/media/port.jpeg"');
       const feed = await (await h.request(base + "/feed.json")).json() as {
         items: { content_html: string; content_text: string }[];
       };
@@ -139,8 +139,8 @@ describe("Public site rendering, themes and feeds", () => {
         body: JSON.stringify(body),
       });
     await post({
-      markdown: "📍 Kos, Greece",
-      photos: [{ url: "/media/2026/06/kos.jpg", alt: "The harbour" }],
+      markdown: "📍 Bay, Island",
+      photos: [{ url: "/media/2026/06/bay.jpg", alt: "The harbour" }],
       publishedAt: "2026-06-15T16:55:00.000Z",
     });
     await post({
@@ -151,21 +151,21 @@ describe("Public site rendering, themes and feeds", () => {
     });
     // A v2 import keeps the photo inline in its Markdown and in `photos`
     await post({
-      markdown: "Imported\n\n![Image](/media/img-4581.jpg)",
-      photos: [{ url: "/media/img-4581.jpg" }],
+      markdown: "Imported\n\n![Image](/media/sample-1.jpg)",
+      photos: [{ url: "/media/sample-1.jpg" }],
       publishedAt: "2026-06-13T10:00:00.000Z",
     });
 
     const rss = await (await h.request("/feed.xml")).text();
-    expect(rss).toContain('<img src="https://example.test/media/2026/06/kos.jpg" alt="The harbour">');
+    expect(rss).toContain('<img src="https://example.test/media/2026/06/bay.jpg" alt="The harbour">');
     expect(rss.split('src="https://example.test/media/2026/06/clip.mp4"').length - 1).toBe(2);
     // Once in <description> and once in <content:encoded>
-    expect(rss.split("https://example.test/media/2026/06/kos.jpg").length - 1).toBe(2);
-    expect(rss.split("https://example.test/media/img-4581.jpg").length - 1).toBe(2);
+    expect(rss.split("https://example.test/media/2026/06/bay.jpg").length - 1).toBe(2);
+    expect(rss.split("https://example.test/media/sample-1.jpg").length - 1).toBe(2);
 
     const feed = (await (await h.request("/feed.json")).json()) as { items: { content_html: string }[] };
-    expect(feed.items[0]?.content_html).toBe('<p>📍 Kos, Greece</p>\n<p><img src="https://example.test/media/2026/06/kos.jpg" alt="The harbour"></p>');
-    expect((feed.items[2]?.content_html ?? "").split("/media/img-4581.jpg").length - 1).toBe(1);
+    expect(feed.items[0]?.content_html).toBe('<p>📍 Bay, Island</p>\n<p><img src="https://example.test/media/2026/06/bay.jpg" alt="The harbour"></p>');
+    expect((feed.items[2]?.content_html ?? "").split("/media/sample-1.jpg").length - 1).toBe(1);
   });
 
   it("switches between built-in and custom Liquid themes", async () => {
@@ -218,23 +218,23 @@ describe("Public site rendering, themes and feeds", () => {
     const woff2Bytes = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00]);
     const aasaJson = JSON.stringify({ applinks: { apps: [], details: [] } });
 
-    const saveTheme = await h.request("/api/v1/themes/nekolab", {
+    const saveTheme = await h.request("/api/v1/themes/example-studio", {
       method: "PUT",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        name: "NekoLab",
+        name: "Example Studio",
         files: {
           "home.liquid": "<main>Home {{ site.title }}</main>",
           "assets/icon.png": encodeThemeBinary(pngBytes),
-          "public/inkstead/indieauth/index.html":
-            '<!doctype html><html><head><link rel="redirect_uri" href="https://example.test/inkstead/indieauth/callback/"></head><body class="h-app">Inkstead</body></html>',
-          "public/inkstead/buffer/callback/index.html":
-            '<!doctype html><html><body><script>location.replace("inkstead://buffer-oauth/callback"+location.search);</script></body></html>',
-          "public/inkstead/index.liquid":
-            "<!doctype html><html><head><title>Inkstead on {{ site.title }}</title></head><body>Standalone Liquid</body></html>",
+          "public/sampleapp/indieauth/index.html":
+            '<!doctype html><html><head><link rel="redirect_uri" href="https://example.test/sampleapp/indieauth/callback/"></head><body class="h-app">Sample App</body></html>',
+          "public/sampleapp/buffer/callback/index.html":
+            '<!doctype html><html><body><script>location.replace("sampleapp://buffer-oauth/callback"+location.search);</script></body></html>',
+          "public/sampleapp/index.liquid":
+            "<!doctype html><html><head><title>Sample App on {{ site.title }}</title></head><body>Standalone Liquid</body></html>",
           "public/colophon.liquid":
             "<section class=\"colophon\">Colophon for {{ site.title }}</section>",
-          "public/assets/inkstead-icon.png": encodeThemeBinary(pngBytes),
+          "public/assets/sampleapp-icon.png": encodeThemeBinary(pngBytes),
           "public/fonts/display.woff2": encodeThemeBinary(woff2Bytes),
           "public/.well-known/apple-app-site-association": aasaJson,
         },
@@ -245,11 +245,11 @@ describe("Public site rendering, themes and feeds", () => {
     await h.request("/api/v1/site", {
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ themeId: "nekolab" }),
+      body: JSON.stringify({ themeId: "example-studio" }),
     });
 
     // Standalone IndieAuth HTML page served verbatim (not wrapped in layout.liquid)
-    const indieRes = await h.request("/inkstead/indieauth/");
+    const indieRes = await h.request("/sampleapp/indieauth/");
     expect(indieRes.status).toBe(200);
     expect(indieRes.headers.get("content-type")).toContain("text/html");
     const indieHtml = await indieRes.text();
@@ -257,15 +257,15 @@ describe("Public site rendering, themes and feeds", () => {
     expect(indieHtml).not.toContain("<header");
 
     // Buffer OAuth callback works with query params and without trailing slash
-    const bufRes = await h.request("/inkstead/buffer/callback?code=abc&state=xyz");
+    const bufRes = await h.request("/sampleapp/buffer/callback?code=abc&state=xyz");
     expect(bufRes.status).toBe(200);
-    expect(await bufRes.text()).toContain("inkstead://buffer-oauth/callback");
+    expect(await bufRes.text()).toContain("sampleapp://buffer-oauth/callback");
 
     // Standalone Liquid page under public/ renders Liquid vars without double-wrapping
-    const productRes = await h.request("/inkstead/");
+    const productRes = await h.request("/sampleapp/");
     expect(productRes.status).toBe(200);
     const productHtml = await productRes.text();
-    expect(productHtml).toContain("<title>Inkstead on Test Journal</title>");
+    expect(productHtml).toContain("<title>Sample App on Test Journal</title>");
     expect(productHtml).toContain("Standalone Liquid");
 
     // Fragment Liquid page under public/ wraps in layout.liquid
@@ -276,7 +276,7 @@ describe("Public site rendering, themes and feeds", () => {
     expect(colophonHtml).toContain('<header class="site-header');
 
     // Binary assets decode byte-for-byte with proper MIME types at both root and /_sumi/theme/
-    const rootPngRes = await h.request("/assets/inkstead-icon.png");
+    const rootPngRes = await h.request("/assets/sampleapp-icon.png");
     expect(rootPngRes.status).toBe(200);
     expect(rootPngRes.headers.get("content-type")).toBe("image/png");
     expect(new Uint8Array(await rootPngRes.arrayBuffer())).toEqual(pngBytes);
@@ -286,7 +286,7 @@ describe("Public site rendering, themes and feeds", () => {
     expect(fontRes.headers.get("content-type")).toBe("font/woff2");
     expect(new Uint8Array(await fontRes.arrayBuffer())).toEqual(woff2Bytes);
 
-    const themePngRes = await h.request("/_sumi/theme/nekolab/assets/icon.png");
+    const themePngRes = await h.request("/_sumi/theme/example-studio/assets/icon.png");
     expect(themePngRes.status).toBe(200);
     expect(themePngRes.headers.get("content-type")).toBe("image/png");
     expect(new Uint8Array(await themePngRes.arrayBuffer())).toEqual(pngBytes);
@@ -298,9 +298,9 @@ describe("Public site rendering, themes and feeds", () => {
     expect(await aasaRes.text()).toBe(aasaJson);
 
     // Raw .liquid template source is never exposed
-    expect((await h.request("/_sumi/theme/nekolab/home.liquid")).status).toBe(404);
+    expect((await h.request("/_sumi/theme/example-studio/home.liquid")).status).toBe(404);
     expect((await h.request("/colophon.liquid")).status).toBe(404);
-    expect((await h.request("/inkstead/index.liquid")).status).toBe(404);
+    expect((await h.request("/sampleapp/index.liquid")).status).toBe(404);
 
     // Regular published page takes priority over a public/ file at the same slug
     await h.request("/api/v1/posts", {
@@ -325,7 +325,7 @@ describe("Public site rendering, themes and feeds", () => {
       body: JSON.stringify({
         description: "Personal notes and photography.",
         avatar: "/media/avatar.jpg",
-        social: [{ name: "Mastodon", url: "https://mastodon.example/@ivo", relMe: true }],
+        social: [{ name: "Mastodon", url: "https://mastodon.example/@writer", relMe: true }],
       }),
     });
 
@@ -364,7 +364,7 @@ describe("Public site rendering, themes and feeds", () => {
     });
     await h.executeDb(
       `UPDATE posts SET syndication_json = ? WHERE id = ?`,
-      [JSON.stringify({ mastodon: { status: "published", url: "https://mastodon.example/@ivo/12345" } }), post.id]
+      [JSON.stringify({ mastodon: { status: "published", url: "https://mastodon.example/@writer/12345" } }), post.id]
     );
     await h.executeDb(
       `INSERT INTO webmentions (id, post_id, target_url, source_url, kind, author_name, author_url, content_text, published_at, status, created_at, updated_at)
@@ -709,10 +709,10 @@ describe("Public site rendering, themes and feeds", () => {
   });
 
   it("derives sensible default ActivityPub handles from the site domain instead of owner", async () => {
-    expect(deriveDefaultActivityPubHandle("https://www.feralfeedback.com")).toBe("feralfeedback");
-    expect(deriveDefaultActivityPubHandle("https://feralfeedback.com")).toBe("feralfeedback");
-    expect(deriveDefaultActivityPubHandle("https://notes.ivonunes.uk")).toBe("notes");
-    expect(deriveDefaultActivityPubHandle("https://my-blog.ivo.workers.dev")).toBe("my-blog");
+    expect(deriveDefaultActivityPubHandle("https://www.examplegroup.test")).toBe("examplegroup");
+    expect(deriveDefaultActivityPubHandle("https://examplegroup.test")).toBe("examplegroup");
+    expect(deriveDefaultActivityPubHandle("https://notes.writer.example.org")).toBe("notes");
+    expect(deriveDefaultActivityPubHandle("https://my-blog.writer.workers.dev")).toBe("my-blog");
     expect(deriveDefaultActivityPubHandle("http://localhost:8787")).toBe("me");
     expect(deriveDefaultActivityPubHandle("http://127.0.0.1:3030")).toBe("me");
 
@@ -728,11 +728,11 @@ describe("Public site rendering, themes and feeds", () => {
     const patchRes = await h.request("/api/v1/site", {
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ title: "Feral Feedback", author: "" }),
+      body: JSON.stringify({ title: "Example Group", author: "" }),
     });
     expect(patchRes.status).toBe(200);
     const updated = (await patchRes.json()) as { title: string; author: string };
-    expect(updated.title).toBe("Feral Feedback");
+    expect(updated.title).toBe("Example Group");
     expect(updated.author).toBe("");
 
     await h.request("/api/v1/posts", {
@@ -742,12 +742,12 @@ describe("Public site rendering, themes and feeds", () => {
     });
 
     const homeHtml = await (await h.request("/")).text();
-    expect(homeHtml).toContain('<a class="p-name u-url" href="/">Feral Feedback</a>');
+    expect(homeHtml).toContain('<a class="p-name u-url" href="/">Example Group</a>');
 
     const jsonFeed = (await (await h.request("/feed.json")).json()) as {
       authors?: Array<{ name?: string }>;
     };
-    expect(jsonFeed.authors?.[0]?.name).toBe("Feral Feedback");
+    expect(jsonFeed.authors?.[0]?.name).toBe("Example Group");
   });
 
   it("exposes titled articles and optional sitemap.xml.liquid overrides to custom themes", async () => {
@@ -879,7 +879,7 @@ describe("Public site rendering, themes and feeds", () => {
         markdown: "Opening paragraph.\n\n<!--more-->\n\nSecond hidden-in-summary paragraph.",
         categories: ["Music"],
         syndication: {
-          mastodon: { status: "published", id: "12345", url: "https://mastodon.social/@band/12345" },
+          mastodon: { status: "published", id: "12345", url: "https://social.example.org/@band/12345" },
           flickr: { status: "published", id: "999", url: "https://www.flickr.com/photos/band/999" },
         },
       }),
@@ -896,7 +896,7 @@ describe("Public site rendering, themes and feeds", () => {
     const postHtml = await (await h.request(post.urlPath)).text();
     expect(postHtml).toContain('<aside class="syndication">');
     expect(postHtml).toContain("Flickr");
-    expect(postHtml).not.toContain('<li><a class="u-syndication" rel="syndication" href="https://mastodon.social/@band/12345">Mastodon</a></li>');
+    expect(postHtml).not.toContain('<li><a class="u-syndication" rel="syndication" href="https://social.example.org/@band/12345">Mastodon</a></li>');
     expect(postHtml).toContain('data-reply-handle="@band@example.test"');
     expect(postHtml).toContain("No replies yet. Reply on ");
 

@@ -67,21 +67,21 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         features: { activitypub: true },
-        activitypubConfig: { handle: "ivo", summary: "Indie writer." },
+        activitypubConfig: { handle: "writer", summary: "Indie writer." },
       }),
     });
 
     const wfRes = await h.request(
-      "/.well-known/webfinger?resource=acct:ivo@example.test"
+      "/.well-known/webfinger?resource=acct:writer@example.test"
     );
     expect(wfRes.status).toBe(200);
     const wf = (await wfRes.json()) as {
       subject: string;
       links: { rel: string; type?: string; href?: string }[];
     };
-    expect(wf.subject).toBe("acct:ivo@example.test");
+    expect(wf.subject).toBe("acct:writer@example.test");
     const selfLink = wf.links.find((l) => l.rel === "self");
-    expect(selfLink?.href).toBe("https://example.test/users/ivo");
+    expect(selfLink?.href).toBe("https://example.test/users/writer");
 
     const nodeInfoRes = await h.request("/.well-known/nodeinfo");
     expect(nodeInfoRes.status).toBe(200);
@@ -90,7 +90,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     const ni21 = (await ni21Res.json()) as { software: { name: string } };
     expect(ni21.software.name).toBe("sumi");
 
-    const actorRes = await h.request("/users/ivo", {
+    const actorRes = await h.request("/users/writer", {
       headers: { accept: "application/activity+json" },
     });
     expect(actorRes.status).toBe(200);
@@ -106,10 +106,10 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
         | { type?: string; name?: string; value?: string }
         | Array<{ type?: string; name?: string; value?: string }>;
     };
-    expect(actor.id).toBe("https://example.test/users/ivo");
+    expect(actor.id).toBe("https://example.test/users/writer");
     expect(actor.type).toBe("Person");
-    expect(actor.preferredUsername).toBe("ivo");
-    expect(actor.inbox).toBe("https://example.test/users/ivo/inbox");
+    expect(actor.preferredUsername).toBe("writer");
+    expect(actor.inbox).toBe("https://example.test/users/writer/inbox");
     expect(actor.publicKey?.publicKeyPem).toContain("BEGIN PUBLIC KEY");
 
     const attachments = Array.isArray(actor.attachment)
@@ -124,7 +124,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
 
     // Homepage emits matching rel="me" back to the Actor URI for Mastodon verification.
     const homeHtml = await (await h.request("/", { headers: { accept: "text/html" } })).text();
-    expect(homeHtml).toContain('<link rel="me" href="https://example.test/users/ivo">');
+    expect(homeHtml).toContain('<link rel="me" href="https://example.test/users/writer">');
 
     // Verify keys were persisted in SQLite activitypub_keys (RSA + Ed25519)
     const keys = await h.queryDb<{ key_type: string }>("SELECT key_type FROM activitypub_keys");
@@ -136,34 +136,34 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        url: "https://ivonunes.uk",
+        url: "https://writer.example.org",
         features: { activitypub: true },
-        activitypubConfig: { handle: "ivo", domain: "nunes.uk" },
+        activitypubConfig: { handle: "writer", domain: "identity.example.org" },
       }),
     });
 
-    // Mode A: Dual-domain hosting (nunes.uk served directly by the same Sumi worker/server)
+    // Mode A: Dual-domain hosting (identity.example.org served directly by the same Sumi worker/server)
     const dualWf = await h.request(
-      "https://nunes.uk/.well-known/webfinger?resource=acct:ivo@nunes.uk"
+      "https://identity.example.org/.well-known/webfinger?resource=acct:writer@identity.example.org"
     );
     expect(dualWf.status).toBe(200);
     const dualWfJson = (await dualWf.json()) as { subject: string; links: { rel: string; href?: string }[] };
-    expect(dualWfJson.subject).toBe("acct:ivo@nunes.uk");
-    expect(dualWfJson.links.find((l) => l.rel === "self")?.href).toBe("https://ivonunes.uk/users/ivo");
+    expect(dualWfJson.subject).toBe("acct:writer@identity.example.org");
+    expect(dualWfJson.links.find((l) => l.rel === "self")?.href).toBe("https://writer.example.org/users/writer");
 
-    // Normal browser visit to nunes.uk redirects to ivonunes.uk
-    const visitSecondary = await h.request("https://nunes.uk/about?ref=fediverse");
+    // Normal browser visit to identity.example.org redirects to writer.example.org
+    const visitSecondary = await h.request("https://identity.example.org/about?ref=fediverse");
     expect(visitSecondary.status).toBe(302);
-    expect(visitSecondary.headers.get("location")).toBe("https://ivonunes.uk/about?ref=fediverse");
+    expect(visitSecondary.headers.get("location")).toBe("https://writer.example.org/about?ref=fediverse");
 
-    // Mode B: WebFinger redirect from nunes.uk to ivonunes.uk
+    // Mode B: WebFinger redirect from identity.example.org to writer.example.org
     const redirectWf = await h.request(
-      "https://ivonunes.uk/.well-known/webfinger?resource=acct:ivo@nunes.uk"
+      "https://writer.example.org/.well-known/webfinger?resource=acct:writer@identity.example.org"
     );
     expect(redirectWf.status).toBe(200);
     const redirectWfJson = (await redirectWf.json()) as { subject: string; links: { rel: string; href?: string }[] };
-    expect(redirectWfJson.subject).toBe("acct:ivo@nunes.uk");
-    expect(redirectWfJson.links.find((l) => l.rel === "self")?.href).toBe("https://ivonunes.uk/users/ivo");
+    expect(redirectWfJson.subject).toBe("acct:writer@identity.example.org");
+    expect(redirectWfJson.links.find((l) => l.rel === "self")?.href).toBe("https://writer.example.org/users/writer");
   });
 
   it("federates titled articles as title + canonical link and untitled notes with full content and media", async () => {
@@ -172,7 +172,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         features: { activitypub: true },
-        activitypubConfig: { handle: "ivo" },
+        activitypubConfig: { handle: "writer" },
       }),
     });
 
@@ -201,7 +201,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     });
     const article = (await articleRes.json()) as { id: string; urlPath: string };
 
-    const articleNoteRes = await h.request(`/users/ivo/notes/${article.id}`, {
+    const articleNoteRes = await h.request(`/users/writer/notes/${article.id}`, {
       headers: { accept: "application/activity+json" },
     });
     expect(articleNoteRes.status).toBe(200);
@@ -221,13 +221,13 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        markdown: "Golden hour over the harbour.\n📷 Nikon F2",
+        markdown: "Golden hour over the harbour.\n📷 Film camera",
         photos: [{ url: "/media/2026/11/harbour.jpg", alt: "Harbour at sunset" }],
       }),
     });
     const notePost = (await noteRes.json()) as { id: string };
 
-    const noteObjRes = await h.request(`/users/ivo/notes/${notePost.id}`, {
+    const noteObjRes = await h.request(`/users/writer/notes/${notePost.id}`, {
       headers: { accept: "application/activity+json" },
     });
     expect(noteObjRes.status).toBe(200);
@@ -235,7 +235,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       content: string;
       attachment?: { type: string; url: string; name?: string } | Array<{ type: string; url: string; name?: string }>;
     };
-    expect(noteObj.content).toContain("Golden hour over the harbour.<br>📷 Nikon F2");
+    expect(noteObj.content).toContain("Golden hour over the harbour.<br>📷 Film camera");
 
     // Links and images inside the text point at the site, not at the reader's own server
     const inlineRes = await h.request("/api/v1/posts", {
@@ -245,7 +245,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     });
     const inlinePost = (await inlineRes.json()) as { id: string };
     const inlineObj = (await (
-      await h.request(`/users/ivo/notes/${inlinePost.id}`, { headers: { accept: "application/activity+json" } })
+      await h.request(`/users/writer/notes/${inlinePost.id}`, { headers: { accept: "application/activity+json" } })
     ).json()) as { content: string };
     expect(inlineObj.content).toContain('href="https://example.test/cv/"');
     expect(inlineObj.content).toContain('src="https://example.test/media/2026/11/map.png"');
@@ -272,7 +272,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     });
     const absNotePost = (await absNoteRes.json()) as { id: string };
     const absNoteObj = (await (
-      await h.request(`/users/ivo/notes/${absNotePost.id}`, {
+      await h.request(`/users/writer/notes/${absNotePost.id}`, {
         headers: { accept: "application/activity+json" },
       })
     ).json()) as {
@@ -289,7 +289,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     ]);
 
     const actorWithAbsAvatar = (await (
-      await h.request("/users/ivo", {
+      await h.request("/users/writer", {
         headers: { accept: "application/activity+json" },
       })
     ).json()) as { icon?: { url?: string } };
@@ -309,7 +309,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     await h.request("/api/v1/site", {
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ features: { activitypub: true }, activitypubConfig: { handle: "ivo" } }),
+      body: JSON.stringify({ features: { activitypub: true }, activitypubConfig: { handle: "writer" } }),
     });
     await h.executeDb(
       `INSERT INTO activitypub_followers (actor_uri, inbox_uri, shared_inbox_uri, handle, name, accepted_at)
@@ -363,7 +363,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     await h.request("/api/v1/site", {
       method: "PATCH",
       headers: auth,
-      body: JSON.stringify({ features: { activitypub: true, syndication: true }, activitypubConfig: { handle: "ivo" } }),
+      body: JSON.stringify({ features: { activitypub: true, syndication: true }, activitypubConfig: { handle: "writer" } }),
     });
     await h.executeDb(
       `INSERT INTO activitypub_followers (actor_uri, inbox_uri, shared_inbox_uri, handle, name, accepted_at)
@@ -379,17 +379,17 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     let aliases: string[] = [];
     await h.setMockFetch(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.startsWith("https://new.social/.well-known/webfinger")) {
-        return Response.json({ links: [{ rel: "self", type: "application/activity+json", href: "https://new.social/users/ivo" }] });
+      if (url.startsWith("https://new.social.test/.well-known/webfinger")) {
+        return Response.json({ links: [{ rel: "self", type: "application/activity+json", href: "https://new.social.test/users/writer" }] });
       }
-      if (url === "https://new.social/users/ivo") {
+      if (url === "https://new.social.test/users/writer") {
         return new Response(
           JSON.stringify({
             "@context": "https://www.w3.org/ns/activitystreams",
-            id: "https://new.social/users/ivo",
+            id: "https://new.social.test/users/writer",
             type: "Person",
-            preferredUsername: "ivo",
-            inbox: "https://new.social/users/ivo/inbox",
+            preferredUsername: "writer",
+            inbox: "https://new.social.test/users/writer/inbox",
             alsoKnownAs: aliases,
           }),
           { headers: { "content-type": "application/activity+json" } }
@@ -400,22 +400,22 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     const move = (target: string) =>
       h.request("/api/v1/activitypub/move", { method: "POST", headers: auth, body: JSON.stringify({ target }) });
     const actor = async () =>
-      (await (await h.request("/users/ivo", { headers: { accept: "application/activity+json" } })).json()) as { movedTo?: string };
+      (await (await h.request("/users/writer", { headers: { accept: "application/activity+json" } })).json()) as { movedTo?: string };
     const queued = async (type: string) =>
       (await h.queryDb<{ payload_json: string }>("SELECT payload_json FROM jobs WHERE type = 'activitypub:task'"))
         .filter((r) => r.payload_json.includes(`\\"type\\":\\"${type}\\"`) || r.payload_json.includes(`"type":"${type}"`)).length;
 
     // The new account has to list this one as an alias first
-    const refused = await move("@ivo@new.social");
+    const refused = await move("@writer@new.social.test");
     expect(refused.status).toBe(400);
-    expect(((await refused.json()) as { message: string }).message).toContain("@ivo@example.test");
+    expect(((await refused.json()) as { message: string }).message).toContain("@writer@example.test");
     expect((await actor()).movedTo).toBeUndefined();
 
-    aliases = ["https://example.test/users/ivo"];
-    const moved = await move("@ivo@new.social");
+    aliases = ["https://example.test/users/writer"];
+    const moved = await move("@writer@new.social.test");
     expect(moved.status).toBe(200);
-    expect(((await moved.json()) as { movedTo: { handle: string } }).movedTo.handle).toBe("ivo@new.social");
-    expect((await actor()).movedTo).toBe("https://new.social/users/ivo");
+    expect(((await moved.json()) as { movedTo: { handle: string } }).movedTo.handle).toBe("writer@new.social.test");
+    expect((await actor()).movedTo).toBe("https://new.social.test/users/writer");
     expect(await queued("Move")).toBe(1);
 
     // Mastodon cross-posting is no longer redundant, and link previews credit the new account
@@ -427,7 +427,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     const site = (await (await h.request("/api/v1/site", { headers: auth })).json()) as { syndicationConfig: { targets: string[] } };
     expect(site.syndicationConfig.targets).toEqual(["mastodon"]);
     const post = (await (await h.request("/api/v1/posts", { method: "POST", headers: auth, body: JSON.stringify({ markdown: "Hello from here." }) })).json()) as { urlPath: string };
-    expect(await (await h.request(post.urlPath)).text()).toContain('<meta name="fediverse:creator" content="@ivo@new.social">');
+    expect(await (await h.request(post.urlPath)).text()).toContain('<meta name="fediverse:creator" content="@writer@new.social.test">');
 
     // The following list in Mastodon's import format
     const csv = await h.request("/api/v1/activitypub/following.csv", { headers: auth });
@@ -438,6 +438,156 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     expect(undone.status).toBe(200);
     expect((await actor()).movedTo).toBeUndefined();
     expect(await queued("Update")).toBeGreaterThanOrEqual(1);
+  });
+
+  it("handles signed hosted responses only for the exact actor, inbox and pending request", async () => {
+    const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
+    await h.request("/api/v1/site", {
+      method: "PATCH", headers,
+      body: JSON.stringify({ url: "https://example.test", features: { activitypub: true }, activitypubConfig: { handle: "owner" } })
+    });
+    const actor = "https://author.test/users/alice";
+    const host = "https://hosting.test";
+    const owner = "https://example.test/users/owner";
+    const id = owner + "#follow-current";
+    const inbox = host + "/alice/inbox";
+    const key = await generateRsaActorKey();
+    const keyId = actor + "#key";
+    const context = "https://www.w3.org/ns/activitystreams";
+    const post = await (await h.request("/api/v1/posts", {
+      method: "POST", headers, body: JSON.stringify({ markdown: "An article" })
+    })).json() as { id: string };
+    const note = { "@context": context, id: host + "/notes/1", type: "Note", attributedTo: actor,
+      content: "A verified reply", inReplyTo: owner + "/notes/" + post.id };
+    const destination = { "@context": context, id: "https://new.test/users/alice", type: "Person",
+      preferredUsername: "alice", inbox: "https://new.test/inbox", alsoKnownAs: [] as string[] };
+    const profile = { "@context": [context, "https://w3id.org/security/v1"],
+      id: actor, type: "Person", preferredUsername: "alice", inbox,
+      publicKey: { id: keyId, owner: actor, publicKeyPem: key.publicKeyPem } };
+    await h.setMockFetch(async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      return Response.json(url === note.id ? note : url === destination.id ? destination : profile, { headers: { "content-type": "application/activity+json" } });
+    });
+    await h.executeDb(
+      "INSERT INTO following (id, kind, role, target_id, activity_id, inbox_uri, status, source, created_at, updated_at) " +
+      "VALUES ('f1', 'activitypub', 'standalone', ?, ?, ?, 'pending', 'api', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+      [actor, id, inbox]
+    );
+    const send = async (data: Record<string, unknown>) => {
+      const payload = { "@context": context, id: host + "/activities/" + crypto.randomUUID(), actor, ...data };
+      const res = await h.request("/inbox", await signInboxPost("/inbox", keyId, key.privateKey, payload));
+      return res.status;
+    };
+    const state = () => h.firstDb("SELECT status FROM following WHERE id = 'f1'");
+    expect(await send({ type: "Accept", object: id + "-stale" })).toBe(401);
+    expect(await send({ type: "Accept", object: id, id: "https://other.test/accept" })).toBe(401);
+    expect(await send({ type: "Accept", object: id, actor: actor + "-other" })).toBe(401);
+    expect(await state()).toEqual({ status: "pending" });
+    const accept = { type: "Accept", object: { type: "Follow", actor: owner, object: actor, id } };
+    expect(await send(accept)).toBe(202);
+    expect(await send(accept)).toBe(202);
+    expect(await send({ type: "Reject", object: id })).toBe(401);
+    expect(await state()).toEqual({ status: "accepted" });
+    await h.executeDb("UPDATE following SET status = 'pending', activity_id = ?", [id + "-new"]);
+    expect(await send({ type: "Reject", object: id + "-new" })).toBe(202);
+    expect(await state()).toEqual({ status: "rejected" });
+
+    const follow = { type: "Follow", id: host + "/activities/follow", actor, object: owner };
+    expect(await send({ ...follow, id: "https://other.test/follow" })).toBe(401);
+    expect(await h.queryDb("SELECT * FROM activitypub_followers")).toEqual([]);
+    expect(await send(follow)).toBe(202);
+    expect(await h.firstDb("SELECT actor_uri FROM activitypub_followers")).toEqual({ actor_uri: actor });
+    expect(await send({ type: "Undo", object: follow })).toBe(202);
+    expect(await send(follow)).toBe(202);
+    expect(await h.queryDb("SELECT * FROM activitypub_followers")).toEqual([]);
+    const replies = () => h.queryDb("SELECT content_text FROM webmentions");
+    // The activity belongs to the hosting service, but the embedded note and
+    // the actor both belong to the author's custom domain.
+    const localNote = { ...note, id: "https://author.test/notes/2", content: "Custom domain reply" };
+    expect(await send({ type: "Create", object: { ...localNote, attributedTo: actor + "-other" } })).toBe(202);
+    expect(await replies()).toEqual([]);
+    expect(await send({ type: "Create", object: localNote })).toBe(202);
+    expect(await replies()).toEqual([{ content_text: "Custom domain reply" }]);
+    expect(await send({ type: "Delete", object: localNote.id })).toBe(202);
+    expect(await replies()).toEqual([]);
+
+    const create = { type: "Create", object: { ...note, content: "Untrusted text" } };
+    note.attributedTo = actor + "-other";
+    expect(await send(create)).toBe(202);
+    expect(await replies()).toEqual([]);
+    note.attributedTo = actor;
+    expect(await send(create)).toBe(202);
+    expect(await replies()).toEqual([{ content_text: "A verified reply" }]);
+    await h.executeDb("UPDATE webmentions SET author_url = ?", [actor + "-other"]);
+    expect(await send({ type: "Delete", object: note.id })).toBe(202);
+    expect(await replies()).toHaveLength(1);
+    await h.executeDb("UPDATE webmentions SET author_url = ?", [actor]);
+    expect(await send({ type: "Delete", object: note.id })).toBe(202);
+    expect(await replies()).toEqual([]);
+
+    await h.executeDb("UPDATE following SET status = 'accepted'");
+    const move = { type: "Move", object: actor, target: destination.id };
+    const target = () => h.firstDb("SELECT target_id FROM following WHERE id = 'f1'");
+    expect(await send(move)).toBe(202);
+    expect(await target()).toEqual({ target_id: actor });
+    destination.alsoKnownAs.push(actor);
+    expect(await send(move)).toBe(202);
+    expect(await target()).toEqual({ target_id: destination.id });
+  });
+
+  it("distinguishes a signed cross-origin follow response from an invalid signature without accepting either", async () => {
+    await h.request("/api/v1/site", {
+      method: "PATCH",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://example.test", features: { activitypub: true, feedSync: true }, activitypubConfig: { handle: "owner" } })
+    });
+    const actor = "https://social.test/users/alice";
+    const id = "https://example.test/users/owner#follow-current";
+    await h.executeDb(
+      `INSERT INTO following (id, kind, role, target_id, activity_id, status, source, created_at, updated_at)
+       VALUES ('f1', 'activitypub', 'standalone', ?, ?, 'pending', 'api', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      [actor, id]
+    );
+    const key = await generateRsaActorKey();
+    const keyId = actor + "#key";
+    await h.setMockFetch(async () => Response.json({
+      "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
+      id: actor, type: "Person", preferredUsername: "alice", inbox: actor + "/inbox",
+      publicKey: { id: keyId, owner: actor, publicKeyPem: key.publicKeyPem }
+    }, { headers: { "content-type": "application/activity+json" } }));
+    const accept = {
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: "https://host.test/activities/private-marker", type: "Accept", actor, object: { type: "Follow", id }
+    };
+    const unsigned = (object: string) => h.request("/inbox", {
+      method: "POST", headers: { "content-type": "application/activity+json" },
+      body: JSON.stringify({ ...accept, object })
+    });
+    await unsigned(id + "-old");
+    expect(await h.queryDb("SELECT * FROM follow_delivery")).toEqual([]);
+    expect((await unsigned(id)).status).toBe(401);
+    const path = "/users/owner/inbox";
+    const response = await h.request(path, await signInboxPost(path, keyId, key.privateKey, accept));
+    expect(response.status).toBe(401);
+    expect(await response.text()).toContain("same origin");
+    expect(await h.queryDb("SELECT stage, http_status FROM follow_delivery ORDER BY rowid")).toEqual([
+      { stage: "signature", http_status: 401 }, { stage: "origin", http_status: 401 }
+    ]);
+    expect(await h.firstDb("SELECT status FROM following")).toEqual({ status: "pending" });
+    const cookie = await h.createSessionCookie();
+    const page = await (await h.request("/admin/following", { headers: { cookie } })).text();
+    expect(page).toContain(">Pending</span>");
+    expect(page).not.toContain("HTTP 401");
+    expect(page).not.toContain("Delivery details");
+    expect(page).not.toContain(id);
+    expect(page).not.toContain("private-marker");
+
+    const valid = { ...accept, id: "https://social.test/activities/accept" };
+    const accepted = await h.request(path, await signInboxPost(path, keyId, key.privateKey, valid));
+    expect(accepted.ok).toBe(true);
+    expect(await h.firstDb("SELECT stage FROM follow_delivery WHERE stage = 'inboundQueued'")).toEqual({ stage: "inboundQueued" });
+    await h.runScheduled();
+    expect(await h.firstDb("SELECT status FROM following")).toEqual({ status: "accepted" });
   });
 
   it("handles incoming ActivityPub Move activities on /inbox for followed accounts and rejects spoofed moves without alsoKnownAs", async () => {
@@ -452,7 +602,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
 
     const aliceKey = await generateRsaActorKey();
 
-    // Seed an existing followed account on old.social
+    // Seed an existing followed account on old.social.test
     const now = "2026-11-01T10:00:00.000Z";
     await h.executeDb(
       `INSERT INTO following (
@@ -460,12 +610,12 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       ) VALUES (?, 'activitypub', 'standalone', ?, ?, ?, ?, ?, ?, ?, 'accepted', 'api', ?, ?)`,
       [
         "fol-move-1",
-        "https://old.social/users/alice",
-        "alice@old.social",
+        "https://old.social.test/users/alice",
+        "alice@old.social.test",
         "Alice",
-        "https://old.social/@alice",
-        "https://old.social/@alice.rss",
-        "https://old.social/users/alice/inbox",
+        "https://old.social.test/@alice",
+        "https://old.social.test/@alice.rss",
+        "https://old.social.test/users/alice/inbox",
         "https://example.test/users/owner#follow-orig",
         now,
         now,
@@ -474,48 +624,48 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
 
     await h.setMockFetch(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url === "https://old.social/users/alice") {
+      if (url === "https://old.social.test/users/alice") {
         return new Response(
           JSON.stringify({
             "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
-            id: "https://old.social/users/alice",
+            id: "https://old.social.test/users/alice",
             type: "Person",
             preferredUsername: "alice",
-            inbox: "https://old.social/users/alice/inbox",
+            inbox: "https://old.social.test/users/alice/inbox",
             publicKey: {
-              id: "https://old.social/users/alice#main-key",
-              owner: "https://old.social/users/alice",
+              id: "https://old.social.test/users/alice#main-key",
+              owner: "https://old.social.test/users/alice",
               publicKeyPem: aliceKey.publicKeyPem,
             },
           }),
           { headers: { "content-type": "application/activity+json" } }
         );
       }
-      if (url === "https://spoof.social/users/evil") {
-        // Missing alsoKnownAs pointing back to old.social/users/alice!
+      if (url === "https://spoof.social.test/users/evil") {
+        // Missing alsoKnownAs pointing back to old.social.test/users/alice!
         return new Response(
           JSON.stringify({
             "@context": "https://www.w3.org/ns/activitystreams",
-            id: "https://spoof.social/users/evil",
+            id: "https://spoof.social.test/users/evil",
             type: "Person",
             preferredUsername: "evil",
-            inbox: "https://spoof.social/users/evil/inbox",
+            inbox: "https://spoof.social.test/users/evil/inbox",
             alsoKnownAs: [],
           }),
           { headers: { "content-type": "application/activity+json" } }
         );
       }
-      if (url === "https://new.social/users/alice") {
+      if (url === "https://new.social.test/users/alice") {
         return new Response(
           JSON.stringify({
             "@context": "https://www.w3.org/ns/activitystreams",
-            id: "https://new.social/users/alice",
+            id: "https://new.social.test/users/alice",
             type: "Person",
             preferredUsername: "alice",
             name: "Alice New",
-            url: "https://new.social/@alice",
-            inbox: "https://new.social/users/alice/inbox",
-            alsoKnownAs: ["https://old.social/users/alice"],
+            url: "https://new.social.test/@alice",
+            inbox: "https://new.social.test/users/alice/inbox",
+            alsoKnownAs: ["https://old.social.test/users/alice"],
           }),
           { headers: { "content-type": "application/activity+json" } }
         );
@@ -526,15 +676,15 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     // 1. Spoofed move (target lacks alsoKnownAs) delivered to real /users/owner/inbox MUST be ignored
     const spoofReq = await signInboxPost(
       "/users/owner/inbox",
-      "https://old.social/users/alice#main-key",
+      "https://old.social.test/users/alice#main-key",
       aliceKey.privateKey,
       {
         "@context": "https://www.w3.org/ns/activitystreams",
-        id: "https://old.social/activities/move-spoof",
+        id: "https://old.social.test/activities/move-spoof",
         type: "Move",
-        actor: "https://old.social/users/alice",
-        object: "https://old.social/users/alice",
-        target: "https://spoof.social/users/evil",
+        actor: "https://old.social.test/users/alice",
+        object: "https://old.social.test/users/alice",
+        target: "https://spoof.social.test/users/evil",
       }
     );
     const spoofRes = await h.request("/users/owner/inbox", spoofReq);
@@ -544,20 +694,20 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     const afterSpoof = (await (await h.request("/api/v1/following", {
       headers: { authorization: `Bearer ${token}` },
     })).json()) as { items: Array<{ targetId: string; handle: string }> };
-    expect(afterSpoof.items[0]?.targetId).toBe("https://old.social/users/alice");
+    expect(afterSpoof.items[0]?.targetId).toBe("https://old.social.test/users/alice");
 
     // 2. Verified move delivered to real /users/owner/inbox updates the following row in-place
     const moveReq = await signInboxPost(
       "/users/owner/inbox",
-      "https://old.social/users/alice#main-key",
+      "https://old.social.test/users/alice#main-key",
       aliceKey.privateKey,
       {
         "@context": "https://www.w3.org/ns/activitystreams",
-        id: "https://old.social/activities/move-valid",
+        id: "https://old.social.test/activities/move-valid",
         type: "Move",
-        actor: "https://old.social/users/alice",
-        object: "https://old.social/users/alice",
-        target: "https://new.social/users/alice",
+        actor: "https://old.social.test/users/alice",
+        object: "https://old.social.test/users/alice",
+        target: "https://new.social.test/users/alice",
       }
     );
     const moveRes = await h.request("/users/owner/inbox", moveReq);
@@ -583,26 +733,26 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     };
     expect(listJson.items).toHaveLength(1);
     expect(listJson.items[0]?.id).toBe("fol-move-1");
-    expect(listJson.items[0]?.targetId).toBe("https://new.social/users/alice");
-    expect(listJson.items[0]?.handle).toBe("alice@new.social");
+    expect(listJson.items[0]?.targetId).toBe("https://new.social.test/users/alice");
+    expect(listJson.items[0]?.handle).toBe("alice@new.social.test");
     expect(listJson.items[0]?.displayName).toBe("Alice New");
-    expect(listJson.items[0]?.profileUrl).toBe("https://new.social/@alice");
-    expect(listJson.items[0]?.feedUrl).toBe("https://new.social/@alice.rss");
-    expect(listJson.items[0]?.inboxUri).toBe("https://new.social/users/alice/inbox");
+    expect(listJson.items[0]?.profileUrl).toBe("https://new.social.test/@alice");
+    expect(listJson.items[0]?.feedUrl).toBe("https://new.social.test/@alice.rss");
+    expect(listJson.items[0]?.inboxUri).toBe("https://new.social.test/users/alice/inbox");
     expect(listJson.items[0]?.status).toBe("pending");
 
-    // Verify outbound ActivityPub delivery jobs were queued (Follow to new.social + Undo to old.social)
+    // Verify outbound ActivityPub delivery jobs were queued (Follow to new.social.test + Undo to old.social.test)
     const jobs = await h.queryDb<{ type: string }>("SELECT type FROM jobs WHERE type = 'activitypub:task'");
     expect(jobs.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("signs actor fetches on shared /inbox so replies from Authorized Fetch instances (like mastodon.social) are accepted", async () => {
+  it("signs actor fetches on shared /inbox so replies from Authorized Fetch instances (like social.example.org) are accepted", async () => {
     await h.request("/api/v1/site", {
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         features: { activitypub: true },
-        activitypubConfig: { handle: "feralfeedback" },
+        activitypubConfig: { handle: "examplegroup" },
       }),
     });
 
@@ -618,9 +768,9 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     const post = (await postRes.json()) as { id: string; urlPath: string };
 
     const mastodonKey = await generateRsaActorKey();
-    const actorUri = "https://mastodon.social/ap/users/115487472395213241";
-    const statusUri = `${actorUri}/statuses/117747213210898748`;
-    const statusHtmlUrl = "https://mastodon.social/@ivo_nunes/117747213210898748";
+    const actorUri = "https://social.example.org/ap/users/100000000000000001";
+    const statusUri = `${actorUri}/statuses/200000000000000001`;
+    const statusHtmlUrl = "https://social.example.org/@sample_writer/200000000000000001";
     const fetchedSignatures: Array<{ url: string; signature: string | null }> = [];
 
     await h.setMockFetch(async (input, init) => {
@@ -631,7 +781,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
 
       // Simulate Mastodon Authorized Fetch: reject unsigned GETs with 401
       if (url === actorUri || url === statusUri) {
-        if (!signature || !signature.includes('keyId="https://example.test/users/feralfeedback#main-key"')) {
+        if (!signature || !signature.includes('keyId="https://example.test/users/examplegroup#main-key"')) {
           return new Response(JSON.stringify({ error: "Request not signed" }), {
             status: 401,
             headers: { "content-type": "application/json" },
@@ -645,14 +795,14 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
             "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
             id: actorUri,
             type: "Person",
-            preferredUsername: "ivo_nunes",
-            name: "Ivo Nunes",
-            url: "https://mastodon.social/@ivo_nunes",
+            preferredUsername: "sample_writer",
+            name: "Sample Writer",
+            url: "https://social.example.org/@sample_writer",
             inbox: `${actorUri}/inbox`,
             icon: {
               type: "Image",
               mediaType: "image/jpeg",
-              url: "https://files.mastodon.social/accounts/avatars/ivo.jpg",
+              url: "https://files.social.example.org/accounts/avatars/writer.jpg",
             },
             publicKey: {
               id: `${actorUri}#main-key`,
@@ -671,10 +821,10 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
             id: statusUri,
             type: "Note",
             attributedTo: actorUri,
-            inReplyTo: `https://example.test/users/feralfeedback/notes/${post.id}`,
+            inReplyTo: `https://example.test/users/examplegroup/notes/${post.id}`,
             url: statusHtmlUrl,
             published: "2026-12-07T21:45:00Z",
-            content: "<p>@feralfeedback test</p>",
+            content: "<p>@examplegroup test</p>",
           }),
           { headers: { "content-type": "application/activity+json" } }
         );
@@ -691,15 +841,15 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       actor: actorUri,
       published: "2026-12-07T21:45:00Z",
       to: ["https://www.w3.org/ns/activitystreams#Public"],
-      cc: ["https://example.test/users/feralfeedback"],
+      cc: ["https://example.test/users/examplegroup"],
       object: {
         id: statusUri,
         type: "Note",
         attributedTo: actorUri,
-        inReplyTo: `https://example.test/users/feralfeedback/notes/${post.id}`,
+        inReplyTo: `https://example.test/users/examplegroup/notes/${post.id}`,
         url: statusHtmlUrl,
         published: "2026-12-07T21:45:00Z",
-        content: "<p>@feralfeedback test</p>",
+        content: "<p>@examplegroup test</p>",
       },
     });
 
@@ -707,13 +857,13 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     expect(inboxRes.status, await inboxRes.text()).toBe(202);
     await h.runScheduled();
 
-    // Verify Sumi signed its GET request to mastodon.social with its actor key
+    // Verify Sumi signed its GET request to social.example.org with its actor key
     expect(
       fetchedSignatures.some(
         (entry) =>
           entry.url === actorUri &&
           entry.signature !== null &&
-          entry.signature.includes('keyId="https://example.test/users/feralfeedback#main-key"')
+          entry.signature.includes('keyId="https://example.test/users/examplegroup#main-key"')
       )
     ).toBe(true);
 
@@ -736,9 +886,9 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
     expect(wmJson.items[0]?.postId).toBe(post.id);
     expect(wmJson.items[0]?.sourceUrl).toBe(statusHtmlUrl);
     expect(wmJson.items[0]?.sourceProvider).toBe("activitypub");
-    expect(wmJson.items[0]?.authorName).toBe("Ivo Nunes");
-    expect(wmJson.items[0]?.authorUrl).toBe("https://mastodon.social/@ivo_nunes");
-    expect(wmJson.items[0]?.contentText).toContain("@feralfeedback test");
+    expect(wmJson.items[0]?.authorName).toBe("Sample Writer");
+    expect(wmJson.items[0]?.authorUrl).toBe("https://social.example.org/@sample_writer");
+    expect(wmJson.items[0]?.contentText).toContain("@examplegroup test");
 
     // Verify replying back to an Authorized Fetch Mastodon status also signs the remote object lookup
     const outReplyRes = await h.request("/api/v1/posts", {
@@ -756,13 +906,13 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
         (entry) =>
           entry.url === statusUri &&
           entry.signature !== null &&
-          entry.signature.includes('keyId="https://example.test/users/feralfeedback#main-key"')
+          entry.signature.includes('keyId="https://example.test/users/examplegroup#main-key"')
       )
     ).toBe(true);
 
     // Verify a nested reply targeting Mastodon's `/ap/users/.../statuses/...` URI threads via remote_object_uri
-    const nestedStatusUri = `${actorUri}/statuses/117747219999999999`;
-    const nestedHtmlUrl = "https://mastodon.social/@ivo_nunes/117747219999999999";
+    const nestedStatusUri = `${actorUri}/statuses/200000000000000002`;
+    const nestedHtmlUrl = "https://social.example.org/@sample_writer/200000000000000002";
     const nestedReq = await signInboxPost("/inbox", `${actorUri}#main-key`, mastodonKey.privateKey, {
       "@context": "https://www.w3.org/ns/activitystreams",
       id: `${nestedStatusUri}/activity`,
@@ -866,7 +1016,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        activitypubConfig: { handle: "ivo" },
+        activitypubConfig: { handle: "writer" },
       }),
     });
     expect(renameRes.status).toBe(200);
@@ -874,7 +1024,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       activitypubConfig: { handle: string };
       activitypubHandleLocked: boolean;
     };
-    expect(renamedSite.activitypubConfig.handle).toBe("ivo");
+    expect(renamedSite.activitypubConfig.handle).toBe("writer");
     expect(renamedSite.activitypubHandleLocked).toBe(false);
 
     // Publish a post so it federates -> handle is now locked
@@ -908,7 +1058,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        activitypubConfig: { domain: "nunes.uk" },
+        activitypubConfig: { domain: "identity.example.org" },
       }),
     });
     expect(lockedDomainRes.status).toBe(409);
@@ -920,7 +1070,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        activitypubConfig: { handle: "ivo" },
+        activitypubConfig: { handle: "writer" },
       }),
     });
     expect(otherRes.status).toBe(200);
@@ -969,7 +1119,7 @@ describe("ActivityPub federation via Fedify (SQLite KV + Alarms)", () => {
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        url: "https://ivonunes.uk",
+        url: "https://writer.example.org",
         features: { activitypub: true, atprotoPds: true },
       }),
     });

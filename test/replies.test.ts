@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { extractFlickrPhotoId } from "../src/syndication/replies-sync.js";
 import { resolveTargetPostFromUri } from "../src/activitypub/federation.js";
 import { getSiteSettings } from "../src/db/site.js";
@@ -15,6 +15,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
   });
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     await h.setMockFetch(null);
     await h.cleanup();
   });
@@ -191,12 +192,12 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
       }
 
       // Mastodon remote search + status creation
-      if (url.startsWith("https://mastodon.social/api/v2/search")) {
+      if (url.startsWith("https://social.example.org/api/v2/search")) {
         return Response.json({ statuses: [{ id: "masto-parent-42" }] });
       }
-      if (url === "https://mastodon.social/api/v1/statuses") {
+      if (url === "https://social.example.org/api/v1/statuses") {
         mastoPayload = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        return Response.json({ id: "masto-reply-99", url: "https://mastodon.social/@me/masto-reply-99" });
+        return Response.json({ id: "masto-reply-99", url: "https://social.example.org/@me/masto-reply-99" });
       }
 
       // Blog Webmention discovery + receive
@@ -219,7 +220,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
         features: { syndication: true, webmentions: true, atprotoPds: false, activitypub: false },
         syndicationConfig: {
           targets: ["bluesky", "mastodon"],
-          settings: { bluesky_handle: "me.bsky.social", mastodon_instance: "https://mastodon.social" },
+          settings: { bluesky_handle: "me.bsky.social", mastodon_instance: "https://social.example.org" },
         },
       }),
     });
@@ -241,7 +242,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         kind: "reply",
-        inReplyTo: "https://remote.social/@bob/12345",
+        inReplyTo: "https://remote.social.test/@bob/12345",
         markdown: "Nice photo!",
       }),
     });
@@ -379,7 +380,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
         features: { syndication: true },
         syndicationConfig: {
           targets: ["mastodon", "bluesky"],
-          settings: { mastodon_instance: "https://mastodon.social" },
+          settings: { mastodon_instance: "https://social.example.org" },
         },
       }),
     });
@@ -394,12 +395,12 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
           mastodon: {
             status: "published",
             id: "112233",
-            url: "https://mastodon.social/@ivo/112233",
+            url: "https://social.example.org/@writer/112233",
           },
           bluesky: {
             status: "published",
-            id: "at://did:plc:ivo/app.bsky.feed.post/3post1",
-            url: "https://bsky.app/profile/ivo.uk/post/3post1",
+            id: "at://did:plc:writer/app.bsky.feed.post/3post1",
+            url: "https://bsky.app/profile/writer.example.net/post/3post1",
           },
         },
       }),
@@ -416,27 +417,27 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     expect(manifest.version).toBe(1);
     expect(manifest.posts[0]?.path).toBe(post.urlPath);
     expect(manifest.posts[0]?.syndication.mastodon?.id).toBe("112233");
-    expect(manifest.posts[0]?.syndication.bluesky?.uri).toBe("at://did:plc:ivo/app.bsky.feed.post/3post1");
+    expect(manifest.posts[0]?.syndication.bluesky?.uri).toBe("at://did:plc:writer/app.bsky.feed.post/3post1");
 
     // Mock Mastodon /context and Bluesky getPostThread responses
     await h.setMockFetch(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url === "https://mastodon.social/api/v1/statuses/112233/context") {
+      if (url === "https://social.example.org/api/v1/statuses/112233/context") {
         return Response.json({
           descendants: [
             {
               id: "901",
-              url: "https://mastodon.social/@ivo/901",
+              url: "https://social.example.org/@writer/901",
               content: "<p>My own follow-up</p>",
               created_at: "2026-12-01T10:00:00Z",
-              account: { acct: "ivo", username: "ivo", display_name: "Ivo", url: "https://mastodon.social/@ivo" },
+              account: { acct: "writer", username: "writer", display_name: "Writer", url: "https://social.example.org/@writer" },
             },
             {
               id: "902",
-              url: "https://fosstodon.org/@sam/902",
+              url: "https://community.example.org/@sam/902",
               content: "<p>Loved this from Mastodon!</p>",
               created_at: "2026-12-01T10:05:00Z",
-              account: { acct: "sam@fosstodon.org", username: "sam", display_name: "Sam", url: "https://fosstodon.org/@sam" },
+              account: { acct: "sam@community.example.org", username: "sam", display_name: "Sam", url: "https://community.example.org/@sam" },
             },
           ],
         });
@@ -444,7 +445,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
       if (url.startsWith("https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread")) {
         return Response.json({
           thread: {
-            post: { author: { did: "did:plc:ivo" } },
+            post: { author: { did: "did:plc:writer" } },
             replies: [
               {
                 post: {
@@ -454,8 +455,8 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
                 },
                 replies: [{
                   post: {
-                    uri: "at://did:plc:ivo/app.bsky.feed.post/author",
-                    author: { did: "did:plc:ivo", handle: "ivo.uk" },
+                    uri: "at://did:plc:writer/app.bsky.feed.post/author",
+                    author: { did: "did:plc:writer", handle: "writer.example.net" },
                     record: { text: "My answer" },
                   },
                   replies: [{ post: {
@@ -517,15 +518,15 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
 
   it("extracts Flickr photo IDs and serves GET /api/v1/flickr/comments when Flickr is connected", async () => {
     expect(extractFlickrPhotoId("53901234567")).toBe("53901234567");
-    expect(extractFlickrPhotoId("https://www.flickr.com/photos/ivo/53901234567/in/dateposted-public/")).toBe("53901234567");
+    expect(extractFlickrPhotoId("https://www.flickr.com/photos/writer/53901234567/in/dateposted-public/")).toBe("53901234567");
     expect(extractFlickrPhotoId("https://www.flickr.com/photo.gne?id=53901234567")).toBe("53901234567");
-    expect(extractFlickrPhotoId("https://m.flickr.com/#/photos/ivo/53901234567/")).toBe("53901234567");
+    expect(extractFlickrPhotoId("https://m.flickr.com/#/photos/writer/53901234567/")).toBe("53901234567");
     expect(extractFlickrPhotoId("https://flic.kr/p/2q84V9t")).toBe("53901234567");
-    expect(extractFlickrPhotoId("https://example.com/photos/ivo/53901234567")).toBeNull();
+    expect(extractFlickrPhotoId("https://example.com/photos/writer/53901234567")).toBeNull();
 
     // Unconfigured Flickr returns 400
     const unconfigured = await h.request(
-      "/api/v1/flickr/comments?url=https%3A%2F%2Fwww.flickr.com%2Fphotos%2Fivo%2F53901234567%2F",
+      "/api/v1/flickr/comments?url=https%3A%2F%2Fwww.flickr.com%2Fphotos%2Fwriter%2F53901234567%2F",
       { headers: { authorization: `Bearer ${token}` } }
     );
     expect(unconfigured.status).toBe(400);
@@ -554,7 +555,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
                 iconserver: "65535",
                 iconfarm: 66,
                 datecreate: "1764600000",
-                permalink: "https://www.flickr.com/photos/ivo/53901234567/#comment72157720001",
+                permalink: "https://www.flickr.com/photos/writer/53901234567/#comment72157720001",
                 _content: "Lovely morning light on the water!",
               },
             ],
@@ -600,7 +601,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
       authorHandle: "claire_photo",
       authorPhoto: "https://farm66.staticflickr.com/65535/buddyicons/12345678%40N01.jpg",
       text: "Lovely morning light on the water!",
-      permalink: "https://www.flickr.com/photos/ivo/53901234567/#comment72157720001",
+      permalink: "https://www.flickr.com/photos/writer/53901234567/#comment72157720001",
     });
 
     // Outbound reply to flic.kr short URL syndicates via flickr.photos.comments.addComment
@@ -635,8 +636,8 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         features: { atprotoPds: true, activitypub: true },
-        pdsConfig: { handle: "ivo.example.test", relayUrl: "", publishBskyPost: true, publishStandardDocument: true },
-        activitypubConfig: { handle: "ivo" },
+        pdsConfig: { handle: "writer.example.test", relayUrl: "", publishBskyPost: true, publishStandardDocument: true },
+        activitypubConfig: { handle: "writer" },
       }),
     });
 
@@ -693,7 +694,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     expect(sources.bluesky?.uri).toMatch(/^at:\/\/did:web:example\.test\/app\.bsky\.feed\.post\//);
     expect(sources.bluesky?.uris).toHaveLength(2);
     expect(sources.bluesky?.uris).toContain("at://did:plc:oldbsky/app.bsky.feed.post/3legacy99");
-    expect(sources.fediverse?.handle).toBe("@ivo@example.test");
+    expect(sources.fediverse?.handle).toBe("@writer@example.test");
   });
 
   it("caches public Flickr comments in kv_store, marks author comments and serves stale on upstream errors", async () => {
@@ -713,7 +714,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
           flickr: {
             status: "published",
             id: "53901234567",
-            url: "https://www.flickr.com/photos/ivo/53901234567/",
+            url: "https://www.flickr.com/photos/writer/53901234567/",
           },
         },
       }),
@@ -752,16 +753,16 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
                 authorname: "alice",
                 realname: "Alice",
                 datecreate: "1764600000",
-                permalink: "https://www.flickr.com/photos/ivo/53901234567/#comment-c1",
+                permalink: "https://www.flickr.com/photos/writer/53901234567/#comment-c1",
                 _content: "Beautiful colours!",
               },
               {
                 id: "c2",
                 author: "99999999@N00",
-                authorname: "ivo",
-                realname: "Ivo",
+                authorname: "writer",
+                realname: "Writer",
                 datecreate: "1764603600",
-                permalink: "https://www.flickr.com/photos/ivo/53901234567/#comment-c2",
+                permalink: "https://www.flickr.com/photos/writer/53901234567/#comment-c2",
                 _content: "Thank you!",
               },
             ],
@@ -784,7 +785,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     expect(firstBody.cached).toBe(false);
     expect(firstBody.comments).toHaveLength(2);
     expect(firstBody.comments[0]).toMatchObject({ id: "c1", authorName: "Alice", isAuthor: false });
-    expect(firstBody.comments[1]).toMatchObject({ id: "c2", authorName: "Ivo", isAuthor: true });
+    expect(firstBody.comments[1]).toMatchObject({ id: "c2", authorName: "Writer", isAuthor: true });
 
     // Second request is served entirely from cache (zero additional Flickr API calls)
     const second = await h.request(`/_sumi/comments/flickr/${flickrPost.id}`);
@@ -831,13 +832,13 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         features: { atprotoPds: true, activitypub: true, syndication: true },
-        pdsConfig: { handle: "ivo.example.test", relayUrl: "", publishBskyPost: true, publishStandardDocument: true },
-        activitypubConfig: { handle: "ivo" },
+        pdsConfig: { handle: "writer.example.test", relayUrl: "", publishBskyPost: true, publishStandardDocument: true },
+        activitypubConfig: { handle: "writer" },
         syndicationConfig: {
           targets: ["flickr"],
           settings: {
-            mastodon_instance: "https://mastodon.social",
-            bluesky_handle: "ivo.bsky.social",
+            mastodon_instance: "https://social.example.org",
+            bluesky_handle: "writer.bsky.social",
           },
         },
       }),
@@ -848,10 +849,10 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
       `INSERT INTO activitypub_followers (actor_uri, inbox_uri, shared_inbox_uri, handle, accepted_at)
        VALUES (?, ?, ?, ?, ?)`,
       [
-        "https://remote.social/users/alice",
-        "https://remote.social/users/alice/inbox",
-        "https://remote.social/inbox",
-        "@alice@remote.social",
+        "https://remote.social.test/users/alice",
+        "https://93.184.216.34/users/alice/inbox",
+        "https://93.184.216.34/inbox",
+        "@alice@remote.social.test",
         new Date().toISOString(),
       ]
     );
@@ -861,11 +862,11 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     let bskyDeletePayload: Record<string, unknown> | null = null;
     let flickrDeleteBody = "";
 
-    await h.setMockFetch(async (input, init) => {
+    const mockDelivery: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const method = init?.method ?? (input instanceof Request ? input.method : "GET");
 
-      if (url === "https://remote.social/inbox" || url === "https://remote.social/users/alice/inbox") {
+      if (url === "https://93.184.216.34/inbox" || url === "https://93.184.216.34/users/alice/inbox") {
         const rawBody =
           typeof init?.body === "string"
             ? init.body
@@ -881,12 +882,12 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
         }
         return new Response(null, { status: 202 });
       }
-      if (url === "https://mastodon.social/api/v1/statuses/555666" && method === "DELETE") {
+      if (url === "https://social.example.org/api/v1/statuses/555666" && method === "DELETE") {
         mastodonDeletedUrl = url;
         return Response.json({ id: "555666" });
       }
       if (url === "https://bsky.social/xrpc/com.atproto.server.createSession") {
-        return Response.json({ did: "did:plc:oldbsky", handle: "ivo.bsky.social", accessJwt: "del-jwt" });
+        return Response.json({ did: "did:plc:oldbsky", handle: "writer.bsky.social", accessJwt: "del-jwt" });
       }
       if (url === "https://bsky.social/xrpc/com.atproto.repo.deleteRecord") {
         bskyDeletePayload = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -897,7 +898,11 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
         return Response.json({ stat: "ok" });
       }
       return new Response("Not Found", { status: 404 });
-    });
+    };
+    // Fedify uses global fetch and validates DNS before dispatch. Use the
+    // same mocked literal inbox as the follow delivery tests.
+    vi.stubGlobal("fetch", mockDelivery);
+    await h.setMockFetch(mockDelivery);
 
     const postRes = await h.request("/api/v1/posts", {
       method: "POST",
@@ -906,11 +911,11 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
         title: "Temporary Essay",
         markdown: "This post will be deleted everywhere.",
         syndication: {
-          mastodon: { status: "published", id: "555666", url: "https://mastodon.social/@ivo/555666" },
+          mastodon: { status: "published", id: "555666", url: "https://social.example.org/@writer/555666" },
           bluesky: {
             status: "published",
             id: "at://did:plc:oldbsky/app.bsky.feed.post/3delme",
-            url: "https://bsky.app/profile/ivo.bsky.social/post/3delme",
+            url: "https://bsky.app/profile/writer.bsky.social/post/3delme",
           },
           flickr: { status: "published", id: "53909998888", url: "https://www.flickr.com/photo.gne?id=53909998888" },
         },
@@ -951,7 +956,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
           typeof act.object === "object" &&
           act.object !== null &&
           (act.object as { type?: string; id?: string }).type === "Tombstone" &&
-          (act.object as { id?: string }).id === `https://example.test/users/ivo/notes/${post.id}`
+          (act.object as { id?: string }).id === `https://example.test/users/writer/notes/${post.id}`
         );
       } catch {
         return false;
@@ -975,13 +980,13 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     // 2. activitypub_objects row cleaned up and Note endpoint returns 404
     const apObj = await h.firstDb("SELECT * FROM activitypub_objects WHERE post_id = ?", [post.id]);
     expect(apObj).toBeNull();
-    const deletedNoteRes = await h.request(`/users/ivo/notes/${post.id}`, {
+    const deletedNoteRes = await h.request(`/users/writer/notes/${post.id}`, {
       headers: { accept: "application/activity+json" },
     });
     expect(deletedNoteRes.status).toBe(404);
 
     // 3. Syndication providers received deletions
-    expect(mastodonDeletedUrl).toBe("https://mastodon.social/api/v1/statuses/555666");
+    expect(mastodonDeletedUrl).toBe("https://social.example.org/api/v1/statuses/555666");
     expect(bskyDeletePayload).toEqual({
       repo: "did:plc:oldbsky",
       collection: "app.bsky.feed.post",
@@ -999,7 +1004,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
         features: { syndication: true, webmentions: true },
         syndicationConfig: {
           targets: ["mastodon", "bluesky"],
-          settings: { mastodon_instance: "https://mastodon.social" },
+          settings: { mastodon_instance: "https://social.example.org" },
         },
       }),
     });
@@ -1014,12 +1019,12 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
           mastodon: {
             status: "published",
             id: "777001",
-            url: "https://mastodon.social/@ivo/777001",
+            url: "https://social.example.org/@writer/777001",
           },
           bluesky: {
             status: "published",
-            id: "at://did:plc:ivo/app.bsky.feed.post/3cache1",
-            url: "https://bsky.app/profile/ivo.uk/post/3cache1",
+            id: "at://did:plc:writer/app.bsky.feed.post/3cache1",
+            url: "https://bsky.app/profile/writer.example.net/post/3cache1",
           },
         },
       }),
@@ -1041,35 +1046,35 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
       if (mode === "outage") {
         return new Response("Service Unavailable", { status: 503 });
       }
-      if (url === "https://mastodon.social/api/v1/statuses/777001/context") {
+      if (url === "https://social.example.org/api/v1/statuses/777001/context") {
         const descendants =
           mode === "initial"
             ? [
                 {
                   id: "m1",
                   in_reply_to_id: "777001",
-                  url: "https://fosstodon.org/@alice/m1",
+                  url: "https://community.example.org/@alice/m1",
                   content: "<p>Root Mastodon reply</p>",
                   created_at: "2026-12-01T10:00:00Z",
                   account: {
-                    acct: "alice@fosstodon.org",
+                    acct: "alice@community.example.org",
                     username: "alice",
                     display_name: "Alice",
-                    url: "https://fosstodon.org/@alice",
-                    avatar: "https://fosstodon.org/avatars/alice.png",
+                    url: "https://community.example.org/@alice",
+                    avatar: "https://community.example.org/avatars/alice.png",
                   },
                 },
                 {
                   id: "m2",
                   in_reply_to_id: "m1",
-                  url: "https://hachyderm.io/@bob/m2",
+                  url: "https://town.example.org/@bob/m2",
                   content: "<p>Nested Mastodon reply</p>",
                   created_at: "2026-12-01T10:05:00Z",
                   account: {
-                    acct: "bob@hachyderm.io",
+                    acct: "bob@town.example.org",
                     username: "bob",
                     display_name: "Bob",
-                    url: "https://hachyderm.io/@bob",
+                    url: "https://town.example.org/@bob",
                   },
                 },
               ]
@@ -1078,15 +1083,15 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
                 {
                   id: "m1",
                   in_reply_to_id: "777001",
-                  url: "https://fosstodon.org/@alice/m1",
+                  url: "https://community.example.org/@alice/m1",
                   content: "<p>Root Mastodon reply</p>",
                   created_at: "2026-12-01T10:00:00Z",
                   account: {
-                    acct: "alice@fosstodon.org",
+                    acct: "alice@community.example.org",
                     username: "alice",
                     display_name: "Alice",
-                    url: "https://fosstodon.org/@alice",
-                    avatar: "https://fosstodon.org/avatars/alice.png",
+                    url: "https://community.example.org/@alice",
+                    avatar: "https://community.example.org/avatars/alice.png",
                   },
                 },
               ];
@@ -1117,7 +1122,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
             : [];
         return Response.json({
           thread: {
-            post: { author: { did: "did:plc:ivo" } },
+            post: { author: { did: "did:plc:writer" } },
             replies,
           },
         });
@@ -1138,7 +1143,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     const html = await (await h.request(post.urlPath)).text();
     expect(html).toContain("Root Mastodon reply");
     expect(html).toContain("Nested Mastodon reply");
-    expect(html).toContain('data-parent-url="https://fosstodon.org/@alice/m1"');
+    expect(html).toContain('data-parent-url="https://community.example.org/@alice/m1"');
     expect(html).toContain("comment-depth-1 comment-tone-1");
     expect(html).toContain('onerror="this.hidden=true"');
     expect(html).toContain("Root Bluesky reply");
@@ -1231,7 +1236,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
         pdsConfig: { handle: "example.test", relayUrl: "", publishBskyPost: true },
         syndicationConfig: {
           targets: ["mastodon"],
-          settings: { mastodon_instance: "https://mastodon.social" },
+          settings: { mastodon_instance: "https://social.example.org" },
         },
       }),
     });
@@ -1265,20 +1270,20 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
           },
         });
       }
-      if (url === "https://mastodon.social/api/v1/statuses/888999/context") {
+      if (url === "https://social.example.org/api/v1/statuses/888999/context") {
         return Response.json({
           descendants: [
             {
               id: "999001",
               in_reply_to_id: "888999",
-              url: "https://fosstodon.org/@eva/999001",
+              url: "https://community.example.org/@eva/999001",
               content: "<p>Good point on that thread!</p>",
               created_at: "2026-12-02T12:30:00Z",
               account: {
-                acct: "eva@fosstodon.org",
+                acct: "eva@community.example.org",
                 username: "eva",
                 display_name: "Eva",
-                url: "https://fosstodon.org/@eva",
+                url: "https://community.example.org/@eva",
               },
             },
           ],
@@ -1299,7 +1304,7 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
           mastodon: {
             status: "published",
             id: "888999",
-            url: "https://mastodon.social/@ivo/888999",
+            url: "https://social.example.org/@writer/888999",
           },
         },
       }),
@@ -1341,12 +1346,12 @@ describe("Outbound replies (separate storage, syndication, Webmentions and PDS)"
     const resolved = await resolveTargetPostFromUri(
       fakeRuntime,
       site,
-      new URL("https://fosstodon.org/users/eva/statuses/999001")
+      new URL("https://community.example.org/users/eva/statuses/999001")
     );
     expect(resolved).toEqual({
       postId: reply.id,
       targetUrl: `https://example.test${reply.urlPath}`,
-      parentSourceUrl: "https://fosstodon.org/@eva/999001",
+      parentSourceUrl: "https://community.example.org/@eva/999001",
     });
   });
 });

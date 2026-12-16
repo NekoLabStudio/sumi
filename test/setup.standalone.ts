@@ -30,7 +30,7 @@ export async function createTestHarness(): Promise<TestHarness> {
     {
       title: "Test Journal",
       url: "https://example.test",
-      author: "Ivo",
+      author: "Writer",
       description: "Notes and photographs.",
       urlStyle: "dated",
       themeId: "editorial",
@@ -47,7 +47,7 @@ export async function createTestHarness(): Promise<TestHarness> {
     async runScheduled(nowIso?: string): Promise<CronRunSummary> {
       return handle.runScheduled(nowIso);
     },
-    async createAdminToken(name = "Inkstead"): Promise<string> {
+    async createAdminToken(name = "Sample Client"): Promise<string> {
       const { token } = await createBearerToken(handle.runtime.db, {
         name,
         scopes: ["admin", "create", "update", "delete", "media"],

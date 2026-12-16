@@ -3,6 +3,7 @@ export { handleAdminOnboarding } from "./onboarding.js";
 export { handleAdminEditor } from "./editor.js";
 export {
   handleAdminFollowing,
+  handleFollowingIcon,
   handleAdminListDetail,
   handleAdminLists,
   handlePublicBlogrollOpml,

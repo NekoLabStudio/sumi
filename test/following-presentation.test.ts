@@ -25,7 +25,7 @@ it("keeps usable subtitles without AppView and distinguishes two feeds on a site
   const blog = { ...base, kind: "rss" as const, displayName: "Author", siteUrl: site, feedUrl: site + "/blog" };
   const rows = await followingRows({ fetch: async () => new Response(null, { status: 503 }) },
     [base, { ...base, displayName: "@a.test - Alice" }, blog, { ...blog, feedUrl: site + "/photos" }]);
-  expect(rows.map(row => row.subtitle)).toEqual(["a.test", "example.org/blog", "example.org/photos", "Profile unavailable"]);
+  expect(rows.map(row => row.subtitle)).toEqual(["a.test", "example.org/blog", "example.org/photos"]);
   expect(rows.find(row => row.label === "Author")?.icon).toBe(site + "/favicon.ico");
 });
 
@@ -41,16 +41,15 @@ it("labels different networks independently of identical names and domains", asy
   ]);
 });
 
-it("offers the discovered website once alongside its two social profiles", async () => {
+it("does not recreate a removed website from its social profiles", async () => {
   const client = { fetch: async () => new Response(null, { status: 503 }) };
-  const site = { ...base, displayName: "Ricky", siteUrl: "https://ricky.test", feedUrl: "https://ricky.test/feed.xml" };
-  const follows = [{ ...site, handle: "ricky.test" }, { ...site, id: "ap", kind: "activitypub" as const, handle: "ricky@social.test" }];
+  const site = { ...base, displayName: "Journal Author", siteUrl: "https://journal.test", feedUrl: "https://journal.test/feed.xml" };
+  const follows = [{ ...site, handle: "journal.test" }, { ...site, id: "ap", kind: "activitypub" as const, handle: "journal@social.test" }];
   const rows = await followingRows(client, follows);
-  expect(rows.map(row => row.source)).toEqual(["Atmosphere", "Fediverse", "Website"]);
-  expect(rows[2]?.item).toMatchObject({ id: "", inBlogroll: false, targetId: site.feedUrl });
+  expect(rows.map(row => row.source)).toEqual(["Atmosphere", "Fediverse"]);
   const saved = await followingRows(client, [...follows, { ...site, kind: "rss", id: "blog", inBlogroll: true }]);
   expect(saved).toHaveLength(3);
   expect(saved[2]?.item).toMatchObject({ id: "blog", inBlogroll: true });
-  const account = await followingRows(client, [{ ...follows[1]!, feedUrl: "https://social.test/@ricky.rss" }]);
+  const account = await followingRows(client, [{ ...follows[1]!, feedUrl: "https://social.test/@journal.rss" }]);
   expect(account.map(row => row.source)).toEqual(["Fediverse"]);
 });

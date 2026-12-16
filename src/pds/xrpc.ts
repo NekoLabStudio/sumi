@@ -10,7 +10,7 @@ import {
   verifyBearerToken,
 } from "../db/auth.js";
 import { bytesToBase64Url, randomId, sha256Hex, timingSafeEqualHash } from "../auth/crypto.js";
-import { clientIp } from "../auth/middleware.js";
+import { clientIp, requireAuth } from "../auth/middleware.js";
 import { isSafePublicUrl, readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import {
   buildDidDocument,
@@ -423,19 +423,40 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
     });
   });
 
-  // Changing the DID's keys or PDS is irreversible once the recovery window passes, so only the
-  // owner (browser session or an admin-scope Sumi token, used to migrate away) may do it, never
-  // an ATProto OAuth app or PDS app session.
+  // A receiving PDS signs in with createSession. Only the site owner can
+  // retrieve the second factor, independently of that AT Protocol session.
   const PLC_OWNER_REQUIRED_MESSAGE = "PLC identity operations require owner admin authentication.";
+  const codeKey = (did: string) => "pds:plc-code:" + did;
+
+  app.get("/api/v1/migrate/bluesky/plc/code", requireAuth("admin"), async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const pds = await loadEnabledPds(c);
+    if (!pds?.account.active || !pds.account.did.startsWith("did:plc:")) return c.json({ code: null });
+    const row = await pds.runtime.db.first<{ value: string; expires_at: number }>(
+      "SELECT value, expires_at FROM kv_store WHERE key = ? AND expires_at > ?",
+      [codeKey(pds.account.did), Date.now()]
+    );
+    return c.json(row ? { code: row.value, expiresAt: new Date(row.expires_at).toISOString() } : { code: null });
+  });
 
   app.post("/xrpc/com.atproto.identity.requestPlcOperationSignature", async (c) => {
     const pds = await loadEnabledPds(c);
     if (!pds) return c.notFound();
     const auth = await verifyPdsAuth(c, pds.account);
     if (!auth) return c.json({ error: "AuthenticationRequired" }, 401);
-    if (auth.authKind !== "sumi_session" && auth.authKind !== "sumi_admin") {
-      return c.json({ error: "Forbidden", message: PLC_OWNER_REQUIRED_MESSAGE }, 403);
+    if (auth.authKind === "oauth") return c.json({ error: "Forbidden", message: PLC_OWNER_REQUIRED_MESSAGE }, 403);
+    const { did, active } = pds.account;
+    if (!active || !did.startsWith("did:plc:")) {
+      return c.json({ error: "InvalidRequest", message: "An active did:plc account is required." }, 400);
     }
+    const db = pds.runtime.db;
+    if (!(await claimAuthAttempt(db, "pds:plc-request:" + did, 5)).allowed) {
+      return c.json({ error: "RateLimitExceeded" }, 429);
+    }
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const code = Array.from(crypto.getRandomValues(new Uint8Array(10)), byte => alphabet[byte & 31]).join("");
+    await db.execute("INSERT OR REPLACE INTO kv_store (key, value, expires_at) VALUES (?, ?, ?)",
+      [codeKey(did), code, Date.now() + 10 * 60_000]);
     return c.body(null, 200);
   });
 
@@ -444,19 +465,27 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
     if (!pds) return c.notFound();
     const auth = await verifyPdsAuth(c, pds.account);
     if (!auth) return c.json({ error: "AuthenticationRequired" }, 401);
-    if (auth.authKind !== "sumi_session" && auth.authKind !== "sumi_admin") {
-      return c.json({ error: "Forbidden", message: PLC_OWNER_REQUIRED_MESSAGE }, 403);
+    if (auth.authKind === "oauth") return c.json({ error: "Forbidden", message: PLC_OWNER_REQUIRED_MESSAGE }, 403);
+    const { did, active } = pds.account;
+    if (!active || !did.startsWith("did:plc:")) {
+      return c.json({ error: "InvalidRequest", message: "An active did:plc account is required." }, 400);
     }
-    if (!pds.account.did.startsWith("did:plc:")) {
-      return c.json({ error: "InvalidRequest", message: "PLC operations only apply to did:plc accounts." }, 400);
-    }
-
     const body = (await c.req.json()) as {
+      token?: string;
       rotationKeys?: string[];
       alsoKnownAs?: string[];
       verificationMethods?: Record<string, string>;
       services?: Record<string, { type: string; endpoint: string }>;
     };
+    const db = pds.runtime.db;
+    const attempts = "pds:plc-sign:" + did;
+    if (!(await claimAuthAttempt(db, attempts, 10)).allowed) return c.json({ error: "RateLimitExceeded" }, 429);
+    const invalid = () => c.json({ error: "InvalidToken", message: "The transfer code is incorrect or has expired." }, 400);
+    const pending = await db.first<{ value: string }>(
+      "SELECT value FROM kv_store WHERE key = ? AND expires_at > ?", [codeKey(did), Date.now()]
+    );
+    if (!pending || typeof body?.token !== "string" ||
+        !await timingSafeEqualHash(pending.value, body.token.trim().toUpperCase())) return invalid();
 
     const [dataRes, logRes] = await Promise.all([
       pds.runtime.fetch(`https://plc.directory/${encodeURIComponent(pds.account.did)}/data`, {
@@ -492,6 +521,15 @@ export function registerPdsRoutes(app: Hono<AppEnv>): void {
 
     const rotKey = await importP256SigningKey(pds.account.rotationKeyJwk ?? pds.account.signingKeyJwk);
     const sigBytes = await rotKey.sign(cborEncode(unsignedOp));
+    // Only one concurrent caller can receive the signature. A failed lookup
+    // above leaves the code available for a retry.
+    const consumed = await db.first<{ key: string }>(
+      "DELETE FROM kv_store WHERE key = ? AND value = ? AND expires_at > ? RETURNING key",
+      [codeKey(did), pending.value, Date.now()]
+    );
+    if (!consumed) return invalid();
+    await clearAuthRateLimit(db, attempts);
+    c.header("Cache-Control", "no-store");
     return c.json({
       operation: {
         ...unsignedOp,

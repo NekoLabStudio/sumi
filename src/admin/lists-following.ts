@@ -1,3 +1,6 @@
+import { parseHtmlHead } from "../following/discover.js";
+import { isSafePublicUrl, readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
+import { followDeliveryState, latestFollowAttempts } from "../activitypub/delivery.js";
 import type { AppContext } from "../core/context.js";
 import { resolveAdminAuth } from "../auth/middleware.js";
 import { getSiteSettings } from "../db/site.js";
@@ -11,7 +14,7 @@ import {
   type CollectionReservationRecord,
 } from "../collections/db.js";
 import { followingRows } from "../following/presentation.js";
-import { listBlogrollFollowing, listFollowing } from "../following/db.js";
+import { getFollowingById, listBlogrollFollowing, listFollowing } from "../following/db.js";
 import { escapeHtml, renderAdminShell } from "./shell.js";
 import { jsonForHtmlScript } from "../content/safe-html.js";
 
@@ -708,6 +711,37 @@ export async function handleAdminListDetail(c: AppContext): Promise<Response> {
   );
 }
 
+// Resolve visible rows separately so slow sites cannot block the list.
+export async function handleFollowingIcon(c: AppContext): Promise<Response> {
+  const runtime = c.get("runtime");
+  const item = await getFollowingById(runtime.db, c.req.param("id") ?? "");
+  if (!item || item.role !== "standalone") return c.notFound();
+  const actor = item.kind === "activitypub";
+  const url = actor ? item.targetId : item.siteUrl || item.profileUrl;
+  if (!url || (!actor && item.kind !== "rss")) return c.notFound();
+  let icon: string | null = null;
+  try {
+    const res = await safePublicFetch(runtime, url, {
+      headers: { accept: actor ? "application/activity+json" : "text/html" }
+    }, { timeoutMs: 3000, maxRedirects: 2, requireHttps: true });
+    if (res.ok) {
+      const text = await readResponseTextWithLimit(res, 2 * 1024 * 1024);
+      if (actor) {
+        const doc = JSON.parse(text);
+        const image = Array.isArray(doc.icon) ? doc.icon[0] : doc.icon;
+        const href = typeof image === "string" ? image : image?.url;
+        if (doc.id === url && typeof href === "string") icon = isSafePublicUrl(href, { requireHttps: true })?.href ?? null;
+      } else {
+        icon = parseHtmlHead(text, res.url || url).icon;
+      }
+    }
+  } catch {
+    // The row can still use /favicon.ico or the account initial.
+  }
+  c.header("Cache-Control", icon ? "private, max-age=86400" : "private, max-age=600");
+  return c.json({ icon });
+}
+
 export async function handleAdminFollowing(c: AppContext): Promise<Response> {
   const ctx = await requirePageContext(c);
   if ("redirect" in ctx) return ctx.redirect;
@@ -719,18 +753,18 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
   const recommendedCount = standalone.filter((f) => f.inBlogroll && (f.feedUrl || f.siteUrl)).length;
 
   const presented = await followingRows(ctx.runtime, standalone);
+  const attempts = await latestFollowAttempts(ctx.runtime.db);
   const rows =
-    standalone.length === 0
-      ? `<div class="empty-state">You are not following any sites or accounts yet.</div>`
+    presented.length === 0
+      ? `<div class="empty-state">No sites or accounts to display.</div>`
       : `<ul class="entry-list">${presented
           .map(({ item, label, link, source, subtitle, icon }) => {
-            const image = icon
-              ? `<img src="${escapeHtml(icon)}" loading="lazy" referrerpolicy="no-referrer" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" onerror="this.remove()">`
+            const lookup = source === "Website" || source === "Fediverse";
+            const image = icon || lookup
+              ? `<img ${lookup ? 'data-follow-icon="' + escapeHtml(item.id) + '" data-fallback="' + escapeHtml(icon || "") + '"' : 'src="' + escapeHtml(icon!) + '"'} loading="lazy" referrerpolicy="no-referrer" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" onerror="this.remove()">`
               : "";
+            const delivery = followDeliveryState(item, attempts);
             const canRecommend = Boolean(item.feedUrl || item.siteUrl);
-            const website = item.id ? "" : escapeHtml(JSON.stringify({
-              kind: "rss", role: "standalone", url: item.siteUrl, feedUrl: item.feedUrl, displayName: label
-            }));
             return `<li class="entry-row">
               <span aria-hidden="true" style="position:relative;display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;overflow:hidden;background:var(--line)">${escapeHtml(Array.from(label)[0]?.toUpperCase() || "?")}${image}</span>
               <div class="entry-main">
@@ -738,18 +772,21 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
                 <div class="entry-meta">${escapeHtml(source)}</div>
                 <div class="entry-meta">
                   <span style="overflow-wrap:anywhere">${escapeHtml(subtitle)}</span>
-                  ${item.status === "pending" ? `<span class="badge badge-warn">Pending</span>` : ""}
-                  ${item.status === "pending" && item.kind === "activitypub" && item.inboxUri && ctx.site.features.activitypub
+                  ${delivery?.failed
+                    ? `<span>We couldn’t deliver your follow request.</span>`
+                    : item.status === "pending" ? `<span class="badge badge-warn">Pending</span>` : ""}
+                  ${delivery?.canRetry && item.inboxUri && ctx.site.features.activitypub
                     ? `<button type="button" class="btn btn-ghost btn-sm" data-retry-follow="${escapeHtml(item.id)}">Retry follow</button>` : ""}
+                  ${item.status === "rejected" ? `<span class="badge badge-warn">Declined</span>` : ""}
                 </div>
               </div>
               <div style="display:flex;gap:10px;align-items:center">
                 ${
                   canRecommend
-                    ? `<label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--muted);cursor:pointer"><input type="checkbox" data-blogroll-id="${escapeHtml(item.id)}"${website ? ` data-website="${website}"` : ""}${item.inBlogroll ? " checked" : ""}> Recommend</label>`
+                    ? `<label style="display:inline-flex;align-items:center;gap:6px;font-size:0.86rem;color:var(--muted);cursor:pointer"><input type="checkbox" data-blogroll-id="${escapeHtml(item.id)}"${item.inBlogroll ? " checked" : ""}> Recommend</label>`
                     : ""
                 }
-                ${item.id ? `<button type="button" class="btn btn-ghost btn-danger btn-sm" data-unfollow-id="${escapeHtml(item.id)}">Unfollow</button>` : ""}
+                <button type="button" class="btn btn-ghost btn-danger btn-sm" data-unfollow-id="${escapeHtml(item.id)}">Unfollow</button>
               </div>
             </li>`;
           })
@@ -778,6 +815,28 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
   `;
 
   const script = `
+    const icons = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const img = entry.target;
+        icons.unobserve(img);
+        const fallback = img.dataset.fallback;
+        const useFallback = () => {
+          img.onerror = () => img.remove();
+          if (fallback) img.src = fallback;
+          else img.remove();
+        };
+        fetch('/admin/following/' + encodeURIComponent(img.dataset.followIcon) + '/icon')
+          .then(res => res.json()).then(({ icon }) => {
+            if (!icon || icon === fallback) return useFallback();
+            img.onerror = useFallback;
+            img.src = icon;
+          }).catch(useFallback);
+      }
+    }, { rootMargin: '100px' });
+    document.querySelectorAll('[data-follow-icon]').forEach(img => icons.observe(img));
+    if (typeof sumiOnCleanup === 'function') sumiOnCleanup(() => icons.disconnect());
+
     document.getElementById('follow-form').addEventListener('submit', async function(e) {
       e.preventDefault();
       var input = document.getElementById('follow-input').value.trim();
@@ -793,7 +852,7 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
       });
       var data = await res.json().catch(function(){ return {}; });
       if (res.ok) {
-        window.sumiToast('Followed.');
+        window.sumiToast(data.items?.some(item => item.status === 'pending') ? 'Follow request pending.' : 'Followed.');
         setTimeout(function(){ window.sumiReload(); }, 300);
       } else {
         window.sumiToast(data.message || 'Could not follow that address.');
@@ -804,18 +863,6 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
       box.addEventListener('change', async function() {
         box.disabled = true;
         try {
-          if (!box.dataset.blogrollId) {
-            var blog = JSON.parse(box.dataset.website);
-            var created = await fetch('/api/v1/following', {
-              method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(blog)
-            });
-            if (!created.ok) throw new Error();
-            var rss = (await created.json()).items.find(function(item) {
-              return item.kind === 'rss' && item.role === 'standalone' && item.targetId === blog.feedUrl;
-            });
-            if (!rss || !rss.id) throw new Error();
-            box.dataset.blogrollId = rss.id;
-          }
           var res = await fetch('/api/v1/following/' + encodeURIComponent(box.dataset.blogrollId), {
             method: 'PATCH',
             headers: { 'content-type': 'application/json' },
@@ -823,7 +870,6 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
           });
           if (!res.ok) throw new Error();
           window.sumiToast(box.checked ? 'Added to recommendations.' : 'Removed from recommendations.');
-          if (box.dataset.website) window.sumiReload();
         } catch {
           box.checked = !box.checked;
           window.sumiToast('Could not update recommendation.');
@@ -840,8 +886,8 @@ export async function handleAdminFollowing(c: AppContext): Promise<Response> {
           var res = await fetch('/api/v1/following/' + encodeURIComponent(btn.dataset.retryFollow) + '/retry', { method: 'POST' });
           if (res.status === 409) { window.sumiReload(); return; }
           if (!res.ok) throw new Error();
-          window.sumiToast('Follow request sent.');
-          btn.textContent = 'Sent';
+          window.sumiToast('Follow request pending.');
+          window.sumiReload();
         } catch {
           btn.disabled = false;
           window.sumiToast('Could not resend the follow request.');

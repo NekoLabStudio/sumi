@@ -73,9 +73,9 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
                 organizations: [
                   {
                     channels: [
-                      { id: "ch-x", service: "twitter", name: "ivonunes", displayName: "Ivo on X", isDisconnected: false },
-                      { id: "ch-li", service: "linkedin", name: "ivo", displayName: "Ivo LinkedIn", isDisconnected: false },
-                      { id: "ch-masto", service: "mastodon", name: "ivo", displayName: "Excluded Mastodon", isDisconnected: false },
+                      { id: "ch-x", service: "twitter", name: "samplewriter", displayName: "Writer on X", isDisconnected: false },
+                      { id: "ch-li", service: "linkedin", name: "writer", displayName: "Writer LinkedIn", isDisconnected: false },
+                      { id: "ch-masto", service: "mastodon", name: "writer", displayName: "Excluded Mastodon", isDisconnected: false },
                     ],
                   },
                 ],
@@ -98,7 +98,7 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
         });
       }
       if (url === "https://mastodon.example/api/v1/accounts/verify_credentials") {
-        return new Response(JSON.stringify({ username: "ivo" }), {
+        return new Response(JSON.stringify({ username: "writer" }), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -120,7 +120,7 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
     };
     expect(bufBody.ok).toBe(true);
     expect(bufBody.freshness.status).toBe("fresh");
-    expect(bufBody.channels.map((c) => c.target)).toEqual(["buffer:x@ivonunes", "buffer:linkedin@ivo"]);
+    expect(bufBody.channels.map((c) => c.target)).toEqual(["buffer:x@samplewriter", "buffer:linkedin@writer"]);
 
     // 2. Verify secrets never appear in /api/v1/site, /api/v1/export or /api/v1/syndication/providers.
     const siteText = await (await h.request("/api/v1/site", { headers: { authorization: `Bearer ${token}` } })).text();
@@ -189,21 +189,21 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
     const session = await h.request("/auth/session", { method: "POST", headers, body: JSON.stringify({ token }) });
     const cookie = extractCookie(session);
     for (const post of [
-      { markdown: "📍 **Kos**, Greece\n📷 iPhone 17 Pro Max\n![Image](/media/img-4581.jpg)" },
-      { markdown: "![Image](/media/img-4582.jpg)\n\n[Travel & food](https://example.org)\nSecond line" },
-      { markdown: "![Image](/media/img-4583.jpg)" },
-      { title: "RSS, Without the Noise", markdown: "Hidden article body" },
+      { markdown: "📍 **Bay**, Island\n📷 Compact camera\n![Image](/media/sample-1.jpg)" },
+      { markdown: "![Image](/media/sample-2.jpg)\n\n[Travel & food](https://example.org)\nSecond line" },
+      { markdown: "![Image](/media/sample-3.jpg)" },
+      { title: "A Sample Article", markdown: "Hidden article body" },
     ]) {
       const response = await h.request("/api/v1/posts", { method: "POST", headers, body: JSON.stringify(post) });
       expect(response.ok).toBe(true);
     }
     const html = await (await h.request("/admin", { headers: { cookie } })).text();
-    expect(html).toContain(">📍 Kos, Greece</a>");
+    expect(html).toContain(">📍 Bay, Island</a>");
     expect(html).toContain(">Travel &amp; food</a>");
     expect(html).toContain(">Photo</a>");
-    expect(html).toContain(">RSS, Without the Noise</a>");
+    expect(html).toContain(">A Sample Article</a>");
     expect(html).toContain("1 photo");
-    expect(html).not.toMatch(/iPhone 17|Second line|Hidden article body|!\[Image\]|img-458/);
+    expect(html).not.toMatch(/Compact camera|Second line|Hidden article body|!\[Image\]|img-458/);
   });
 
   it("renders JS-styled RSS feeds with content:encoded and serves /_sumi/feed.js", async () => {
@@ -239,7 +239,7 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
           {
             path: "sumi.json",
             content: JSON.stringify({
-              title: "Imported Journal", author: "Ivo",
+              title: "Imported Journal", author: "Writer",
               collections: {
                 wishlist: {
                   title: "Wishlist",
@@ -252,8 +252,8 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
             }),
           },
           {
-            path: "content/collections/wishlist/jazzmaster.md",
-            content: `---\ntitle: "Fender Jazzmaster"\nprice: "£999"\n---\nA classic offset guitar.\n`,
+            path: "content/collections/wishlist/offset-guitar.md",
+            content: `---\ntitle: "Offset Guitar"\nprice: "£999"\n---\nA classic offset guitar.\n`,
           },
         ],
       }),
@@ -270,14 +270,14 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
     const pubList = await h.request("/wishlist/");
     expect(pubList.status).toBe(200);
     const pubHtml = await pubList.text();
-    expect(pubHtml).toContain("Fender Jazzmaster");
+    expect(pubHtml).toContain("Offset Guitar");
     expect(pubHtml).toContain("noindex");
 
     // Add one standalone follow and one lens_only follow; both default to inBlogroll: false.
     await h.request("/api/v1/following", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ url: "https://daringfireball.net/feeds/main", title: "Daring Fireball", role: "standalone" }),
+      body: JSON.stringify({ url: "https://journal.example.net/feeds/main", title: "Example Journal", role: "standalone" }),
     });
     await h.request("/api/v1/following", {
       method: "POST",
@@ -342,13 +342,13 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
       body: JSON.stringify({ displayName }),
     });
     expect((await rename("   ")).status).toBe(400);
-    expect(await (await rename("  Daring Fireball renamed  ")).json()).toMatchObject({
-      item: { id: standaloneItem.id, inBlogroll: true, displayName: "Daring Fireball renamed", feedUrl: standaloneItem.feedUrl },
+    expect(await (await rename("  Example Journal renamed  ")).json()).toMatchObject({
+      item: { id: standaloneItem.id, inBlogroll: true, displayName: "Example Journal renamed", feedUrl: standaloneItem.feedUrl },
     });
     const opmlRes = await h.request("/blogroll.opml");
     expect(opmlRes.status).toBe(200);
     const opml = await opmlRes.text();
-    expect(opml).toContain("Daring Fireball renamed");
+    expect(opml).toContain("Example Journal renamed");
     expect(opml).not.toContain("HN Private Lens");
     expect(await (await h.request("/")).text()).toContain('rel="blogroll"');
     expect(await (await h.request("/feed.xml")).text()).toContain("<source:blogroll>");
@@ -370,7 +370,7 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
       expect(res.status, pagePath).toBe(200);
       const html = await res.text();
       if (pagePath === "/admin/following") {
-        expect(html).toContain("Daring Fireball renamed");
+        expect(html).toContain("Example Journal renamed");
         expect(html).not.toContain("HN Private Lens");
         expect(html).not.toContain("private reader source");
       }
@@ -405,7 +405,7 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
     }
     const listDetailHtml = await (await h.request("/admin/lists/wishlist", { headers: { cookie } })).text();
     expect(listDetailHtml).toContain("Unlimited");
-    expect(listDetailHtml).toContain('data-edit-item="jazzmaster"');
+    expect(listDetailHtml).toContain('data-edit-item="offset-guitar"');
     expect(await (await h.request("/admin/appearance", { headers: { cookie } })).text()).toContain('id="ap-upload-theme-btn"');
     const writeBeforeCats = await (await h.request("/admin/write", { headers: { cookie } })).text();
     expect(writeBeforeCats).toContain("Schedule for later");
@@ -444,7 +444,7 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
         return new Response(
           JSON.stringify({
             stat: "ok",
-            user: { id: "11111@N01", username: { _content: "ivo_photos" } },
+            user: { id: "11111@N01", username: { _content: "writer_photos" } },
           }),
           { status: 200, headers: { "content-type": "application/json" } }
         );
@@ -465,9 +465,9 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
                 {
                   id: "c-own",
                   author: "11111@N01",
-                  authorname: "ivo_photos",
+                  authorname: "writer_photos",
                   datecreate: "1730000100",
-                  permalink: "https://www.flickr.com/photos/ivo_photos/54321098/#comment1",
+                  permalink: "https://www.flickr.com/photos/writer_photos/54321098/#comment1",
                   _content: "My own note",
                 },
                 {
@@ -478,7 +478,7 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
                   iconserver: "65535",
                   iconfarm: 66,
                   datecreate: "1730000200",
-                  permalink: "https://www.flickr.com/photos/ivo_photos/54321098/#comment2",
+                  permalink: "https://www.flickr.com/photos/writer_photos/54321098/#comment2",
                   _content: "Love the light on this shot!",
                 },
               ],
@@ -493,7 +493,7 @@ describe("DB-backed syndication, OAuth, styled RSS, collections import and admin
             stat: "ok",
             comment: {
               id: "c-reply-1",
-              permalink: "https://www.flickr.com/photos/ivo_photos/54321098/#comment3",
+              permalink: "https://www.flickr.com/photos/writer_photos/54321098/#comment3",
             },
           }),
           { status: 200, headers: { "content-type": "application/json" } }

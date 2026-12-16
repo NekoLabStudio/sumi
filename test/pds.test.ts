@@ -216,7 +216,7 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        title: "Why Owning Your PDS Matters",
+        title: "An Example Long Post",
         markdown: "First paragraph of the essay.\nAnother line.\n\nSecond paragraph with deeper detail.",
         categories: ["ATProto", "IndieWeb"],
         publishedAt: "2026-11-29T09:00:00.000Z",
@@ -233,7 +233,7 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       records: { value: { text: string; facets?: { features: { uri?: string }[] }[] } }[];
     };
     expect(bskyList.records.length).toBe(1);
-    expect(bskyList.records[0]?.value.text).toBe(`Why Owning Your PDS Matters\n\n${canonical}`);
+    expect(bskyList.records[0]?.value.text).toBe(`An Example Long Post\n\n${canonical}`);
     expect(bskyList.records[0]?.value.facets?.[0]?.features[0]?.uri).toBe(canonical);
 
     const docRes = await h.request(
@@ -243,7 +243,7 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       records: { value: { title: string; path: string; textContent: string; tags: string[] } }[];
     };
     expect(docList.records.length).toBe(1);
-    expect(docList.records[0]?.value.title).toBe("Why Owning Your PDS Matters");
+    expect(docList.records[0]?.value.title).toBe("An Example Long Post");
     expect(docList.records[0]?.value.path).toBe(article.urlPath);
     expect(docList.records[0]?.value.textContent).toBe(
       "First paragraph of the essay.\nAnother line.\n\nSecond paragraph with deeper detail."
@@ -263,7 +263,7 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        markdown: "Evening light.\n📷 Nikon F2",
+        markdown: "Evening light.\n📷 Film camera",
         photos: [{ url: up.path, alt: "Warm sky" }],
       }),
     });
@@ -274,7 +274,7 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       records: { value: { text: string; embed?: { $type: string; images?: { alt: string }[] } } }[];
     };
     expect(bskyList2.records.length).toBe(2);
-    const noteRec = bskyList2.records.find((r) => r.value.text === "Evening light.\n📷 Nikon F2");
+    const noteRec = bskyList2.records.find((r) => r.value.text === "Evening light.\n📷 Film camera");
     expect(noteRec?.value.embed?.$type).toBe("app.bsky.embed.images");
     expect(noteRec?.value.embed?.images?.[0]?.alt).toBe("Warm sky");
 
@@ -429,9 +429,9 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        title: "Feral Feedback",
+        title: "Example Group",
         author: "",
-        description: "Alt rock from Manchester.",
+        description: "A sample music project.",
         avatar: avatarUrl,
       }),
     });
@@ -450,8 +450,8 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
         avatar?: { $type: string; ref: { $link: string }; mimeType: string; size: number };
       };
     };
-    expect(profileBody.value.displayName).toBe("Feral Feedback");
-    expect(profileBody.value.description).toBe("Alt rock from Manchester.");
+    expect(profileBody.value.displayName).toBe("Example Group");
+    expect(profileBody.value.description).toBe("A sample music project.");
     expect(profileBody.value.createdAt).toBe("2026-01-01T00:00:00.000Z");
     expect(profileBody.value.pinnedPost?.uri).toBe(`at://${did}/app.bsky.feed.post/abc`);
     expect(profileBody.value.avatar?.$type).toBe("blob");
@@ -462,8 +462,8 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
     );
     expect(pubRes.status).toBe(200);
     const pubBody = (await pubRes.json()) as { value: { name: string; description: string; url: string } };
-    expect(pubBody.value.name).toBe("Feral Feedback");
-    expect(pubBody.value.description).toBe("Alt rock from Manchester.");
+    expect(pubBody.value.name).toBe("Example Group");
+    expect(pubBody.value.description).toBe("A sample music project.");
     expect(pubBody.value.url).toBe("https://example.test");
 
     // Calling /api/v1/admin/migrate when already in sync is idempotent (no extra firehose event)
@@ -491,8 +491,8 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
         `/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}&collection=app.bsky.actor.profile&rkey=self`
       )
     ).json()) as { value: { displayName: string; description: string } };
-    expect(backfilled.value.displayName).toBe("Feral Feedback");
-    expect(backfilled.value.description).toBe("Alt rock from Manchester.");
+    expect(backfilled.value.displayName).toBe("Example Group");
+    expect(backfilled.value.description).toBe("A sample music project.");
   });
 
   async function issueOAuthToken(scope: string) {
@@ -653,6 +653,72 @@ describe("Embedded ATProto PDS (MST/CAR, firehose, OAuth 2.1 DPoP and Sumi publi
     });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { message: string }).message).toContain("different account");
+  });
+
+  it("delivers transfer codes only to the owner and signs once for an external PDS session", async () => {
+    const admin = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const path = "/api/v1/migrate/bluesky/plc/code";
+    const request = "/xrpc/com.atproto.identity.requestPlcOperationSignature";
+    const sign = "/xrpc/com.atproto.identity.signPlcOperation";
+    expect((await h.request(request, { method: "POST", headers: admin })).status).toBe(400);
+    await h.request("/api/v1/site", {
+      method: "PATCH", headers: admin, body: JSON.stringify({ pdsConfig: { did: "did:plc:movingout" } }),
+    });
+    await h.setSecret("PDS_PASSWORD", "fixture-password");
+    const login = await h.request("/xrpc/com.atproto.server.createSession", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ identifier: "example.test", password: "fixture-password" }),
+    });
+    const { accessJwt } = await login.json() as { accessJwt: string };
+    const headers = { ...admin, authorization: `Bearer ${accessJwt}` };
+    const issue = async () => {
+      const res = await h.request(request, { method: "POST", headers });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("");
+    };
+    const read = async () => {
+      const res = await h.request(path, { headers: admin });
+      expect(res.headers.get("cache-control")).toContain("no-store");
+      return (await res.json() as { code: string | null }).code;
+    };
+    const submit = (code: string | null) => h.request(sign, {
+      method: "POST", headers, body: JSON.stringify({
+        token: code, services: { atproto_pds: { type: "AtprotoPersonalDataServer", endpoint: "https://new.test" } },
+      }),
+    });
+    await issue();
+    expect((await h.request(path, { headers })).status).toBe(401);
+    expect((await h.request(path)).status).toBe(401);
+    const old = await read();
+    expect(old).toMatch(/^[A-Z2-9]{10}$/);
+    await issue();
+    const current = await read();
+    expect(current).not.toBe(old);
+    expect((await submit(old)).status).toBe(400);
+    expect((await submit(null)).status).toBe(400);
+    const cookie = await h.createSessionCookie();
+    expect(await (await h.request(path, { headers: { cookie } })).json()).toMatchObject({ code: current });
+    await h.setMockFetch(async input => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.endsWith("/data")) return Response.json({ rotationKeys: [], alsoKnownAs: [], verificationMethods: {} });
+      return Response.json([{ cid: "previous" }]);
+    });
+    const page = await (await h.request("/admin/social", { headers: { cookie } })).text();
+    expect(page).toContain('id="soc-transfer" hidden');
+    expect(page).not.toContain(current!);
+    const attempts = await Promise.all([submit(current), submit(current)]);
+    expect(attempts.map(r => r.status).sort()).toEqual([200, 400]);
+    const signed = attempts.find(r => r.ok)!;
+    expect(await signed.json()).toMatchObject({ operation: {
+      prev: "previous", sig: expect.any(String), services: { atproto_pds: { endpoint: "https://new.test" } },
+    } });
+    expect(await read()).toBeNull();
+    expect((await submit(current)).status).toBe(400);
+    await issue();
+    const expired = await read();
+    await h.executeDb("UPDATE kv_store SET expires_at = 1 WHERE key LIKE 'pds:plc-code:%'");
+    expect(await read()).toBeNull();
+    expect((await submit(expired)).status).toBe(400);
   });
 
   it("tells a move to another PDS apart from a plain deactivation", async () => {

@@ -109,7 +109,7 @@ function makeMockGoogleDrive() {
     const method = (init?.method ?? "GET").toUpperCase();
 
     if (url.hostname === "www.googleapis.com" && url.pathname === "/oauth2/v3/userinfo") {
-      return Response.json({ email: "ivo@example.com" });
+      return Response.json({ email: "writer@example.com" });
     }
 
     if (url.hostname === "www.googleapis.com" && url.pathname === "/drive/v3/files" && method === "GET") {
@@ -308,7 +308,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
       }
 
       if (urlStr === "https://api.github.com/user") {
-        return Response.json({ login: "ivonunes", name: "Ivo Nunes", avatar_url: "https://avatars.example/ivo.png" });
+        return Response.json({ login: "samplewriter", name: "Sample Writer", avatar_url: "https://avatars.example/writer.png" });
       }
 
       if (urlStr.startsWith("https://api.github.com/user/installations?")) {
@@ -318,7 +318,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
               id: 77,
               html_url: "https://github.com/settings/installations/77",
               repository_selection: "selected",
-              account: { login: "ivonunes" },
+              account: { login: "samplewriter" },
             },
           ],
         });
@@ -328,12 +328,12 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
         return Response.json({
           repositories: [
             {
-              full_name: "ivonunes/private-theme",
+              full_name: "samplewriter/private-theme",
               name: "private-theme",
-              owner: { login: "ivonunes" },
+              owner: { login: "samplewriter" },
               private: true,
               default_branch: "main",
-              html_url: "https://github.com/ivonunes/private-theme",
+              html_url: "https://github.com/samplewriter/private-theme",
               description: "My private theme",
               updated_at: "2026-12-05T10:00:00Z",
             },
@@ -342,66 +342,66 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
       }
 
       // Public theme (must work without Authorization header)
-      if (url.pathname === "/repos/octocat/public-theme") {
-        return Response.json({ full_name: "octocat/public-theme", name: "public-theme", default_branch: "main", owner: { login: "octocat" } });
+      if (url.pathname === "/repos/samplepublisher/public-theme") {
+        return Response.json({ full_name: "samplepublisher/public-theme", name: "public-theme", default_branch: "main", owner: { login: "samplepublisher" } });
       }
-      if (url.pathname === "/repos/octocat/public-theme/branches/main") {
+      if (url.pathname === "/repos/samplepublisher/public-theme/branches/main") {
         return Response.json({ name: "main", commit: { sha: "pubsha1", commit: { tree: { sha: "pubtree1" } } } });
       }
-      if (url.pathname === "/repos/octocat/public-theme/git/trees/pubtree1") {
+      if (url.pathname === "/repos/samplepublisher/public-theme/git/trees/pubtree1") {
         return Response.json({
           sha: "pubtree1",
           tree: [{ path: "style.css", mode: "100644", type: "blob", sha: "pubcss", size: 20 }],
         });
       }
-      if (url.pathname === "/repos/octocat/public-theme/git/blobs/pubcss") {
+      if (url.pathname === "/repos/samplepublisher/public-theme/git/blobs/pubcss") {
         return Response.json({ sha: "pubcss", encoding: "base64", content: b64("body{color:navy;}") });
       }
 
       // Private theme (requires Bearer auth)
-      if (url.pathname.startsWith("/repos/ivonunes/private-theme")) {
+      if (url.pathname.startsWith("/repos/samplewriter/private-theme")) {
         if (!auth?.startsWith("Bearer ghu_")) {
           return Response.json({ message: "Not Found" }, { status: 404 });
         }
-        if (url.pathname === "/repos/ivonunes/private-theme") {
-          return Response.json({ full_name: "ivonunes/private-theme", name: "private-theme", default_branch: "main", owner: { login: "ivonunes" } });
+        if (url.pathname === "/repos/samplewriter/private-theme") {
+          return Response.json({ full_name: "samplewriter/private-theme", name: "private-theme", default_branch: "main", owner: { login: "samplewriter" } });
         }
-        if (url.pathname === "/repos/ivonunes/private-theme/branches/main") {
+        if (url.pathname === "/repos/samplewriter/private-theme/branches/main") {
           return Response.json({ name: "main", commit: { sha: headSha, commit: { tree: { sha: `tree_${headSha}` } } } });
         }
-        if (url.pathname === `/repos/ivonunes/private-theme/git/trees/tree_${headSha}`) {
+        if (url.pathname === `/repos/samplewriter/private-theme/git/trees/tree_${headSha}`) {
           return Response.json({
             sha: `tree_${headSha}`,
             tree: [
               { path: "theme/theme.json", mode: "100644", type: "blob", sha: "blob_manifest", size: 80 },
               { path: "theme/layout.liquid", mode: "100644", type: "blob", sha: `blob_layout_${headSha}`, size: 120 },
               { path: "theme/style.css", mode: "100644", type: "blob", sha: "blob_css", size: 40 },
-              { path: "theme/public/inkstead/indieauth/index.html", mode: "100644", type: "blob", sha: "blob_indieauth", size: 60 },
+              { path: "theme/public/sampleapp/indieauth/index.html", mode: "100644", type: "blob", sha: "blob_indieauth", size: 60 },
               { path: "theme/public/favicon.ico", mode: "100644", type: "blob", sha: "blob_favicon", size: 16 },
             ],
           });
         }
-        if (url.pathname === "/repos/ivonunes/private-theme/git/blobs/blob_manifest") {
+        if (url.pathname === "/repos/samplewriter/private-theme/git/blobs/blob_manifest") {
           return Response.json({
             sha: "blob_manifest",
             encoding: "base64",
             content: b64(JSON.stringify({ id: "studio-dark", name: "Studio Dark", description: "Private custom theme", feedAccentColor: "#23a6d5" })),
           });
         }
-        if (url.pathname === `/repos/ivonunes/private-theme/git/blobs/blob_layout_${headSha}`) {
+        if (url.pathname === `/repos/samplewriter/private-theme/git/blobs/blob_layout_${headSha}`) {
           return Response.json({ sha: `blob_layout_${headSha}`, encoding: "base64", content: b64(layoutHtml) });
         }
-        if (url.pathname === "/repos/ivonunes/private-theme/git/blobs/blob_css") {
+        if (url.pathname === "/repos/samplewriter/private-theme/git/blobs/blob_css") {
           return Response.json({ sha: "blob_css", encoding: "base64", content: b64("body{background:#111;}") });
         }
-        if (url.pathname === "/repos/ivonunes/private-theme/git/blobs/blob_indieauth") {
+        if (url.pathname === "/repos/samplewriter/private-theme/git/blobs/blob_indieauth") {
           return Response.json({
             sha: "blob_indieauth",
             encoding: "base64",
             content: b64("<!doctype html><html><body>GitHub IndieAuth</body></html>"),
           });
         }
-        if (url.pathname === "/repos/ivonunes/private-theme/git/blobs/blob_favicon") {
+        if (url.pathname === "/repos/samplewriter/private-theme/git/blobs/blob_favicon") {
           return Response.json({
             sha: "blob_favicon",
             encoding: "base64",
@@ -417,7 +417,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     const pubInstall = await h.request("/api/v1/themes/github", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ repo: "octocat/public-theme" }),
+      body: JSON.stringify({ repo: "samplepublisher/public-theme" }),
     });
     expect(pubInstall.status).toBe(201);
     const pubTheme = (await pubInstall.json()) as { id: string; source: string; githubCommitSha: string };
@@ -434,15 +434,15 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
         expiresIn: 28800,
         refreshTokenExpiresIn: 15897600,
         clientId: "Iv23liTestClient",
-        appSlug: "inkstead-sumi",
+        appSlug: "sampleapp-sumi",
         authKind: "github_app",
       }),
     });
     expect(connRes.status).toBe(200);
     const connBody = (await connRes.json()) as { connection: Record<string, unknown> };
     expect(connBody.connection.connected).toBe(true);
-    expect(connBody.connection.accountLogin).toBe("ivonunes");
-    expect(connBody.connection.installUrl).toBe("https://github.com/apps/inkstead-sumi/installations/new");
+    expect(connBody.connection.accountLogin).toBe("samplewriter");
+    expect(connBody.connection.installUrl).toBe("https://github.com/apps/sampleapp-sumi/installations/new");
     expect(JSON.stringify(connBody)).not.toContain("ghu_initial_token");
     expect(JSON.stringify(connBody)).not.toContain("ghr_initial_refresh");
 
@@ -453,14 +453,14 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     expect(reposRes.status).toBe(200);
     const reposBody = (await reposRes.json()) as { repos: Array<{ fullName: string }>; installations: Array<{ id: number }> };
     expect(reposBody.installations).toHaveLength(1);
-    expect(reposBody.repos[0]?.fullName).toBe("ivonunes/private-theme");
+    expect(reposBody.repos[0]?.fullName).toBe("samplewriter/private-theme");
 
     // An older Worker synced this exact commit before it understood feedAccentColor.
     await h.executeDb(
       `INSERT INTO themes (id, name, source, manifest_json, files_json, github_repo, github_branch,
         github_path, github_commit_sha, updated_at)
        VALUES ('legacy', 'Legacy', 'github', '{"id":"legacy","name":"Legacy"}', '{}',
-        'ivonunes/private-theme', 'main', 'theme', ?, ?)`,
+        'samplewriter/private-theme', 'main', 'theme', ?, ?)`,
       [headSha, new Date().toISOString()]
     );
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
@@ -485,7 +485,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        repo: "ivonunes/private-theme",
+        repo: "samplewriter/private-theme",
         path: "theme",
         autoUpdate: true,
         activate: true,
@@ -500,7 +500,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     expect(await homeV1.text()).toContain("V1 Theme");
 
     // Static HTML and binary favicon from GitHub theme public/ are served at site root
-    const ghIndie = await h.request("/inkstead/indieauth/");
+    const ghIndie = await h.request("/sampleapp/indieauth/");
     expect(ghIndie.status).toBe(200);
     expect(await ghIndie.text()).toContain("GitHub IndieAuth");
     const ghFav = await h.request("/favicon.ico");
@@ -658,7 +658,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     const samplePdsBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]);
     await h.executeDb(
       `INSERT OR REPLACE INTO activitypub_keys (actor_handle, key_type, public_jwk, private_jwk, created_at)
-       VALUES ('ivo', 'rsa', '{"kty":"RSA","n":"pub"}', '{"kty":"RSA","d":"secret-ap-key"}', ?)`,
+       VALUES ('writer', 'rsa', '{"kty":"RSA","n":"pub"}', '{"kty":"RSA","d":"secret-ap-key"}', ?)`,
       [new Date().toISOString()]
     );
     await h.executeDb(
@@ -765,7 +765,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     expect(postsAfter.some((p) => p.title === "Disaster Recovery Post")).toBe(true);
 
     const apKeyAfter = await h.firstDb<{ private_jwk: string }>(
-      "SELECT private_jwk FROM activitypub_keys WHERE actor_handle = 'ivo' AND key_type = 'rsa'"
+      "SELECT private_jwk FROM activitypub_keys WHERE actor_handle = 'writer' AND key_type = 'rsa'"
     );
     expect(apKeyAfter?.private_jwk).toContain("secret-ap-key");
 
@@ -853,7 +853,7 @@ describe("GitHub App themes, proactive refresh, and encrypted S3/Google Drive ba
     });
     expect(connectRes.status).toBe(200);
     const connJson = (await connectRes.json()) as { target: BackupTargetSummary };
-    expect(connJson.target.gdrive?.accountEmail).toBe("ivo@example.com");
+    expect(connJson.target.gdrive?.accountEmail).toBe("writer@example.com");
 
     const runRes = await h.request("/api/v1/backups/targets/gdrive/run", {
       method: "POST",

@@ -43,12 +43,12 @@ describe("Guided onboarding and multi-section admin workspace", () => {
       method: "POST",
       headers: { cookie, origin: "https://example.test", "content-type": "application/json" },
       body: JSON.stringify({
-        title: "Ivo's Notebook",
-        author: "Ivo",
+        title: "Writer's Notebook",
+        author: "Writer",
         themeId: "minimal",
         themeSettings: { accentColor: "#2563eb" },
         features: { activitypub: true, atprotoPds: true },
-        activitypubConfig: { handle: "ivo", domain: "nunes.uk" },
+        activitypubConfig: { handle: "writer", domain: "identity.example.org" },
         pdsConfig: { handle: "example.test", publishBskyPost: true, publishStandardDocument: true },
       }),
     });

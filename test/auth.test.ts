@@ -42,7 +42,7 @@ describe("IndieAuth PKCE flow and site-branded admin", () => {
     };
 
     const getAuthz1 = await h.request(
-      `/auth/authorize?client_id=${encodeURIComponent("https://quill.p3k.io/")}&redirect_uri=${encodeURIComponent("https://quill.p3k.io/auth/callback")}&state=xyz123&code_challenge=${encodeURIComponent(challenge)}&scope=${encodeURIComponent("create update")}`,
+      `/auth/authorize?client_id=${encodeURIComponent("https://client.example.net/")}&redirect_uri=${encodeURIComponent("https://client.example.net/auth/callback")}&state=xyz123&code_challenge=${encodeURIComponent(challenge)}&scope=${encodeURIComponent("create update")}`,
       { headers: { cookie } }
     );
     expect(getAuthz1.status).toBe(200);
@@ -51,8 +51,8 @@ describe("IndieAuth PKCE flow and site-branded admin", () => {
 
     const form = new URLSearchParams({
       csrf_token: csrf1,
-      client_id: "https://quill.p3k.io/",
-      redirect_uri: "https://quill.p3k.io/auth/callback",
+      client_id: "https://client.example.net/",
+      redirect_uri: "https://client.example.net/auth/callback",
       state: "xyz123",
       code_challenge: challenge,
       scope: "create update",
@@ -79,15 +79,15 @@ describe("IndieAuth PKCE flow and site-branded admin", () => {
       body: JSON.stringify({
         grant_type: "authorization_code",
         code,
-        client_id: "https://quill.p3k.io/",
-        redirect_uri: "https://quill.p3k.io/auth/callback",
+        client_id: "https://client.example.net/",
+        redirect_uri: "https://client.example.net/auth/callback",
         code_verifier: "wrong-verifier",
       }),
     });
     expect(badTokenRes.status).toBe(400);
 
     const getAuthz2 = await h.request(
-      `/auth/authorize?client_id=${encodeURIComponent("https://quill.p3k.io/")}&redirect_uri=${encodeURIComponent("https://quill.p3k.io/auth/callback")}&code_challenge=${encodeURIComponent(challenge)}&scope=create`,
+      `/auth/authorize?client_id=${encodeURIComponent("https://client.example.net/")}&redirect_uri=${encodeURIComponent("https://client.example.net/auth/callback")}&code_challenge=${encodeURIComponent(challenge)}&scope=create`,
       { headers: { cookie } }
     );
     expect(getAuthz2.status).toBe(200);
@@ -102,8 +102,8 @@ describe("IndieAuth PKCE flow and site-branded admin", () => {
       },
       body: JSON.stringify({
         csrf_token: csrf2,
-        client_id: "https://quill.p3k.io/",
-        redirect_uri: "https://quill.p3k.io/auth/callback",
+        client_id: "https://client.example.net/",
+        redirect_uri: "https://client.example.net/auth/callback",
         code_challenge: challenge,
         scope: "create",
         decision: "approve",
@@ -117,8 +117,8 @@ describe("IndieAuth PKCE flow and site-branded admin", () => {
       body: JSON.stringify({
         grant_type: "authorization_code",
         code: code2,
-        client_id: "https://quill.p3k.io/",
-        redirect_uri: "https://quill.p3k.io/auth/callback",
+        client_id: "https://client.example.net/",
+        redirect_uri: "https://client.example.net/auth/callback",
         code_verifier: verifier,
       }),
     });
@@ -130,7 +130,7 @@ describe("IndieAuth PKCE flow and site-branded admin", () => {
     const createRes = await h.request("/micropub", {
       method: "POST",
       headers: { authorization: `Bearer ${issued.access_token}`, "content-type": "application/json" },
-      body: JSON.stringify({ type: ["h-entry"], properties: { content: ["From Quill"] } }),
+      body: JSON.stringify({ type: ["h-entry"], properties: { content: ["From a test client"] } }),
     });
     expect(createRes.status).toBe(201);
     expect(

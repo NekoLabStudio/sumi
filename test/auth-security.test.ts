@@ -37,7 +37,7 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
     const shortRes = await h.request("/api/v1/auth/password", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ username: "ivo", password: "short" }),
+      body: JSON.stringify({ username: "writer", password: "short" }),
     });
     expect(shortRes.status).toBe(400);
 
@@ -45,7 +45,7 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
     const setRes = await h.request("/api/v1/auth/password", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ username: "Ivo", password: "correct-horse-battery" }),
+      body: JSON.stringify({ username: "Writer", password: "correct-horse-battery" }),
     });
     expect(setRes.status).toBe(200);
 
@@ -67,15 +67,15 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        username: "ivo",
+        username: "writer",
         password: "correct-horse-battery",
-        returnTo: "/auth/authorize?client_id=https://inkstead.app/",
+        returnTo: "/auth/authorize?client_id=https://client.example.org/",
       }),
     });
     expect(loginRes.status).toBe(200);
     const loginBody = (await loginRes.json()) as { ok: boolean; returnTo: string };
     expect(loginBody.ok).toBe(true);
-    expect(loginBody.returnTo).toBe("/auth/authorize?client_id=https://inkstead.app/");
+    expect(loginBody.returnTo).toBe("/auth/authorize?client_id=https://client.example.org/");
     const cookie = extractSessionCookie(loginRes);
     expect(cookie).toContain("sumi_session=");
 
@@ -88,14 +88,14 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
       const bad = await h.request("/auth/password/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username: "ivo", password: "wrong-password-123" }),
+        body: JSON.stringify({ username: "writer", password: "wrong-password-123" }),
       });
       expect(bad.status).toBe(401);
     }
     const locked = await h.request("/auth/password/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "ivo", password: "correct-horse-battery" }),
+      body: JSON.stringify({ username: "writer", password: "correct-horse-battery" }),
     });
     expect(locked.status).toBe(429);
   });
@@ -104,7 +104,7 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
     const setRes = await h.request("/api/v1/auth/password", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ username: "ivo", password: "correct-horse-battery" }),
+      body: JSON.stringify({ username: "writer", password: "correct-horse-battery" }),
     });
     expect(setRes.status).toBe(200);
 
@@ -114,7 +114,7 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
           .request("/auth/password/login", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ username: "ivo", password: `wrong-password-${i}` }),
+            body: JSON.stringify({ username: "writer", password: `wrong-password-${i}` }),
           })
           .then((res) => res.status)
       )
@@ -146,7 +146,7 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
     await h.request("/api/v1/auth/password", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ username: "ivo", password: "correct-horse-battery" }),
+      body: JSON.stringify({ username: "writer", password: "correct-horse-battery" }),
     });
 
     // Start TOTP setup.
@@ -177,11 +177,11 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
     expect(confirmed.recoveryCodes).toHaveLength(8);
 
     // Step 1 of login requires TOTP and preserves IndieAuth returnTo.
-    const indieReturn = "/auth/authorize?client_id=https://inkstead.app/&state=abc";
+    const indieReturn = "/auth/authorize?client_id=https://client.example.org/&state=abc";
     const step1 = await h.request("/auth/password/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "ivo", password: "correct-horse-battery", returnTo: indieReturn }),
+      body: JSON.stringify({ username: "writer", password: "correct-horse-battery", returnTo: indieReturn }),
     });
     expect(step1.status).toBe(200);
     const step1Body = (await step1.json()) as { ok: boolean; requiresTotp: boolean; challengeId: string };
@@ -222,7 +222,7 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
       await h.request("/auth/password/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username: "ivo", password: "correct-horse-battery" }),
+        body: JSON.stringify({ username: "writer", password: "correct-horse-battery" }),
       })
     ).json()) as { challengeId: string };
     const reused = await h.request("/auth/password/totp", {
@@ -266,7 +266,7 @@ describe("Composable owner auth: password, TOTP 2FA, rate limits and emergency r
     const claimRes = await h.request("/api/v1/recovery/claim", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token: recToken, mintTokenName: "Inkstead Recovered" }),
+      body: JSON.stringify({ token: recToken, mintTokenName: "Recovered Client" }),
     });
     expect(claimRes.status).toBe(200);
     const claimed = (await claimRes.json()) as {

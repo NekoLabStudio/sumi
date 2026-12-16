@@ -41,7 +41,7 @@ describe("Standalone HTTP + WebSocket firehose server", () => {
       {
         title: "Live Server",
         url: server.url,
-        author: "Ivo",
+        author: "Writer",
         features: { atprotoPds: true },
         pdsConfig: { handle: "127.0.0.1", relayUrl: "", publishBskyPost: true, publishStandardDocument: true },
       },

@@ -1367,6 +1367,13 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
           <input class="switch" type="checkbox" id="soc-pds"${ctx.site.features.atprotoPds ? " checked" : ""}${pdsRequiresCustomDomain ? " disabled" : ""}>
         </div>
         <div id="soc-pds-body" style="margin-top:14px;display:${ctx.site.features.atprotoPds ? "block" : "none"}">
+          ${pdsAlreadyMigrated ? `<div id="soc-transfer" hidden role="status">
+            <strong>Account transfer code</strong>
+            <p>Only enter this code at the provider you chose to move your account to. If you didn’t start a move, don’t share it.</p>
+            <div class="code-box"><span class="mono"></span>
+              <button type="button" class="btn btn-sm" data-copy-text="">Copy code</button>
+            </div>
+          </div>` : ""}
           <div class="field">
             <label for="soc-pds-handle">Handle</label>
             <input id="soc-pds-handle" type="text" value="${escapeHtml(effectivePdsHandle)}" placeholder="${escapeHtml(effectivePdsHandle)}" style="max-width:300px">
@@ -1455,9 +1462,9 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
 
               <div id="mig-bsky-step2" style="display:none;border-top:1px solid var(--line);padding-top:12px">
                 <div style="font-size:13px;font-weight:600;margin-bottom:6px">2. Confirm transfer</div>
-                <div class="hint" style="margin:0 0 10px">Check your email from Bluesky for the confirmation code and enter it below to point your account and followers to this site.</div>
+                <div class="hint" style="margin:0 0 10px">Check your email or your current provider’s Atmosphere settings. Enter the transfer code below to move your account and followers to this site.</div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                  <input id="mig-bsky-token" type="text" autocomplete="one-time-code" placeholder="Email confirmation code" style="max-width:220px">
+                  <input id="mig-bsky-token" type="text" autocomplete="one-time-code" placeholder="Transfer code" style="max-width:220px">
                   <button type="button" class="btn btn-primary btn-sm" id="mig-bsky-plc-sub">Finish transfer</button>
                   <button type="button" class="btn btn-ghost btn-sm" id="mig-bsky-plc-req">Resend code</button>
                 </div>
@@ -1697,6 +1704,46 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
     document.querySelectorAll('[data-copy-text]').forEach(function(btn) {
       btn.addEventListener('click', function() { window.sumiCopy(btn.dataset.copyText, 'Copied.'); });
     });
+
+    var transfer = document.getElementById('soc-transfer');
+    if (transfer) {
+      var transferTimer, transferExpiry, transferRequest;
+      var clearTransfer = function() {
+        transfer.hidden = true;
+        transfer.querySelector('span').textContent = '';
+        transfer.querySelector('button').dataset.copyText = '';
+      };
+      var checkTransfer = async function() {
+        clearTimeout(transferTimer);
+        if (transferRequest) transferRequest.abort();
+        if (document.hidden || !document.getElementById('soc-pds').checked) {
+          clearTransfer();
+          return;
+        }
+        var request = transferRequest = new AbortController();
+        try {
+          var response = await fetch('/api/v1/migrate/bluesky/plc/code', {
+            cache: 'no-store', signal: request.signal
+          });
+          var data = response.ok ? await response.json() : null;
+          if (request.signal.aborted) return;
+          var remaining = data && Date.parse(data.expiresAt) - Date.now();
+          if (data && data.code && remaining > 0) {
+            transfer.querySelector('span').textContent = data.code;
+            transfer.querySelector('button').dataset.copyText = data.code;
+            transfer.hidden = false;
+            clearTimeout(transferExpiry);
+            transferExpiry = setTimeout(clearTransfer, remaining);
+          } else clearTransfer();
+        } catch {
+          if (!request.signal.aborted) clearTransfer();
+        }
+        if (!request.signal.aborted) transferTimer = setTimeout(checkTransfer, 15000);
+      };
+      document.addEventListener('visibilitychange', checkTransfer);
+      document.getElementById('soc-pds').addEventListener('change', checkTransfer);
+      checkTransfer();
+    }
 
     var socMediaEnabled = ${mediaEnabled ? "true" : "false"};
     document.querySelectorAll('[data-migration-storage-setup]').forEach(function(btn) {
@@ -1969,9 +2016,9 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
             : '';
           var summaryTxt = 'Imported ' + lastData.importedRecords + ' records, ' + totalImportedBlobs + ' media files' + followTxt + skipMediaTxt + '. Linked ' + lastData.linkedPosts + ', added ' + lastData.importedPosts + ' posts and ' + lastData.importedReplies + ' replies.' + handleNote;
           if (lastData.plcTokenSent) {
-            msg.textContent = summaryTxt + ' Transfer code sent to your email.';
+            msg.textContent = summaryTxt + ' Transfer code requested.';
             document.getElementById('mig-bsky-step2').style.display = 'block';
-            window.sumiToast('Account imported. Check your email for the transfer code.');
+            window.sumiToast('Account imported. Check your email or your current provider’s settings for the transfer code.');
           } else if (lastData.plcTokenError) {
             msg.textContent = summaryTxt + ' ' + lastData.plcTokenError;
           } else {
@@ -1995,7 +2042,7 @@ export async function handleAdminSocial(c: AppContext): Promise<Response> {
         body: JSON.stringify(body)
       });
       var data = await res.json().catch(function(){ return {}; });
-      msg.textContent = res.ok ? 'Fresh confirmation code sent to your email.' : (data.message || 'Could not send code.');
+      msg.textContent = res.ok ? 'New transfer code requested.' : (data.message || 'Could not send code.');
     });
 
     document.getElementById('mig-bsky-plc-sub').addEventListener('click', async function() {

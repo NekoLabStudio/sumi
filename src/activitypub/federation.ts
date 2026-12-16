@@ -1,14 +1,18 @@
+import { recordDelivery, recordInboxResponse } from "./delivery.js";
 import { absolutizeHtmlUrls } from "../content/safe-html.js";
 import {
   createFederationBuilder,
   getDocumentLoader,
   signRequest,
   type Context,
+  type InboxRequestReport,
+  type RequestContext,
   type Federation,
   type Message,
 } from "@fedify/fedify";
 import {
   Accept,
+  isActor,
   Create,
   Delete,
   Document,
@@ -217,6 +221,286 @@ export async function resolveTargetPostFromUri(
   return null;
 }
 
+async function receiveFollow(ctx: Context<SumiRuntime>, follow: Follow) {
+  const runtime = ctx.data;
+  const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
+  if (!site.features.activitypub) return;
+  const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
+
+  // Verify the Follow actually targets this site's actor
+  const localActor = normalizeActorUriForCompare(ctx.getActorUri(handle).href);
+  const followTarget = follow.objectId ? normalizeActorUriForCompare(follow.objectId.href) : "";
+  if (!followTarget || followTarget !== localActor) return;
+
+  const follower = await follow.getActor(ctx);
+  if (!follower?.id || !follower.inboxId) return;
+  if (!isSafePublicUrl(follower.inboxId.href)) return;
+  const sharedInbox =
+    follower.endpoints?.sharedInbox && isSafePublicUrl(follower.endpoints.sharedInbox.href)
+      ? follower.endpoints.sharedInbox.href
+      : null;
+
+  await saveFollower(runtime.db, {
+    actorUri: follower.id.href,
+    inboxUri: follower.inboxId.href,
+    sharedInboxUri: sharedInbox,
+    handle: follower.preferredUsername?.toString() ?? null,
+    name: follower.name?.toString() ?? null,
+  });
+
+  await ctx.sendActivity(
+    { identifier: handle },
+    follower,
+    new Accept({
+      id: new URL(`${ctx.getActorUri(handle).href}#accept-${crypto.randomUUID()}`),
+      actor: ctx.getActorUri(handle),
+      object: follow,
+    })
+  );
+}
+
+async function receiveUndo(ctx: Context<SumiRuntime>, undo: Undo) {
+  const runtime = ctx.data;
+  const undoActor = undo.actorId?.href;
+  if (!undoActor) return;
+  const obj = await undo.getObject(ctx);
+  if (obj instanceof Follow) {
+    if (obj.actorId && normalizeActorUriForCompare(obj.actorId.href) !== normalizeActorUriForCompare(undoActor)) {
+      return;
+    }
+    await removeFollower(runtime.db, undoActor);
+  }
+}
+
+async function receiveMove(ctx: Context<SumiRuntime>, move: Move) {
+  const actorUri = move.actorId?.href;
+  const objectUri = move.objectId?.href;
+  const targetUri = move.targetId?.href;
+  if (!actorUri || !objectUri || !targetUri) return;
+  await handleIncomingActivityPubMove(ctx.data, {
+    actorUri,
+    objectUri,
+    targetUri,
+    fallbackOrigin: ctx.origin,
+  });
+}
+
+async function receiveCreate(ctx: Context<SumiRuntime>, create: Create, hostedNote?: Note) {
+  const runtime = ctx.data;
+  const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
+  const createActorId = create.actorId;
+  if (!createActorId) return;
+
+  // An embedded note on the verified actor's own origin may differ from
+  // the hosting service's activity origin. Check the exact ID and author
+  // before using it. Notes on the shared host must be fetched separately.
+  const customDomain = create.id && create.id.origin !== createActorId.origin &&
+    create.objectId?.origin === createActorId.origin;
+  const obj = hostedNote ?? await create.getObject(customDomain ? {
+    documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, crossOrigin: "trust"
+  } : ctx);
+  if (!(obj instanceof Note) || !obj.id || (customDomain && obj.id.href !== create.objectId?.href)) return;
+
+  // Prevent cross-origin / forged attribution reply overwrites
+  if (!hostedNote && obj.id.origin !== createActorId.origin) return;
+  if (create.id && create.id.origin !== createActorId.origin &&
+      (obj.attributionIds.length !== 1 || obj.attributionId?.href !== createActorId.href)) return;
+  if (
+    obj.attributionId &&
+    normalizeActorUriForCompare(obj.attributionId.href) !== normalizeActorUriForCompare(createActorId.href)
+  ) {
+    return;
+  }
+
+  const replyTarget = await resolveTargetPostFromUri(runtime, site, obj.replyTargetId);
+  if (!replyTarget) return;
+
+  const actor = await create.getActor(ctx);
+  let authorPhoto: string | null = null;
+  if (actor) {
+    try {
+      const icon = await actor.getIcon({
+        documentLoader: ctx.documentLoader,
+        suppressError: true,
+      });
+      if (icon?.url instanceof URL) {
+        authorPhoto = icon.url.href;
+      } else if (icon?.id instanceof URL) {
+        authorPhoto = icon.id.href;
+      } else if (actor.iconId instanceof URL) {
+        authorPhoto = actor.iconId.href;
+      }
+    } catch {
+      authorPhoto = actor.iconId instanceof URL ? actor.iconId.href : null;
+    }
+  }
+  const publishedAt = obj.published ? obj.published.toString() : null;
+  const rawHtml = obj.content?.toString() ?? "";
+  const sourceUrl =
+    !hostedNote && obj.url instanceof URL && obj.url.origin === createActorId.origin ? obj.url.href : obj.id.href;
+  const authorUrl =
+    !hostedNote && actor?.url instanceof URL && actor.url.origin === createActorId.origin
+      ? actor.url.href
+      : createActorId.href;
+  await upsertWebmention(runtime.db, {
+    postId: replyTarget.postId,
+    targetUrl: replyTarget.targetUrl,
+    sourceUrl,
+    remoteObjectUri: obj.id.href,
+    parentSourceUrl: replyTarget.parentSourceUrl,
+    sourceProvider: "activitypub",
+    kind: "reply",
+    authorName: actor?.name?.toString() ?? actor?.preferredUsername?.toString() ?? null,
+    authorUrl,
+    authorPhoto,
+    contentText: htmlToPlainText(rawHtml).slice(0, 600) || null,
+    contentHtml: rawHtml || null,
+    publishedAt,
+    status: "approved",
+  });
+}
+
+async function receiveDelete(ctx: Context<SumiRuntime>, del: Delete) {
+  const runtime = ctx.data;
+  const actorId = del.actorId?.href;
+  const objectId = del.objectId?.href;
+  if (!actorId || !objectId) return;
+  let actorUrlObj: URL;
+  let objectUrlObj: URL;
+  try {
+    actorUrlObj = new URL(actorId);
+    objectUrlObj = new URL(objectId);
+  } catch {
+    return;
+  }
+  if (actorUrlObj.origin !== objectUrlObj.origin) return;
+
+  // Require that the deleting actor owns the stored reply (prevents same-instance cross-user deletion)
+  const authorCandidates = new Set<string>([
+    actorId,
+    normalizeActorUriForCompare(actorId),
+  ]);
+  const usersMatch = /^\/users\/([^/]+)\/?$/.exec(actorUrlObj.pathname);
+  if (usersMatch) {
+    authorCandidates.add(`${actorUrlObj.origin}/@${usersMatch[1]}`);
+  }
+  let actorUsername: string | null = null;
+  try {
+    const actor = await del.getActor(ctx);
+    if (actor?.url instanceof URL && actor.url.origin === actorUrlObj.origin) {
+      authorCandidates.add(actor.url.href);
+      authorCandidates.add(normalizeActorUriForCompare(actor.url.href));
+    }
+    const username = actor?.preferredUsername?.toString()?.trim();
+    if (username) {
+      actorUsername = username;
+      authorCandidates.add(`${actorUrlObj.origin}/@${username}`);
+    }
+  } catch {
+    // Proceed with actorId-derived candidates
+  }
+
+  const sourceCandidateSet = new Set<string>(activityPubUrlCandidates(objectId));
+  // Mastodon 4.4+ sends Delete for `/ap/users/<numericId>/statuses/<statusId>`,
+  // while pre-migration rows stored only the HTML `source_url` (`/@<username>/<statusId>`).
+  const apStatusMatch = /^\/(?:ap\/)?users\/[^/]+\/statuses\/([^/]+)\/?$/.exec(objectUrlObj.pathname);
+  if (apStatusMatch && actorUsername) {
+    const statusId = apStatusMatch[1]!;
+    sourceCandidateSet.add(`${objectUrlObj.origin}/@${actorUsername}/${statusId}`);
+    sourceCandidateSet.add(`${objectUrlObj.origin}/users/${actorUsername}/statuses/${statusId}`);
+  }
+  const sourceCandidates = Array.from(sourceCandidateSet);
+  const authorList = Array.from(authorCandidates);
+  const sourcePlaceholders = sourceCandidates.map(() => "?").join(", ");
+  const authorPlaceholders = authorList.map(() => "?").join(", ");
+  await runtime.db.execute(
+    `DELETE FROM webmentions
+     WHERE (source_url IN (${sourcePlaceholders}) OR remote_object_uri IN (${sourcePlaceholders}))
+       AND author_url IN (${authorPlaceholders})`,
+    [...sourceCandidates, ...sourceCandidates, ...authorList]
+  );
+}
+
+interface InboxState {
+  rejection?: { ctx: RequestContext<SumiRuntime>; report: InboxRequestReport };
+}
+type InboxRuntime = SumiRuntime & { inboxState?: InboxState };
+
+// Some hosted accounts have their own domain but issue activity IDs on the
+// service hosting their inbox. Never treat the service as the account owner.
+async function receiveHostedActivity(ctx: RequestContext<SumiRuntime>, report: InboxRequestReport) {
+  const { activity, authentication } = report;
+  if (authentication.status !== "rejected" || authentication.reason.type !== "verificationFailed" ||
+      !activity?.id || !activity.actorId || activity.actorIds.length !== 1 ||
+      activity.id.origin === activity.actorId.origin || activity.id.protocol !== "https:" ||
+      activity.actorId.protocol !== "https:" || !isSafePublicUrl(activity.id.href) ||
+      !isSafePublicUrl(activity.actorId.href)) return false;
+  const actor = activity.actorId;
+  const id = activity.id;
+  if (id.href.length > 2048 || actor.href.length > 2048) return false;
+  const signed = report.attempts.some(a => a.mechanism === "http" && a.status === "verified" &&
+    a.subject.pointer === "" && a.signatures.some(({ key }) => key.type === "cryptographicKey" &&
+      key.id?.origin === actor.origin && key.ownerId?.href === actor.href));
+  if (!signed) return false;
+
+  const db = ctx.data.db;
+  if (activity instanceof Accept || activity instanceof Reject) {
+    const request = activity.objectId?.href;
+    if (!request?.includes("#follow-") || activity.objectIds.length !== 1) return false;
+    const row = await getFollowingByTarget(db, "activitypub", actor.href);
+    if (!row?.inboxUri || row.activityId !== request || new URL(row.inboxUri).origin !== id.origin) return false;
+    const status = activity instanceof Accept ? "accepted" : "rejected";
+    if (row.status === status) return true;
+    const result = await db.execute(
+      `UPDATE following SET status = ?, updated_at = ? WHERE id = ? AND kind = 'activitypub'
+         AND status = 'pending' AND target_id = ? AND activity_id = ? AND inbox_uri = ?`,
+      [status, new Date().toISOString(), row.id, actor.href, request, row.inboxUri]
+    );
+    return result.changes === 1;
+  }
+
+  if (!(activity instanceof Follow || activity instanceof Undo || activity instanceof Move ||
+        activity instanceof Create || activity instanceof Delete)) return false;
+  // Only use an actor reference. An inline profile could invent its own inbox.
+  const payload = report.payload.status === "parsed" ? report.payload.value : null;
+  if (!payload || typeof payload !== "object" || !("actor" in payload) || payload.actor !== actor.href) return false;
+  const profile = await ctx.lookupObject(actor);
+  if (!profile) throw new Error("Hosted actor lookup failed");
+  if (!isActor(profile) || profile.id?.href !== actor.href || profile.inboxId?.origin !== id.origin) return false;
+  const kv = new SqliteKvStore(db);
+  const key = ["hosted-activity", actor.href, id.href] as const;
+  if (!await kv.cas(key, undefined, true, { ttl: Temporal.Duration.from({ days: 7 }) })) return true;
+  try {
+    if (activity instanceof Follow) await receiveFollow(ctx, activity);
+    else if (activity instanceof Undo) await receiveUndo(ctx, activity);
+    else if (activity instanceof Move) await receiveMove(ctx, activity);
+    else if (activity instanceof Create) {
+      const object = activity.objectId;
+      if (object?.origin === actor.origin) await receiveCreate(ctx, activity);
+      else if (object?.origin === id.origin) {
+        // Fetch the host's authoritative note instead of trusting an inline
+        // claim to another tenant's URL on a shared service.
+        const note = await ctx.lookupObject(object);
+        if (!note) throw new Error("Hosted reply lookup failed");
+        if (note instanceof Note && note.id?.href === object.href &&
+            note.attributionIds.length === 1 && note.attributionId?.href === actor.href) {
+          await receiveCreate(ctx, activity, note);
+        }
+      }
+    } else if (activity instanceof Delete) {
+      if (activity.objectId?.origin === actor.origin) await receiveDelete(ctx, activity);
+      else if (activity.objectId?.origin === id.origin) {
+        await db.execute("DELETE FROM webmentions WHERE source_provider = 'activitypub' AND remote_object_uri = ? AND author_url = ?",
+          [activity.objectId.href, actor.href]);
+      }
+    }
+    return true;
+  } catch (error) {
+    await kv.delete(key);
+    throw error;
+  }
+}
+
 function createSharedBuilder() {
   const builder = createFederationBuilder<SumiRuntime>();
 
@@ -370,6 +654,12 @@ function createSharedBuilder() {
 
   builder
     .setInboxListeners("/users/{identifier}/inbox", "/inbox")
+    .onRequestFinished(async (ctx, report) => {
+      const state = (ctx.data as InboxRuntime).inboxState;
+      if (state && report.outcome.type === "response" && report.outcome.status === 401) {
+        state.rejection = { ctx, report };
+      } else await recordInboxResponse(ctx.data.db, report);
+    })
     .setSharedKeyDispatcher(async (ctx) => {
       const runtime = ctx.data;
       const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
@@ -377,55 +667,8 @@ function createSharedBuilder() {
       const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
       return { identifier: handle };
     })
-    .on(Follow, async (ctx, follow) => {
-      const runtime = ctx.data;
-      const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
-      if (!site.features.activitypub) return;
-      const handle = (site.activitypubConfig.handle || "owner").toLowerCase();
-
-      // Verify the Follow actually targets this site's actor
-      const localActor = normalizeActorUriForCompare(ctx.getActorUri(handle).href);
-      const followTarget = follow.objectId ? normalizeActorUriForCompare(follow.objectId.href) : "";
-      if (!followTarget || followTarget !== localActor) return;
-
-      const follower = await follow.getActor(ctx);
-      if (!follower?.id || !follower.inboxId) return;
-      if (!isSafePublicUrl(follower.inboxId.href)) return;
-      const sharedInbox =
-        follower.endpoints?.sharedInbox && isSafePublicUrl(follower.endpoints.sharedInbox.href)
-          ? follower.endpoints.sharedInbox.href
-          : null;
-
-      await saveFollower(runtime.db, {
-        actorUri: follower.id.href,
-        inboxUri: follower.inboxId.href,
-        sharedInboxUri: sharedInbox,
-        handle: follower.preferredUsername?.toString() ?? null,
-        name: follower.name?.toString() ?? null,
-      });
-
-      await ctx.sendActivity(
-        { identifier: handle },
-        follower,
-        new Accept({
-          id: new URL(`${ctx.getActorUri(handle).href}#accept-${crypto.randomUUID()}`),
-          actor: ctx.getActorUri(handle),
-          object: follow,
-        })
-      );
-    })
-    .on(Undo, async (ctx, undo) => {
-      const runtime = ctx.data;
-      const undoActor = undo.actorId?.href;
-      if (!undoActor) return;
-      const obj = await undo.getObject(ctx);
-      if (obj instanceof Follow) {
-        if (obj.actorId && normalizeActorUriForCompare(obj.actorId.href) !== normalizeActorUriForCompare(undoActor)) {
-          return;
-        }
-        await removeFollower(runtime.db, undoActor);
-      }
-    })
+    .on(Follow, receiveFollow)
+    .on(Undo, receiveUndo)
     // An explicit Follow ID from a prior attempt must not update a newer
     // request. Fall back to the actor for peers that omit the Follow ID.
     .on(Accept, async (ctx, accept) => {
@@ -435,7 +678,11 @@ function createSharedBuilder() {
       const objId = accept.objectId?.href;
       if (objId) {
         const updated = await updateFollowingStatusByActivityId(runtime.db, objId, "accepted", actorId);
-        if (updated || objId.includes("#follow-")) return;
+        if (updated) return;
+        if (objId.includes("#follow-")) {
+          await recordDelivery(runtime.db, objId, "unmatched", undefined, undefined, actorId);
+          return;
+        }
       }
       await updateFollowingStatus(runtime.db, "activitypub", actorId, "accepted");
     })
@@ -446,147 +693,17 @@ function createSharedBuilder() {
       const objId = reject.objectId?.href;
       if (objId) {
         const updated = await updateFollowingStatusByActivityId(runtime.db, objId, "rejected", actorId);
-        if (updated || objId.includes("#follow-")) return;
+        if (updated) return;
+        if (objId.includes("#follow-")) {
+          await recordDelivery(runtime.db, objId, "unmatched", undefined, undefined, actorId);
+          return;
+        }
       }
       await updateFollowingStatus(runtime.db, "activitypub", actorId, "rejected");
     })
-    .on(Move, async (ctx, move) => {
-      const actorUri = move.actorId?.href;
-      const objectUri = move.objectId?.href;
-      const targetUri = move.targetId?.href;
-      if (!actorUri || !objectUri || !targetUri) return;
-      await handleIncomingActivityPubMove(ctx.data, {
-        actorUri,
-        objectUri,
-        targetUri,
-        fallbackOrigin: ctx.origin,
-      });
-    })
-    .on(Create, async (ctx, create) => {
-      const runtime = ctx.data;
-      const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? ctx.origin);
-      const createActorId = create.actorId;
-      if (!createActorId) return;
-
-      const obj = await create.getObject(ctx);
-      if (!(obj instanceof Note) || !obj.id) return;
-
-      // Prevent cross-origin / forged attribution reply overwrites
-      if (obj.id.origin !== createActorId.origin) return;
-      if (
-        obj.attributionId &&
-        normalizeActorUriForCompare(obj.attributionId.href) !== normalizeActorUriForCompare(createActorId.href)
-      ) {
-        return;
-      }
-
-      const replyTarget = await resolveTargetPostFromUri(runtime, site, obj.replyTargetId);
-      if (!replyTarget) return;
-
-      const actor = await create.getActor(ctx);
-      let authorPhoto: string | null = null;
-      if (actor) {
-        try {
-          const icon = await actor.getIcon({
-            documentLoader: ctx.documentLoader,
-            suppressError: true,
-          });
-          if (icon?.url instanceof URL) {
-            authorPhoto = icon.url.href;
-          } else if (icon?.id instanceof URL) {
-            authorPhoto = icon.id.href;
-          } else if (actor.iconId instanceof URL) {
-            authorPhoto = actor.iconId.href;
-          }
-        } catch {
-          authorPhoto = actor.iconId instanceof URL ? actor.iconId.href : null;
-        }
-      }
-      const publishedAt = obj.published ? obj.published.toString() : null;
-      const rawHtml = obj.content?.toString() ?? "";
-      const sourceUrl =
-        obj.url instanceof URL && obj.url.origin === createActorId.origin ? obj.url.href : obj.id.href;
-      const authorUrl =
-        actor?.url instanceof URL && actor.url.origin === createActorId.origin
-          ? actor.url.href
-          : createActorId.href;
-      await upsertWebmention(runtime.db, {
-        postId: replyTarget.postId,
-        targetUrl: replyTarget.targetUrl,
-        sourceUrl,
-        remoteObjectUri: obj.id.href,
-        parentSourceUrl: replyTarget.parentSourceUrl,
-        sourceProvider: "activitypub",
-        kind: "reply",
-        authorName: actor?.name?.toString() ?? actor?.preferredUsername?.toString() ?? null,
-        authorUrl,
-        authorPhoto,
-        contentText: htmlToPlainText(rawHtml).slice(0, 600) || null,
-        contentHtml: rawHtml || null,
-        publishedAt,
-        status: "approved",
-      });
-    })
-    .on(Delete, async (ctx, del) => {
-      const runtime = ctx.data;
-      const actorId = del.actorId?.href;
-      const objectId = del.objectId?.href;
-      if (!actorId || !objectId) return;
-      let actorUrlObj: URL;
-      let objectUrlObj: URL;
-      try {
-        actorUrlObj = new URL(actorId);
-        objectUrlObj = new URL(objectId);
-      } catch {
-        return;
-      }
-      if (actorUrlObj.origin !== objectUrlObj.origin) return;
-
-      // Require that the deleting actor owns the stored reply (prevents same-instance cross-user deletion)
-      const authorCandidates = new Set<string>([
-        actorId,
-        normalizeActorUriForCompare(actorId),
-      ]);
-      const usersMatch = /^\/users\/([^/]+)\/?$/.exec(actorUrlObj.pathname);
-      if (usersMatch) {
-        authorCandidates.add(`${actorUrlObj.origin}/@${usersMatch[1]}`);
-      }
-      let actorUsername: string | null = null;
-      try {
-        const actor = await del.getActor(ctx);
-        if (actor?.url instanceof URL && actor.url.origin === actorUrlObj.origin) {
-          authorCandidates.add(actor.url.href);
-          authorCandidates.add(normalizeActorUriForCompare(actor.url.href));
-        }
-        const username = actor?.preferredUsername?.toString()?.trim();
-        if (username) {
-          actorUsername = username;
-          authorCandidates.add(`${actorUrlObj.origin}/@${username}`);
-        }
-      } catch {
-        // Proceed with actorId-derived candidates
-      }
-
-      const sourceCandidateSet = new Set<string>(activityPubUrlCandidates(objectId));
-      // Mastodon 4.4+ sends Delete for `/ap/users/<numericId>/statuses/<statusId>`,
-      // while pre-migration rows stored only the HTML `source_url` (`/@<username>/<statusId>`).
-      const apStatusMatch = /^\/(?:ap\/)?users\/[^/]+\/statuses\/([^/]+)\/?$/.exec(objectUrlObj.pathname);
-      if (apStatusMatch && actorUsername) {
-        const statusId = apStatusMatch[1]!;
-        sourceCandidateSet.add(`${objectUrlObj.origin}/@${actorUsername}/${statusId}`);
-        sourceCandidateSet.add(`${objectUrlObj.origin}/users/${actorUsername}/statuses/${statusId}`);
-      }
-      const sourceCandidates = Array.from(sourceCandidateSet);
-      const authorList = Array.from(authorCandidates);
-      const sourcePlaceholders = sourceCandidates.map(() => "?").join(", ");
-      const authorPlaceholders = authorList.map(() => "?").join(", ");
-      await runtime.db.execute(
-        `DELETE FROM webmentions
-         WHERE (source_url IN (${sourcePlaceholders}) OR remote_object_uri IN (${sourcePlaceholders}))
-           AND author_url IN (${authorPlaceholders})`,
-        [...sourceCandidates, ...sourceCandidates, ...authorList]
-      );
-    });
+    .on(Move, receiveMove)
+    .on(Create, (ctx, activity) => receiveCreate(ctx, activity))
+    .on(Delete, receiveDelete);
 
   builder.setNodeInfoDispatcher("/nodeinfo/2.1", async (ctx) => {
     const runtime = ctx.data;
@@ -615,7 +732,8 @@ const SHARED_BUILDER = createSharedBuilder();
 export async function buildFederationForSite(
   runtime: SumiRuntime,
   site: SiteSettings,
-  fallbackOrigin: string
+  fallbackOrigin: string,
+  delivery?: { id?: string; failed: boolean; retry: boolean }
 ): Promise<Federation<SumiRuntime>> {
   const webOrigin = (site.url || fallbackOrigin).replace(/\/+$/, "");
   const handleHost = resolveActivityPubHandleDomain(site, fallbackOrigin, { includePort: true }) || new URL(fallbackOrigin).host;
@@ -677,7 +795,14 @@ export async function buildFederationForSite(
 
   return SHARED_BUILDER.build({
     kv: new SqliteKvStore(runtime.db),
-    queue: new SqliteAlarmQueue(runtime.db, runtime.alarms),
+    queue: new SqliteAlarmQueue(runtime.db, runtime.alarms, () => {
+      if (delivery) delivery.retry = true;
+    }),
+    onOutboxError: async (error, activity) => {
+      if (delivery) delivery.failed = true;
+      const code = "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : undefined;
+      await recordDelivery(runtime.db, delivery?.id ?? activity?.id?.href, "failed", code);
+    },
     origin: {
       webOrigin,
       handleHost,
@@ -858,8 +983,26 @@ export function registerActivityPubHooks(): void {
     if (!message) return;
     const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? "");
     if (!site.url) return;
-    const federation = await buildFederationForSite(runtime, site, site.url);
-    await federation.processQueuedTask(runtime, message);
+    const id = message.type === "outbox" || message.type === "fanout" ? message.activityId : undefined;
+    const delivery = { id, failed: false, retry: false };
+    const federation = await buildFederationForSite(runtime, site, site.url, delivery);
+    if (message.type === "outbox" && id?.includes("#follow-")) {
+      federation.setOutboxPermanentFailureHandler(async (_, failure) => {
+        delivery.failed = true;
+        if (failure.reason === "circuit-breaker-ttl") await recordDelivery(runtime.db, id, "expired");
+      });
+      await recordDelivery(runtime.db, id, "sending");
+    }
+    try {
+      await federation.processQueuedTask(runtime, message);
+    } catch (error) {
+      await recordDelivery(runtime.db, id, "failed");
+      throw error;
+    }
+    // Fedify also resolves on failure and when the circuit breaker defers a send.
+    if (message.type === "outbox" && !delivery.failed && !delivery.retry) {
+      await recordDelivery(runtime.db, id, "sent");
+    }
   });
 }
 
@@ -872,12 +1015,29 @@ export async function handleActivityPubRequest(c: AppContext): Promise<Response>
   }
 
   const federation = await buildFederationForSite(runtime, site, reqUrl.origin);
-  return federation.fetch(c.req.raw, {
-    contextData: runtime,
+  const inboxState: InboxState = {};
+  const contextData: InboxRuntime = c.req.method === "POST" ? { ...runtime, inboxState } : runtime;
+  const response = await federation.fetch(c.req.raw, {
+    contextData,
     onNotFound: async () => c.notFound(),
     onNotAcceptable: async () =>
       new Response("Not Acceptable", { status: 406, headers: { "content-type": "text/plain" } }),
   });
+  const failure = inboxState.rejection;
+  if (failure && response.status === 401) {
+    // Fail closed if Fedify changes its rejection semantics. Never reinterpret
+    // another type of authentication failure as a hosting mismatch.
+    if (await response.clone().text() === "The activity and its actors do not have the same origin.") {
+      try {
+        if (await receiveHostedActivity(failure.ctx, failure.report)) return new Response(null, { status: 202 });
+      } catch {
+        // A temporary lookup or storage failure should allow the sender to retry.
+        return new Response(null, { status: 503 });
+      }
+    }
+    await recordInboxResponse(runtime.db, failure.report);
+  }
+  return response;
 }
 
 export function isValidActivityPubHandle(raw: string): boolean {

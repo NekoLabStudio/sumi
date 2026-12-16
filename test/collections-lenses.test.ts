@@ -86,7 +86,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        title: "Telecaster",
+        title: "Electric Guitar",
         fields: { category: "Guitars", price: "£999", url: "https://example.com/guitar" },
         markdown: "Butterscotch blonde.",
       }),
@@ -113,7 +113,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     // 4. Unlisted page renders noindex and Reserve button
     const wishHtml = await (await h.request("/wishlist/")).text();
     expect(wishHtml).toContain('name="robots" content="noindex, nofollow"');
-    expect(wishHtml).toContain("Telecaster");
+    expect(wishHtml).toContain("Electric Guitar");
     expect(wishHtml).toContain('<h2 class="group-heading">Guitars</h2>');
     expect(wishHtml).not.toContain("Category: Guitars");
     expect(wishHtml).toContain("Price: £999");
@@ -150,7 +150,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     const r1Res = await h.request("/_sumi/collections/wishlist/reservations", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ slug: item1.slug, name: "Secret Santa", email: "santa@north.pole" }),
+      body: JSON.stringify({ slug: item1.slug, name: "Sample Guest", email: "guest@example.org" }),
     });
     expect(r1Res.status).toBe(201);
     const r1 = (await r1Res.json()) as { id: string; cancelToken: string };
@@ -164,7 +164,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     const status = await check.text();
     expect(JSON.parse(status).matches).toEqual([null, item1.slug]);
     expect(status).not.toContain(r1.cancelToken);
-    expect(status).not.toContain("Secret Santa");
+    expect(status).not.toContain("Sample Guest");
 
     // Second reservation on single-quantity item fails with 409
     const r1Dup = await h.request("/_sumi/collections/wishlist/reservations", {
@@ -253,10 +253,10 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
       method: "PATCH",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        url: "https://ivonunes.uk",
+        url: "https://writer.example.org",
         features: { activitypub: true, atprotoPds: true },
-        activitypubConfig: { handle: "ivo" },
-        pdsConfig: { did: "did:web:ivonunes.uk", handle: "ivonunes.uk" },
+        activitypubConfig: { handle: "writer" },
+        pdsConfig: { did: "did:web:writer.example.org", handle: "writer.example.org" },
       }),
     });
 
@@ -300,7 +300,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
 
     // PDS repo has zero app.bsky.graph.follow records
     const pdsBefore = (await (
-      await h.request("/xrpc/com.atproto.repo.listRecords?repo=did:web:ivonunes.uk&collection=app.bsky.graph.follow")
+      await h.request("/xrpc/com.atproto.repo.listRecords?repo=did:web:writer.example.org&collection=app.bsky.graph.follow")
     ).json()) as { records: unknown[] };
     expect(pdsBefore.records).toHaveLength(0);
 
@@ -318,7 +318,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     const allAfterPromote = (await (
       await h.request("/api/v1/following", { headers: { authorization: `Bearer ${token}` } })
     ).json()) as { items: Array<{ kind: string; role: string }> };
-    expect(allAfterPromote.items.map((i) => i.kind).sort()).toEqual(["activitypub", "atproto"]);
+    expect(allAfterPromote.items.map((i) => i.kind).sort()).toEqual(["activitypub", "atproto", "rss"]);
 
     // 3. Demote back to lens_only -> undoes AP & ATProto follows cleanly
     const demoteRes = await h.request("/api/v1/following", {
@@ -330,10 +330,11 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
         role: "lens_only",
       }),
     });
-    expect(demoteRes.status).toBe(201);
+    expect(demoteRes.status).toBe(200);
+    expect(await h.queryDb("SELECT kind, role FROM following")).toEqual([{ kind: "rss", role: "lens_only" }]);
 
     const pdsAfter = (await (
-      await h.request("/xrpc/com.atproto.repo.listRecords?repo=did:web:ivonunes.uk&collection=app.bsky.graph.follow")
+      await h.request("/xrpc/com.atproto.repo.listRecords?repo=did:web:writer.example.org&collection=app.bsky.graph.follow")
     ).json()) as { records: unknown[] };
     expect(pdsAfter.records).toHaveLength(0);
 
@@ -581,7 +582,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
         slug: "older-ep",
         title: "Older EP",
         status: "published",
-        fields: { release_date: "2025-05-01", bandcamp: "https://bandcamp.com/older" },
+        fields: { release_date: "2025-05-01", bandcamp: "https://music.example.org/older" },
       }),
     });
     await h.request("/api/v1/collections/releases/items", {
@@ -591,7 +592,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
         slug: "newer-single",
         title: "Newer Single",
         status: "published",
-        fields: { release_date: "2026-10-15", bandcamp: "https://bandcamp.com/newer" },
+        fields: { release_date: "2026-10-15", bandcamp: "https://music.example.org/newer" },
       }),
     });
     await h.request("/api/v1/collections/releases/items", {
@@ -648,8 +649,8 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     });
 
     const homeHtml = await (await h.request("/")).text();
-    expect(homeHtml).toContain("Newer Single|https://bandcamp.com/newer");
-    expect(homeHtml).toContain("Older EP|https://bandcamp.com/older");
+    expect(homeHtml).toContain("Newer Single|https://music.example.org/newer");
+    expect(homeHtml).toContain("Older EP|https://music.example.org/older");
     expect(homeHtml.indexOf("Newer Single")).toBeLessThan(homeHtml.indexOf("Older EP"));
     expect(homeHtml).not.toContain("Unreleased Demo");
     expect(homeHtml).not.toContain("secret_list");
@@ -735,9 +736,9 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
-        slug: "bleed-a-little",
-        title: "Bleed a Little",
-        fields: { release_date: "2026-09-18", producer: "Salford Sound" },
+        slug: "example-track",
+        title: "Example Track",
+        fields: { release_date: "2026-09-18", producer: "Example Studio" },
       }),
     });
     await h.request("/api/v1/collections/releases", {
@@ -806,7 +807,7 @@ describe("Phase 0: IndieAuth sumi_api, Collections, Wishlist Reservations and Le
     expect(byKey.bandcamp?.type).toBe("url");
     expect(byKey.vinyl?.type).toBe("url");
     expect(reconciled.items).toHaveLength(1);
-    expect(reconciled.items[0]?.slug).toBe("bleed-a-little");
+    expect(reconciled.items[0]?.slug).toBe("example-track");
 
     // 5. Deactivating the theme leaves the collection and its items intact
     await h.request("/api/v1/site", {

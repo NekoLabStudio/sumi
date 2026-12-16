@@ -31,11 +31,11 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
       const body = typeof init?.body === "string" ? init.body : undefined;
       calls.push({ url, method: init?.method ?? "GET", body });
 
-      if (url === "https://mastodon.social/api/v1/statuses") {
-        return Response.json({ id: "m1", url: "https://mastodon.social/@ivo/m1" });
+      if (url === "https://social.example.org/api/v1/statuses") {
+        return Response.json({ id: "m1", url: "https://social.example.org/@writer/m1" });
       }
       if (url === "https://bsky.social/xrpc/com.atproto.server.createSession") {
-        return Response.json({ did: "did:plc:abc", handle: "ivo.uk", accessJwt: "jwt-1" });
+        return Response.json({ did: "did:plc:abc", handle: "writer.example.net", accessJwt: "jwt-1" });
       }
       if (url === "https://bsky.social/xrpc/com.atproto.repo.putRecord") {
         return Response.json({ uri: "at://did:plc:abc/app.bsky.feed.post/rkey1", cid: "bafy1" });
@@ -47,7 +47,7 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
             data: {
               account: {
                 organizations: [
-                  { channels: [{ id: "ch_x_1", service: "twitter", name: "ivonunes" }] },
+                  { channels: [{ id: "ch_x_1", service: "twitter", name: "samplewriter" }] },
                 ],
               },
             },
@@ -56,7 +56,7 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
         return Response.json({
           data: {
             createPost: {
-              post: { id: "buf1", externalLink: "https://x.com/ivonunes/status/123" },
+              post: { id: "buf1", externalLink: "https://x.com/samplewriter/status/123" },
             },
           },
         });
@@ -70,10 +70,10 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
       body: JSON.stringify({
         features: { syndication: true },
         syndicationConfig: {
-          targets: ["mastodon", "bluesky", "buffer:x@ivonunes"],
+          targets: ["mastodon", "bluesky", "buffer:x@samplewriter"],
           settings: {
-            mastodon_instance: "https://mastodon.social",
-            bluesky_handle: "ivo.uk",
+            mastodon_instance: "https://social.example.org",
+            bluesky_handle: "writer.example.net",
           },
         },
       }),
@@ -97,7 +97,7 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
 
     const expectedText = `A Long Essay\n\nhttps://example.test${created.urlPath}`;
 
-    const mastoCall = calls.find((c) => c.url === "https://mastodon.social/api/v1/statuses");
+    const mastoCall = calls.find((c) => c.url === "https://social.example.org/api/v1/statuses");
     expect(JSON.parse(mastoCall!.body!).status).toBe(expectedText);
 
     const bskyCall = calls.find((c) => c.url === "https://bsky.social/xrpc/com.atproto.repo.putRecord");
@@ -114,7 +114,7 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
     expect(bufferVars.schedulingType).toBe("automaticPublishing");
 
     calls.length = 0;
-    const caption = "📍 Tokyo, Japan\n📷 Nikon F2\n🔭 Nikkor-HC 50mm f/2\n🎞️ Kodak Portra 400";
+    const caption = "📍 Port, Coast\n📷 Film camera\n🔭 Prime 35mm f/2\n🎞️ Colour film 200";
     const note = await h.request("/api/v1/posts", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -132,9 +132,9 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
       headers: { authorization: `Bearer ${token}` },
     });
     const postData = (await postGet.json()) as { syndication: Record<string, { status: string; url?: string }> };
-    expect(postData.syndication.mastodon?.url).toBe("https://mastodon.social/@ivo/m1");
-    expect(postData.syndication.bluesky?.url).toBe("https://bsky.app/profile/ivo.uk/post/rkey1");
-    expect(postData.syndication["buffer:x@ivonunes"]?.url).toBe("https://x.com/ivonunes/status/123");
+    expect(postData.syndication.mastodon?.url).toBe("https://social.example.org/@writer/m1");
+    expect(postData.syndication.bluesky?.url).toBe("https://bsky.app/profile/writer.example.net/post/rkey1");
+    expect(postData.syndication["buffer:x@samplewriter"]?.url).toBe("https://x.com/samplewriter/status/123");
   });
 
   it("fills in a Buffer cross-post's link once Buffer has sent it, and records Buffer's failures", async () => {
@@ -153,7 +153,7 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
       };
       if (parsed.query.includes("query Channels")) {
         return Response.json({
-          data: { account: { organizations: [{ channels: [{ id: "ch_x_1", service: "twitter", name: "ivonunes" }] }] } },
+          data: { account: { organizations: [{ channels: [{ id: "ch_x_1", service: "twitter", name: "samplewriter" }] }] } },
         });
       }
       if (parsed.query.includes("query Post(")) {
@@ -196,11 +196,11 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
     expect(waiting.failedJobs).toBe(0);
     expect((await syndicationOf(sentId))?.url).toBeUndefined();
 
-    states.buf_sent = { status: "sent", externalLink: "https://x.com/ivonunes/status/777" };
+    states.buf_sent = { status: "sent", externalLink: "https://x.com/samplewriter/status/777" };
     states.buf_failed = { status: "error", error: { message: "X rejected the post." } };
     await h.runScheduled(new Date(Date.now() + 60 * 60_000).toISOString());
 
-    expect(await syndicationOf(sentId)).toMatchObject({ status: "published", url: "https://x.com/ivonunes/status/777" });
+    expect(await syndicationOf(sentId)).toMatchObject({ status: "published", url: "https://x.com/samplewriter/status/777" });
     expect(await syndicationOf(failedId)).toMatchObject({ status: "failed", error: "X rejected the post." });
     const pending = await h.queryDb<{ n: number }>(
       "SELECT COUNT(*) AS n FROM jobs WHERE type = 'syndicate:buffer-link' AND status = 'pending'"
@@ -229,8 +229,8 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
                 organizations: [
                   {
                     channels: [
-                      { id: "ch_ig", service: "instagram", name: "ivo" },
-                      { id: "ch_yt", service: "youtube", name: "ivo" },
+                      { id: "ch_ig", service: "instagram", name: "writer" },
+                      { id: "ch_yt", service: "youtube", name: "writer" },
                     ],
                   },
                 ],
@@ -520,27 +520,27 @@ describe("Cross-posting reliability", () => {
     let mediaChecks = 0;
     await h.setMockFetch(async (input, init) => {
       const url = urlOf(input);
-      if (url === "https://mastodon.social/api/v2/media") {
+      if (url === "https://social.example.org/api/v2/media") {
         const form = init?.body as FormData;
         uploads.push({ description: form.get("description") as string | null });
         return Response.json({ id: "m1", url: null }, { status: 202 });
       }
-      if (url === "https://mastodon.social/api/v1/media/m1") {
+      if (url === "https://social.example.org/api/v1/media/m1") {
         mediaChecks += 1;
         return mediaChecks < 2
           ? Response.json({ id: "m1", url: null }, { status: 206 })
-          : Response.json({ id: "m1", url: "https://files.mastodon.social/m1.mp4" });
+          : Response.json({ id: "m1", url: "https://files.social.example.org/m1.mp4" });
       }
-      if (url === "https://mastodon.social/api/v1/statuses") {
+      if (url === "https://social.example.org/api/v1/statuses") {
         statusRequests.push({
           key: new Headers(init?.headers).get("idempotency-key"),
           body: JSON.parse(String(init?.body)) as Record<string, unknown>,
         });
-        return Response.json({ id: "s1", url: "https://mastodon.social/@me/s1" });
+        return Response.json({ id: "s1", url: "https://social.example.org/@me/s1" });
       }
       return new Response("fake-bytes", { headers: { "content-type": "video/mp4" } });
     });
-    await enableTargets(["mastodon"], { mastodon_instance: "https://mastodon.social" });
+    await enableTargets(["mastodon"], { mastodon_instance: "https://social.example.org" });
 
     const post = await createPost({
       markdown: "Clip and frames.",
@@ -562,12 +562,12 @@ describe("Cross-posting reliability", () => {
   it("never links to a share address that isn't a web page", async () => {
     await h.setSecret("MASTODON_ACCESS_TOKEN", "masto-tok");
     await h.setMockFetch(async (input) => {
-      if (urlOf(input) === "https://mastodon.social/api/v1/statuses") {
+      if (urlOf(input) === "https://social.example.org/api/v1/statuses") {
         return Response.json({ id: "s1", url: "javascript:alert(document.cookie)" });
       }
       return new Response("Not Found", { status: 404 });
     });
-    await enableTargets(["mastodon"], { mastodon_instance: "https://mastodon.social" });
+    await enableTargets(["mastodon"], { mastodon_instance: "https://social.example.org" });
     const post = await createPost({ markdown: "Hello." });
     await h.runScheduled();
 
@@ -586,18 +586,18 @@ describe("Cross-posting reliability", () => {
     let statuses = 0;
     await h.setMockFetch(async (input) => {
       const url = urlOf(input);
-      if (url.startsWith("https://mastodon.social/api/v2/search")) {
+      if (url.startsWith("https://social.example.org/api/v2/search")) {
         return searchAllowed ? Response.json({ statuses: [{ id: "parent-1" }] }) : new Response("Forbidden", { status: 403 });
       }
-      if (url === "https://mastodon.social/api/v1/statuses") {
+      if (url === "https://social.example.org/api/v1/statuses") {
         statuses += 1;
-        return Response.json({ id: "r1", url: "https://mastodon.social/@me/r1" });
+        return Response.json({ id: "r1", url: "https://social.example.org/@me/r1" });
       }
       return new Response("Not Found", { status: 404 });
     });
-    await enableTargets(["mastodon"], { mastodon_instance: "https://mastodon.social" });
+    await enableTargets(["mastodon"], { mastodon_instance: "https://social.example.org" });
 
-    const post = await createPost({ kind: "reply", inReplyTo: "https://remote.social/@bob/1", markdown: "Agreed." });
+    const post = await createPost({ kind: "reply", inReplyTo: "https://remote.social.test/@bob/1", markdown: "Agreed." });
     expect((await h.runScheduled()).failedJobs).toBe(0);
     const skipped = (await syndicationOf(post.id)).mastodon;
     expect(skipped?.status).toBe("skipped");
@@ -639,10 +639,10 @@ describe("Cross-posting reliability", () => {
           did: "did:plc:me",
           handle: "me.bsky.social",
           accessJwt: "jwt",
-          didDoc: { service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://amanita.us-east.host.bsky.network" }] },
+          didDoc: { service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://video-pds.example.org" }] },
         });
       }
-      if (url.startsWith("https://amanita.us-east.host.bsky.network/xrpc/com.atproto.server.getServiceAuth")) {
+      if (url.startsWith("https://video-pds.example.org/xrpc/com.atproto.server.getServiceAuth")) {
         serviceAuthUrl = url;
         return Response.json({ token: "service-jwt" });
       }
@@ -672,7 +672,7 @@ describe("Cross-posting reliability", () => {
     await h.runScheduled(new Date(Date.now() + 10 * 60_000).toISOString());
 
     const params = new URL(serviceAuthUrl).searchParams;
-    expect(params.get("aud")).toBe("did:web:amanita.us-east.host.bsky.network");
+    expect(params.get("aud")).toBe("did:web:video-pds.example.org");
     expect(Number(params.get("exp"))).toBeGreaterThan(Date.now() / 1000 + 60);
     expect(jobPolls).toBeGreaterThan(0);
     expect(putRecords).toHaveLength(2);
@@ -731,25 +731,25 @@ describe("Cross-posting reliability", () => {
     await enableTargets(["flickr"]);
 
     await createPost({ title: "Harbour", markdown: "Boats.", photos: [{ url: "https://cdn.example.test/a.jpg" }] });
-    await createPost({ markdown: "Morning light.\n📷 Nikon F2", photos: [{ url: "https://cdn.example.test/b.jpg" }] });
+    await createPost({ markdown: "Morning light.\n📷 Film camera", photos: [{ url: "https://cdn.example.test/b.jpg" }] });
     expect((await h.runScheduled()).failedJobs).toBe(0);
 
-    expect(descriptions.sort()).toEqual(["Boats.", "Morning light.\n📷 Nikon F2"]);
+    expect(descriptions.sort()).toEqual(["Boats.", "Morning light.\n📷 Film camera"]);
   });
 
   it("cross-posts on first publish only, never on later edits", async () => {
     await h.setSecret("MASTODON_ACCESS_TOKEN", "masto-tok");
     let statuses = 0;
     await h.setMockFetch(async (input) => {
-      if (urlOf(input) === "https://mastodon.social/api/v1/statuses") {
+      if (urlOf(input) === "https://social.example.org/api/v1/statuses") {
         statuses += 1;
-        return Response.json({ id: `s${statuses}`, url: `https://mastodon.social/@me/s${statuses}` });
+        return Response.json({ id: `s${statuses}`, url: `https://social.example.org/@me/s${statuses}` });
       }
       return new Response("Not Found", { status: 404 });
     });
     // Written before cross-posting was set up (or imported), so never cross-posted
     const old = await createPost({ markdown: "Old post." });
-    await enableTargets(["mastodon"], { mastodon_instance: "https://mastodon.social" });
+    await enableTargets(["mastodon"], { mastodon_instance: "https://social.example.org" });
 
     const draft = await createPost({ markdown: "Draft first.", status: "draft" });
     await h.runScheduled();
@@ -795,7 +795,7 @@ describe("Cross-posting reliability", () => {
 
     expect(
       htmlToPlainText(
-        '<p>Read <a href="https://a.example/x?a=1&amp;b=2">this piece</a>, see <a href="https://b.example/">b.example</a> and <a href="https://m.social/tags/cats">#cats</a> &amp; more.</p>'
+        '<p>Read <a href="https://a.example/x?a=1&amp;b=2">this piece</a>, see <a href="https://b.example/">b.example</a> and <a href="https://m.social.test/tags/cats">#cats</a> &amp; more.</p>'
       )
     ).toBe("Read this piece (https://a.example/x?a=1&b=2), see https://b.example/ and #cats & more.");
   });

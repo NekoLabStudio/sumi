@@ -1,3 +1,4 @@
+import { recordDelivery } from "./delivery.js";
 import type { MessageQueue, MessageQueueEnqueueOptions } from "@fedify/fedify";
 import type { AlarmScheduler, Database } from "../ports/index.js";
 import { enqueueJob } from "../db/jobs.js";
@@ -26,7 +27,8 @@ export class SqliteAlarmQueue implements MessageQueue {
 
   constructor(
     private readonly db: Database,
-    private readonly alarms: AlarmScheduler
+    private readonly alarms: AlarmScheduler,
+    private readonly onRetry?: () => void
   ) {}
 
   async enqueue(message: unknown, options?: MessageQueueEnqueueOptions): Promise<void> {
@@ -38,6 +40,15 @@ export class SqliteAlarmQueue implements MessageQueue {
       { message },
       { runAt, maxAttempts: 5, alarms: this.alarms }
     );
+    const task = message as { type?: string; activityId?: string; attempt?: number; circuitHeld?: boolean };
+    if (task && (task.type === "outbox" || task.type === "fanout") && task.activityId?.includes("#follow-")) {
+      if (task.attempt || task.circuitHeld || delayMs > 0) {
+        this.onRetry?.();
+        await recordDelivery(this.db, task.activityId, "retry", undefined, runAt);
+      } else {
+        await recordDelivery(this.db, task.activityId, "queued");
+      }
+    }
   }
 
   async listen(): Promise<void> {

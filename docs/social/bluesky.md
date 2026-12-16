@@ -45,4 +45,12 @@ If the old session is still open in the app, check which provider it uses. See [
 
 Use **Download backup** in the Atmosphere settings to save a `.car` file containing repository records. Keep separate copies of the media and [encrypted site backups](../extras/backups.md). The repository file alone cannot restore a whole website.
 
-To move away, follow the receiving provider's transfer process. Once your account is inactive on Sumi, connect Bluesky under [cross-posting](syndication.md) with an app password from the new provider if you still want to share website posts.
+### Transfer your account to another provider
+
+Start the transfer at the new provider. Enter your current site URL, your handle and your PDS password (configured with `PDS_PASSWORD`). Never give another provider a website admin token. Keep Atmosphere enabled until the transfer finishes.
+
+For a `did:plc` account, the new provider requests a verification code. Open **Social → Atmosphere** in the web admin or the Atmosphere settings in Inkstead. The code appears there instead of arriving by email. Enter it only at the provider where you started the transfer. It expires after ten minutes, and requesting another code replaces it.
+
+For a `did:web` account, no transfer code is issued. Check that your new provider supports this type of identity. You need to arrange for your domain to serve the updated DID document at `/.well-known/did.json` with the new provider’s signing key and service address. The embedded server does not make this change automatically.
+
+Once your account is inactive on Sumi, connect Bluesky under [cross-posting](syndication.md) with an app password from the new provider if you still want to share website posts.

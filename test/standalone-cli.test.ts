@@ -81,22 +81,22 @@ describe("Sumi CLI: theme dev tooling and remote site management", () => {
 
     // Add public/ static HTML, binary PNG and custom Liquid page and verify loadLocalThemeDir + checkLocalTheme
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    await mkdir(join(themeDir, "public", "inkstead", "indieauth"), { recursive: true });
+    await mkdir(join(themeDir, "public", "sampleapp", "indieauth"), { recursive: true });
     await mkdir(join(themeDir, "public", "assets"), { recursive: true });
     await writeFile(
-      join(themeDir, "public", "inkstead", "indieauth", "index.html"),
+      join(themeDir, "public", "sampleapp", "indieauth", "index.html"),
       "<!doctype html><html><body>IndieAuth</body></html>",
       "utf8"
     );
     await writeFile(
-      join(themeDir, "public", "inkstead", "index.liquid"),
-      "<!doctype html><html><body>{{ site.title }} Inkstead</body></html>",
+      join(themeDir, "public", "sampleapp", "index.liquid"),
+      "<!doctype html><html><body>{{ site.title }} Sample App</body></html>",
       "utf8"
     );
     await writeFile(join(themeDir, "public", "assets", "icon.png"), pngBytes);
 
     const bundleWithPublic = await loadLocalThemeDir(themeDir);
-    expect(bundleWithPublic.files["public/inkstead/indieauth/index.html"]).toContain("IndieAuth");
+    expect(bundleWithPublic.files["public/sampleapp/indieauth/index.html"]).toContain("IndieAuth");
     expect(bundleWithPublic.files["public/assets/icon.png"]?.startsWith("base64:")).toBe(true);
 
     const okResult = await checkLocalTheme(themeDir);
@@ -166,7 +166,7 @@ describe("Sumi CLI: theme dev tooling and remote site management", () => {
     await runMigrations(handle.runtime.db);
     await updateSiteSettings(
       handle.runtime.db,
-      { title: "Hosted Test Site", author: "Ivo", url: server.url },
+      { title: "Hosted Test Site", author: "Writer", url: server.url },
       server.url
     );
     const { token } = await createBearerToken(handle.runtime.db, {
@@ -251,11 +251,11 @@ describe("Sumi CLI: theme dev tooling and remote site management", () => {
     });
     const listsOut = JSON.parse(await captureLogs(() => cmdLists("list", [], { json: true }))) as Array<{ name: string }>;
     expect(listsOut.map((c) => c.name)).toContain("reading");
-    await captureLogs(() => cmdLists("add-item", ["reading"], { title: "Dune", body: "Desert classic." }));
+    await captureLogs(() => cmdLists("add-item", ["reading"], { title: "Sample Novel", body: "Sample book description." }));
     const listItems = JSON.parse(await captureLogs(() => cmdLists("items", ["reading"], { json: true }))) as Array<{
       title: string;
     }>;
-    expect(listItems.map((i) => i.title)).toContain("Dune");
+    expect(listItems.map((i) => i.title)).toContain("Sample Novel");
 
     // 7. Replies / comments moderation
     const seededPost = await createPost(

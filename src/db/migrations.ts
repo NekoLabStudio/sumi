@@ -1,3 +1,4 @@
+import { backfillWebsites, repairAtmosphereLinks } from "../following/websites.js";
 import { renderMarkdown } from "../content/markdown.js";
 import type { Database } from "../ports/index.js";
 
@@ -529,6 +530,29 @@ export const MIGRATIONS: Migration[] = [
       `UPDATE following SET import_decision = NULL WHERE import_decision = 'keep'`,
     ],
   },
+  {
+    id: "0016_website_discovery",
+    statements: [
+      "CREATE TABLE website_discovery (website_id TEXT NOT NULL, actor_id TEXT NOT NULL, PRIMARY KEY (website_id, actor_id))",
+      "CREATE INDEX website_discovery_actor ON website_discovery (actor_id)",
+      `CREATE TRIGGER clear_website_discovery AFTER DELETE ON following
+       BEGIN DELETE FROM website_discovery WHERE website_id = OLD.id OR actor_id = OLD.id; END`
+    ],
+  },
+  { id: "0017_website_follows", statements: [], backfill: backfillWebsites },
+  {
+    id: "0018_follow_delivery",
+    statements: [
+      `CREATE TABLE follow_delivery (
+         follow_id TEXT NOT NULL, activity_id TEXT NOT NULL, stage TEXT NOT NULL,
+         recorded_at TEXT NOT NULL, http_status INTEGER, retry_at TEXT,
+         PRIMARY KEY (follow_id, stage)
+       )`,
+      `CREATE TRIGGER clear_follow_delivery AFTER DELETE ON following
+       BEGIN DELETE FROM follow_delivery WHERE follow_id = OLD.id; END`
+    ],
+  },
+  { id: "0019_atmosphere_website_links", statements: [], backfill: repairAtmosphereLinks },
 ];
 
 // Refresh derived HTML only. Editing through the publishing API would change

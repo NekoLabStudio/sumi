@@ -70,6 +70,7 @@ export function embeddedPdsActivityStatements(
       ]
     : [
         { sql: upsert, params: ["pds:active", "false"] },
+        { sql: "DELETE FROM kv_store WHERE key LIKE 'pds:plc-code:%'", params: [] },
         { sql: upsert, params: ["pds:inactive_reason", state] },
       ];
 }

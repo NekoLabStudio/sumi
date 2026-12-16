@@ -1,3 +1,4 @@
+import { registerWebsiteCleanup } from "./following/service.js";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { SumiRuntime } from "./ports/index.js";
@@ -100,6 +101,7 @@ import {
   handleAdminAppearance,
   handleAdminEditor,
   handleAdminFollowing,
+  handleFollowingIcon,
   handleAdminListDetail,
   handleAdminLists,
   handleAdminLoginPage,
@@ -253,6 +255,7 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
   registerOutboundWebmentionHooks();
   registerInboundWebmentionHooks();
   registerActivityPubHooks();
+  registerWebsiteCleanup();
 
   const app = new Hono<AppEnv>();
 
@@ -516,6 +519,7 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
   app.get("/admin/lists/:name", handleAdminListDetail);
   app.get("/admin/replies", handleAdminReplies);
   app.get("/admin/following", handleAdminFollowing);
+  app.get("/admin/following/:id/icon", requireAuth("admin"), handleFollowingIcon);
   app.get("/admin/appearance", handleAdminAppearance);
   app.get("/admin/social", handleAdminSocial);
   app.get("/admin/settings", handleAdminSettings);

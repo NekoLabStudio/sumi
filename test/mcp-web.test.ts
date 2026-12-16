@@ -74,14 +74,14 @@ describe("Remote Web MCP (/mcp) and OAuth 2.1 Discovery", () => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        client_name: "Claude Desktop",
-        redirect_uris: ["https://claude.ai/api/mcp/auth_callback"],
+        client_name: "Example Desktop",
+        redirect_uris: ["https://client.example.org/api/mcp/auth_callback"],
       }),
     });
     expect(regRes.status).toBe(201);
     const registered = (await regRes.json()) as { client_id: string; client_name: string };
     expect(registered.client_id).toMatch(/^mcp_/);
-    expect(registered.client_name).toBe("Claude Desktop");
+    expect(registered.client_name).toBe("Example Desktop");
 
     // 5. Reject unregistered redirect_uri for DCR client
     const verifier = "mcp-pkce-verifier-string-1234567890";
@@ -95,7 +95,7 @@ describe("Remote Web MCP (/mcp) and OAuth 2.1 Discovery", () => {
 
     // 6. Complete OAuth PKCE flow with registered redirect_uri
     const getAuthz = await h.request(
-      `/auth/authorize?client_id=${encodeURIComponent(registered.client_id)}&redirect_uri=${encodeURIComponent("https://claude.ai/api/mcp/auth_callback")}&code_challenge=${encodeURIComponent(challenge)}&scope=${encodeURIComponent("admin create update")}`,
+      `/auth/authorize?client_id=${encodeURIComponent(registered.client_id)}&redirect_uri=${encodeURIComponent("https://client.example.org/api/mcp/auth_callback")}&code_challenge=${encodeURIComponent(challenge)}&scope=${encodeURIComponent("admin create update")}`,
       { headers: { cookie } }
     );
     expect(getAuthz.status).toBe(200);
@@ -108,7 +108,7 @@ describe("Remote Web MCP (/mcp) and OAuth 2.1 Discovery", () => {
       body: JSON.stringify({
         csrf_token: csrfMatch![1],
         client_id: registered.client_id,
-        redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+        redirect_uri: "https://client.example.org/api/mcp/auth_callback",
         code_challenge: challenge,
         scope: "admin create update",
         decision: "approve",
@@ -125,7 +125,7 @@ describe("Remote Web MCP (/mcp) and OAuth 2.1 Discovery", () => {
         grant_type: "authorization_code",
         code,
         client_id: registered.client_id,
-        redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+        redirect_uri: "https://client.example.org/api/mcp/auth_callback",
         code_verifier: verifier,
       }),
     });
@@ -146,7 +146,7 @@ describe("Remote Web MCP (/mcp) and OAuth 2.1 Discovery", () => {
       headers: { authorization: `Bearer ${adminToken}` },
     });
     const tokensData = (await tokensRes.json()) as { items: Array<{ name: string }> };
-    expect(tokensData.items.some((t) => t.name === "Claude Desktop")).toBe(true);
+    expect(tokensData.items.some((t) => t.name === "Example Desktop")).toBe(true);
   });
 
   it("handles MCP tools, resources, draft-by-default post creation, lists, replies and stateless HTTP methods", async () => {
@@ -185,7 +185,7 @@ describe("Remote Web MCP (/mcp) and OAuth 2.1 Discovery", () => {
       name: "posts_create",
       arguments: {
         title: "AI Drafted Essay",
-        markdown: "Draft body from Claude.",
+        markdown: "Draft body from a test client.",
         categories: ["Notes"],
       },
     });

@@ -1,7 +1,7 @@
 import type { SumiRuntime } from "../ports/index.js";
 import { decodeHTML } from "entities";
 import { safeHttpUrl } from "../content/safe-html.js";
-import { readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
+import { isSafePublicUrl, readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import { fetchSignedActivityPubDocument } from "../activitypub/federation.js";
 
 const AP_ACCEPT = 'application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"';
@@ -204,6 +204,7 @@ export async function resolveActivityPubByHandle(
 }
 
 interface ParsedHead {
+  icon: string | null;
   title: string | null;
   activityLinks: string[];
   fediverseCreator: string | null;
@@ -228,13 +229,14 @@ function xmlText(raw: string): string {
     .trim();
 }
 
-function parseHtmlHead(html: string, baseUrl: string): ParsedHead {
+export function parseHtmlHead(html: string, baseUrl: string): ParsedHead {
   const headMatch = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(html);
   const head = headMatch ? headMatch[1]! : html.slice(0, 16_384);
 
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(head);
   const title = titleMatch ? xmlText(titleMatch[1]!) || null : null;
 
+  let icon: string | null = null;
   const activityLinks: string[] = [];
   const feedLinks: string[] = [];
   let fediverseCreator: string | null = null;
@@ -265,6 +267,9 @@ function parseHtmlHead(html: string, baseUrl: string): ParsedHead {
     }
 
     const relTokens = rel.split(/\s+/);
+    if (!icon && (relTokens.includes("icon") || relTokens.includes("apple-touch-icon"))) {
+      icon = isSafePublicUrl(resolved, { requireHttps: true })?.href ?? null;
+    }
     if (relTokens.includes("alternate")) {
       if (type.includes("activity+json") || (type.includes("ld+json") && type.includes("activitystreams"))) {
         activityLinks.push(resolved);
@@ -289,7 +294,7 @@ function parseHtmlHead(html: string, baseUrl: string): ParsedHead {
     }
   }
 
-  return { title, activityLinks, fediverseCreator, standardPublicationDid, feedLinks };
+  return { title, icon, activityLinks, fediverseCreator, standardPublicationDid, feedLinks };
 }
 
 function extractAttributedToUri(obj: unknown): string | null {

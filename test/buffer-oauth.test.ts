@@ -197,8 +197,8 @@ describe("Buffer OAuth 2.0 + PKCE and single-use rotating refresh tokens", () =>
                       {
                         id: "ch_1",
                         service: "twitter",
-                        name: "@ivonunes",
-                        displayName: "Ivo",
+                        name: "@samplewriter",
+                        displayName: "Writer",
                         isDisconnected: false,
                       },
                     ],
@@ -253,7 +253,7 @@ describe("Buffer OAuth 2.0 + PKCE and single-use rotating refresh tokens", () =>
     };
     expect(putData.authType).toBe("oauth");
     expect(putData.freshness.status).toBe("fresh");
-    expect(putData.channels[0]?.target).toBe("buffer:x@ivonunes");
+    expect(putData.channels[0]?.target).toBe("buffer:x@samplewriter");
 
     // 2. Verify OAuth never triggers the 365-day personal API key expiry warning
     const twoYearsAgo = new Date(Date.now() - 730 * 24 * 60 * 60 * 1000).toISOString();

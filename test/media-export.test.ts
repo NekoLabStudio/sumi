@@ -322,7 +322,7 @@ describe("Media pipeline, video streaming, ZIP backup and site import", () => {
             content: JSON.stringify({
               title: "Imported Site",
               url: "https://example.test",
-              author: "Ivo",
+              author: "Writer",
               description: "Imported from an export.",
             }),
           },

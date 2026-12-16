@@ -50,26 +50,14 @@ function sourceLabel(item: FollowingRecord): string {
   return "Website";
 }
 
-// A discovered account can carry the original blog feed. Offer it once,
-// without writing a new follow just because the owner opened the page.
-function missingWebsites(items: FollowingRecord[]): FollowingRecord[] {
-  const key = (url: string) => shortAddress(url).replace(/^www\./i, "");
-  const known = new Set(items.filter(f => f.kind === "rss" && f.feedUrl).map(f => key(f.feedUrl!)));
-  const blogs: FollowingRecord[] = [];
-  for (const f of items) {
-    if (f.kind === "rss" || f.role !== "standalone" || f.source !== "api" || !f.feedUrl || !f.siteUrl) continue;
-    const feed = isSafePublicUrl(f.feedUrl);
-    if (!feed || feed.username || feed.password || /^(www\.)?bsky\.app$/i.test(feed.hostname) ||
-        /^\/(?:@|users\/)/.test(feed.pathname) || known.has(key(f.feedUrl))) continue;
-    const blog: FollowingRecord = {
-      ...f, id: "", kind: "rss", targetId: f.feedUrl, handle: null, profileUrl: f.siteUrl,
-      status: "active", inBlogroll: false, inboxUri: null, activityId: null, rkey: null
-    };
-    if (actorFor(blog) || sourceLabel(blog) !== "Website") continue;
-    known.add(key(f.feedUrl));
-    blogs.push(blog);
-  }
-  return blogs;
+// Exclude social RSS endpoints and private URLs from website discovery.
+export function hasWebsiteFeed(item: FollowingRecord): item is FollowingRecord & { feedUrl: string; siteUrl: string } {
+  if (item.kind === "rss" || item.role !== "standalone" || item.source !== "api" || !item.feedUrl || !item.siteUrl) return false;
+  const feed = isSafePublicUrl(item.feedUrl);
+  if (!feed || feed.username || feed.password || /^(www\.)?bsky\.app$/i.test(feed.hostname) ||
+      /^\/(?:@|users\/)/.test(feed.pathname)) return false;
+  const blog = { ...item, kind: "rss" as const, profileUrl: item.siteUrl };
+  return !actorFor(blog) && sourceLabel(blog) === "Website";
 }
 
 export async function followingRows(client: Client, items: FollowingRecord[]) {
@@ -86,7 +74,7 @@ export async function followingRows(client: Client, items: FollowingRecord[]) {
   const missing = actors.filter(id => !profiles.has(id)).slice(0, 5);
   (await Promise.all(missing.map(id => profilesFor(client, [id], true)))).flat().forEach(remember);
 
-  const rows = [...items, ...missingWebsites(items)].map(item => {
+  const rows = items.map(item => {
     const actor = actorFor(item);
     const name = item.displayName?.trim();
     if (actor) {
@@ -94,13 +82,14 @@ export async function followingRows(client: Client, items: FollowingRecord[]) {
       const legacy = name?.match(/^@([\w.-]+)(?:\s+[-–—]\s+(.+))?$/);
       const handle = [profile?.handle, item.handle?.replace(/^@/, ""), legacy?.[1], actor]
         .find(h => h && h !== "handle.invalid" && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(h));
+      if (!handle) return null;
       const custom = legacy ? legacy[2] : name && !/bsky\.app\/profile\/|^did:|^Bluesky · …/i.test(name) && name !== handle ? name : undefined;
-      const label = custom || (typeof profile?.displayName === "string" && profile.displayName.trim()) || handle || "Bluesky account";
+      const label = custom || (typeof profile?.displayName === "string" && profile.displayName.trim()) || handle;
       const avatar = typeof profile?.avatar === "string" ? isSafePublicUrl(profile.avatar, { requireHttps: true }) : null;
       return {
-        item, label, link: "https://bsky.app/profile/" + encodeURIComponent(handle || actor),
+        item, label, link: "https://bsky.app/profile/" + encodeURIComponent(handle),
         source: "Atmosphere",
-        subtitle: handle || "Profile unavailable",
+        subtitle: handle,
         icon: avatar?.hostname === "cdn.bsky.app" ? avatar.href : undefined
       };
     }
@@ -112,7 +101,7 @@ export async function followingRows(client: Client, items: FollowingRecord[]) {
       item, link, source: sourceLabel(item), label: name || item.handle || subtitle, subtitle,
       icon: site ? site.origin + "/favicon.ico" : undefined
     };
-  });
+  }).filter(row => row !== null);
   const counts = new Map<string, number>();
   const key = (row: typeof rows[number]) => JSON.stringify([row.label.toLowerCase(), row.source, row.subtitle]);
   for (const row of rows) counts.set(key(row), (counts.get(key(row)) ?? 0) + 1);

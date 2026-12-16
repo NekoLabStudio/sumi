@@ -94,8 +94,8 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
         syndication: {
           bluesky: {
             status: "published",
-            id: "at://did:plc:oldivo/app.bsky.feed.post/3presyn",
-            url: "https://bsky.app/profile/ivo.uk/post/3presyn",
+            id: "at://did:plc:oldwriter/app.bsky.feed.post/3presyn",
+            url: "https://bsky.app/profile/writer.example.net/post/3presyn",
           },
         },
       }),
@@ -104,7 +104,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
     const photoBytes = new TextEncoder().encode("migrated-bsky-photo");
     const photoCid = cidToString(await createCid(CODEC_RAW, photoBytes));
 
-    const carBytes = await buildSampleOldPdsCar("did:plc:oldivo", [
+    const carBytes = await buildSampleOldPdsCar("did:plc:oldwriter", [
       {
         collection: "app.bsky.feed.post",
         rkey: "3essaylink",
@@ -154,7 +154,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
     await h.setMockFetch(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url === "https://old.pds.example/xrpc/com.atproto.server.createSession") {
-        return Response.json({ did: "did:plc:oldivo", handle: "ivo.uk", accessJwt: "old-jwt" });
+        return Response.json({ did: "did:plc:oldwriter", handle: "writer.example.net", accessJwt: "old-jwt" });
       }
       if (url.startsWith("https://old.pds.example/xrpc/com.atproto.sync.getRepo")) {
         return new Response(carBytes.slice().buffer, { headers: { "content-type": "application/vnd.ipld.car" } });
@@ -171,7 +171,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       if (url === "https://old.pds.example/xrpc/com.atproto.identity.signPlcOperation") {
         return Response.json({ operation: { type: "plc_operation", sig: "signed-op" } });
       }
-      if (url === "https://plc.directory/did%3Aplc%3Aoldivo") {
+      if (url === "https://plc.directory/did%3Aplc%3Aoldwriter") {
         plcDirectorySubmitted = true;
         return new Response(null, { status: 200 });
       }
@@ -191,7 +191,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         oldPdsUrl: "https://old.pds.example",
-        identifier: "ivo.uk",
+        identifier: "writer.example.net",
         password: "secret",
       }),
     });
@@ -203,7 +203,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       importedPosts: number;
       importedReplies: number;
     };
-    expect(summary.did).toBe("did:plc:oldivo");
+    expect(summary.did).toBe("did:plc:oldwriter");
     expect(summary.importedBlobs).toBe(1);
     expect(summary.linkedPosts).toBe(2); // Essay (by canonical link) + preSyn (by syndication ID)
     expect(summary.importedPosts).toBe(1); // Sunset photo note only!
@@ -225,7 +225,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         oldPdsUrl: "https://old.pds.example",
-        identifier: "ivo.uk",
+        identifier: "writer.example.net",
         password: "secret",
       }),
     });
@@ -234,11 +234,11 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
     expect(summary2.importedReplies).toBe(0);
     expect(summary2.skippedDuplicates).toBe(4);
 
-    // Complete 2-step PLC identity cutover (keeps all Bluesky followers on did:plc:oldivo!)
+    // Complete 2-step PLC identity cutover (keeps all Bluesky followers on did:plc:oldwriter!)
     const reqRes = await h.request("/api/v1/migrate/bluesky/plc/request", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ oldPdsUrl: "https://old.pds.example", identifier: "ivo.uk", password: "secret" }),
+      body: JSON.stringify({ oldPdsUrl: "https://old.pds.example", identifier: "writer.example.net", password: "secret" }),
     });
     expect(reqRes.status).toBe(200);
 
@@ -247,7 +247,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         oldPdsUrl: "https://old.pds.example",
-        identifier: "ivo.uk",
+        identifier: "writer.example.net",
         password: "secret",
         plcToken: "ABC-123",
       }),
@@ -259,7 +259,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
   });
 
   it("never requests the account transfer while the old PDS's media list is incomplete", async () => {
-    const carBytes = await buildSampleOldPdsCar("did:plc:oldivo", [
+    const carBytes = await buildSampleOldPdsCar("did:plc:oldwriter", [
       { collection: "app.bsky.feed.post", rkey: "3a", record: { text: "Hi", createdAt: "2026-11-12T18:00:00.000Z" } },
     ]);
     const blobs = await Promise.all(
@@ -273,7 +273,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
     await h.setMockFetch(async (input) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
       if (url.pathname === "/xrpc/com.atproto.server.createSession") {
-        return Response.json({ did: "did:plc:oldivo", handle: "ivo.uk", accessJwt: "old-jwt" });
+        return Response.json({ did: "did:plc:oldwriter", handle: "writer.example.net", accessJwt: "old-jwt" });
       }
       if (url.pathname === "/xrpc/com.atproto.sync.getRepo") {
         return new Response(carBytes.slice().buffer, { headers: { "content-type": "application/vnd.ipld.car" } });
@@ -298,7 +298,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       h.request("/api/v1/migrate/bluesky/import", {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ oldPdsUrl: "https://old.pds.example", identifier: "ivo.uk", password: "secret", requestPlc: true }),
+        body: JSON.stringify({ oldPdsUrl: "https://old.pds.example", identifier: "writer.example.net", password: "secret", requestPlc: true }),
       });
 
     const failed = await migrate();
@@ -320,7 +320,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         features: { activitypub: true },
-        activitypubConfig: { handle: "ivo" },
+        activitypubConfig: { handle: "writer" },
       }),
     });
 
@@ -336,10 +336,10 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
 
     await h.setMockFetch(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.startsWith("https://mastodon.social/.well-known/webfinger")) {
+      if (url.startsWith("https://social.example.org/.well-known/webfinger")) {
         return Response.json({
-          subject: "acct:ivo@mastodon.social",
-          links: [{ rel: "self", type: "application/activity+json", href: "https://mastodon.social/users/ivo" }],
+          subject: "acct:writer@social.example.org",
+          links: [{ rel: "self", type: "application/activity+json", href: "https://social.example.org/users/writer" }],
         });
       }
       return new Response("Not Found", { status: 404 });
@@ -351,8 +351,8 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
         {
           type: "Create",
           object: {
-            id: "https://mastodon.social/users/ivo/statuses/101",
-            url: "https://mastodon.social/@ivo/101",
+            id: "https://social.example.org/users/writer/statuses/101",
+            url: "https://social.example.org/@writer/101",
             published: "2026-11-10T10:02:00Z",
             content: `<p>Existing Essay <a href="https://example.test${essay.urlPath}">link</a></p>`,
           },
@@ -360,8 +360,8 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
         {
           type: "Create",
           object: {
-            id: "https://mastodon.social/users/ivo/statuses/102",
-            url: "https://mastodon.social/@ivo/102",
+            id: "https://social.example.org/users/writer/statuses/102",
+            url: "https://social.example.org/@writer/102",
             published: "2026-11-14T12:00:00Z",
             content: "<p>Morning coffee walk.</p>",
             tag: [{ type: "Hashtag", name: "#coffee" }],
@@ -371,10 +371,10 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
         {
           type: "Create",
           object: {
-            id: "https://mastodon.social/users/ivo/statuses/103",
-            url: "https://mastodon.social/@ivo/103",
+            id: "https://social.example.org/users/writer/statuses/103",
+            url: "https://social.example.org/@writer/103",
             published: "2026-11-14T12:05:00Z",
-            inReplyTo: "https://mastodon.social/@ivo/102",
+            inReplyTo: "https://social.example.org/@writer/102",
             content: "<p>Follow-up reply to my own walk note.</p>",
           },
         },
@@ -386,7 +386,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         mode: "archive",
-        alsoKnownAs: "@ivo@mastodon.social",
+        alsoKnownAs: "@writer@social.example.org",
         outboxJson,
         mediaFiles: [
           {
@@ -406,7 +406,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       skippedBoosts: number;
       importedMedia: number;
     };
-    expect(summary.alsoKnownAs).toContain("https://mastodon.social/users/ivo");
+    expect(summary.alsoKnownAs).toContain("https://social.example.org/users/writer");
     expect(summary.skippedBoosts).toBe(1);
     expect(summary.linkedPosts).toBe(1);
     expect(summary.importedPosts).toBe(1);
@@ -414,11 +414,11 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
     expect(summary.importedMedia).toBe(1);
 
     // Sumi ActivityPub Actor advertises alsoKnownAs so Mastodon's "Move to a different account" transfers followers
-    const actorRes = await h.request("/users/ivo", { headers: { accept: "application/activity+json" } });
+    const actorRes = await h.request("/users/writer", { headers: { accept: "application/activity+json" } });
     expect(actorRes.status).toBe(200);
     const actor = (await actorRes.json()) as { alsoKnownAs?: string | string[] };
     const akaList = Array.isArray(actor.alsoKnownAs) ? actor.alsoKnownAs : [actor.alsoKnownAs];
-    expect(akaList).toContain("https://mastodon.social/users/ivo");
+    expect(akaList).toContain("https://social.example.org/users/writer");
 
     // Verify self-reply's inReplyTo was rewritten to the imported post's canonical Sumi URL (no broken Mastodon link!)
     const repliesList = (await (await h.request("/api/v1/posts?kind=reply", {
@@ -442,7 +442,7 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
     const unlinkRes = await h.request("/api/v1/migrate/mastodon/link", {
       method: "DELETE",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ actorUri: "https://mastodon.social/users/ivo" }),
+      body: JSON.stringify({ actorUri: "https://social.example.org/users/writer" }),
     });
     expect(unlinkRes.status).toBe(200);
     const unlinked = (await unlinkRes.json()) as { alsoKnownAs: string[] };
@@ -1026,10 +1026,14 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
     expect(svcAuthRes.status).toBe(200);
     expect(((await svcAuthRes.json()) as { token: string }).token).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
 
+    const owner = { authorization: `Bearer ${token}` };
+    await h.request("/xrpc/com.atproto.identity.requestPlcOperationSignature", { method: "POST", headers: owner });
+    const challenge = await h.request("/api/v1/migrate/bluesky/plc/code", { headers: owner });
+    const { code } = await challenge.json() as { code: string };
     const signOutRes = await h.request("/xrpc/com.atproto.identity.signPlcOperation", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ alsoKnownAs: ["at://example.test"] }),
+      body: JSON.stringify({ token: code, alsoKnownAs: ["at://example.test"] }),
     });
     expect(signOutRes.status).toBe(200);
     const signOutJson = (await signOutRes.json()) as { operation: { prev: string; sig: string } };
@@ -1376,17 +1380,17 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
       if (url === "https://plc.directory/did%3Aplc%3Aexistingdomain") {
         return Response.json({
           id: "did:plc:existingdomain",
-          service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://morel.us-east.host.bsky.network" }],
+          service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://pds.example.net" }],
         });
       }
-      if (url === "https://morel.us-east.host.bsky.network/xrpc/com.atproto.server.createSession") {
+      if (url === "https://pds.example.net/xrpc/com.atproto.server.createSession") {
         signedInUrl = url;
         return Response.json({ did: "did:plc:existingdomain", handle: "example.test", accessJwt: "bsky-jwt" });
       }
-      if (url.startsWith("https://morel.us-east.host.bsky.network/xrpc/com.atproto.sync.getRepo")) {
+      if (url.startsWith("https://pds.example.net/xrpc/com.atproto.sync.getRepo")) {
         return new Response(carBytes.slice().buffer, { headers: { "content-type": "application/vnd.ipld.car" } });
       }
-      if (url.startsWith("https://morel.us-east.host.bsky.network/xrpc/com.atproto.sync.listBlobs")) {
+      if (url.startsWith("https://pds.example.net/xrpc/com.atproto.sync.listBlobs")) {
         return Response.json({ cids: [] });
       }
       return new Response("Not found", { status: 404 });
@@ -1401,10 +1405,10 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
     const migrateData = (await migrateRes.json()) as { did: string; handle: string; oldPdsUrl: string; importedPosts: number };
     expect(hitSelfWellKnown).toBe(false);
     expect(hitSelfLogin).toBe(false);
-    expect(signedInUrl).toBe("https://morel.us-east.host.bsky.network/xrpc/com.atproto.server.createSession");
+    expect(signedInUrl).toBe("https://pds.example.net/xrpc/com.atproto.server.createSession");
     expect(migrateData.did).toBe("did:plc:existingdomain");
     expect(migrateData.handle).toBe("example.test");
-    expect(migrateData.oldPdsUrl).toBe("https://morel.us-east.host.bsky.network");
+    expect(migrateData.oldPdsUrl).toBe("https://pds.example.net");
     expect(migrateData.importedPosts).toBe(1);
 
     // /.well-known/atproto-did now serves the adopted did:plc
@@ -1425,14 +1429,14 @@ describe("Bluesky PDS and Mastodon ActivityPub account migrations", () => {
           handle: "example.test",
           accessJwt: "bsky-fallback-jwt",
           didDoc: {
-            service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://morel.us-east.host.bsky.network" }],
+            service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://pds.example.net" }],
           },
         });
       }
-      if (url.startsWith("https://morel.us-east.host.bsky.network/xrpc/com.atproto.sync.getRepo")) {
+      if (url.startsWith("https://pds.example.net/xrpc/com.atproto.sync.getRepo")) {
         return new Response(carBytes.slice().buffer, { headers: { "content-type": "application/vnd.ipld.car" } });
       }
-      if (url.startsWith("https://morel.us-east.host.bsky.network/xrpc/com.atproto.sync.listBlobs")) {
+      if (url.startsWith("https://pds.example.net/xrpc/com.atproto.sync.listBlobs")) {
         return Response.json({ cids: [] });
       }
       return new Response("Not found", { status: 404 });

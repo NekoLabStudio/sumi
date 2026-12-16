@@ -1,3 +1,6 @@
+import { registerJobHandler } from "../jobs/runner.js";
+import { hasWebsiteFeed } from "./presentation.js";
+import { CLEANUP_WEBSITE_FOLLOW, storeWebsites } from "./websites.js";
 import { listReaderLenses } from "./lenses.js";
 import { readResponseTextWithLimit, safePublicFetch } from "../core/safe-fetch.js";
 import type { SumiRuntime } from "../ports/index.js";
@@ -43,13 +46,13 @@ async function writeAtprotoFollowRecord(
   site: SiteSettings,
   account: PdsAccount,
   did: string
-): Promise<string | null> {
+): Promise<{ rkey: string | null; reused: boolean }> {
   const existingRecs = await runtime.db.query<{ rkey: string; value_json: string }>(
     "SELECT rkey, value_json FROM pds_records WHERE collection = 'app.bsky.graph.follow'"
   );
   for (const row of existingRecs) {
     try {
-      if ((JSON.parse(row.value_json) as { subject?: string }).subject === did) return row.rkey;
+      if ((JSON.parse(row.value_json) as { subject?: string }).subject === did) return { rkey: row.rkey, reused: true };
     } catch {
       // ignore
     }
@@ -66,7 +69,7 @@ async function writeAtprotoFollowRecord(
     ],
     site
   );
-  return commit.results[0]?.rkey ?? null;
+  return { rkey: commit.results[0]?.rkey ?? null, reused: false };
 }
 
 /**
@@ -79,7 +82,8 @@ export async function writePendingAtprotoFollows(runtime: SumiRuntime, site: Sit
   if (!account.active) return 0;
   const pending = (await listFollowing(runtime.db, { kind: "atproto" })).filter((f) => !f.rkey && f.status === "active");
   for (const follow of pending) {
-    const rkey = await writeAtprotoFollowRecord(runtime, site, account, follow.targetId);
+    const { rkey, reused } = await writeAtprotoFollowRecord(runtime, site, account, follow.targetId);
+    if (reused) await runtime.db.execute("DELETE FROM website_discovery WHERE actor_id = ?", [follow.id]);
     if (rkey) await upsertFollowing(runtime.db, { kind: "atproto", targetId: follow.targetId, rkey, status: follow.status, source: follow.source });
   }
   return pending.length;
@@ -92,16 +96,17 @@ async function applyAtprotoFollow(
   fallbackOrigin: string,
   source: FollowingSource,
   displayNameOverride?: string
-): Promise<{ record: FollowingRecord; created: boolean }> {
+): Promise<{ record: FollowingRecord; created: boolean; reused: boolean }> {
   const existing = await getFollowingByTarget(runtime.db, "atproto", target.targetId);
   const account = await ensurePdsAccount(runtime.db, site, fallbackOrigin);
 
   let rkey = existing?.rkey ?? null;
+  let reused = false;
   if (!rkey && account.active) {
-    rkey = await writeAtprotoFollowRecord(runtime, site, account, target.targetId);
+    ({ rkey, reused } = await writeAtprotoFollowRecord(runtime, site, account, target.targetId));
   }
 
-  return upsertFollowing(runtime.db, {
+  const result = await upsertFollowing(runtime.db, {
     kind: "atproto",
     targetId: target.targetId,
     handle: target.handle,
@@ -113,6 +118,7 @@ async function applyAtprotoFollow(
     status: "active",
     source,
   });
+  return { ...result, reused };
 }
 
 async function applyActivityPubFollow(
@@ -199,19 +205,15 @@ export async function followTarget(
     if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
       return { items: [], created: 0, discovered: 0 };
     }
-    const existingForUrl = [
-      ...(input.url ? await findFollowingByUrl(runtime.db, input.url) : []),
-      ...(input.feedUrl ? await findFollowingByUrl(runtime.db, input.feedUrl) : []),
-    ];
-    const seenIds = new Set<string>();
-    for (const prev of existingForUrl) {
-      if (seenIds.has(prev.id)) continue;
-      seenIds.add(prev.id);
-      if (prev.kind === "activitypub" || prev.kind === "atproto") {
+    const feedUrl = input.feedUrl?.trim() || rawUrl;
+    const blog = await getFollowingByTarget(runtime.db, "rss", feedUrl);
+    if (blog) await unlinkWebsite(runtime, site, blog.id, fallbackOrigin);
+    for (const prev of await findFollowingByUrl(runtime.db, feedUrl)) {
+      if (prev.feedUrl !== feedUrl || prev.source !== "api") continue;
+      if (!blog && prev.importDecision !== "website" && prev.kind !== "rss") {
         await undoSingleFollow(runtime, site, prev, fallbackOrigin);
       }
     }
-    const feedUrl = input.feedUrl?.trim() || rawUrl;
     const siteUrl = input.url?.trim() || null;
     const res = await upsertFollowing(runtime.db, {
       kind: "rss",
@@ -252,24 +254,47 @@ export async function followTarget(
       ...(input.feedUrl ? await findFollowingByUrl(runtime.db, input.feedUrl) : []),
     ];
     for (const row of prior) {
-      if (row.kind === "rss" && row.role === "lens_only") {
+      if (row.kind === "rss" && row.role === "lens_only" && targets.some(t => t.feedUrl === row.feedUrl)) {
         await deleteFollowingById(runtime.db, row.id);
       }
     }
   }
 
+  const explicitActor = input.kind || input.actorUri || input.did || input.handle?.replace(/^@/, "").includes("@")
+    || (input.handle && !input.url && !input.feedUrl) || /^https?:\/\/bsky\.app\/profile\//i.test(input.url ?? input.feedUrl ?? "");
+  const websiteCandidates: FollowingRecord[] = [];
+  const createdProfiles = new Set<string>();
   const items: FollowingRecord[] = [];
   let created = 0;
 
   for (const target of targets) {
     if (target.kind === "atproto") {
+      // A direct or imported account keeps its own subscription URL and name.
+      // Use the discovery metadata only to create the separate website.
+      if (!explicitActor && source === "api" && target.feedUrl && target.siteUrl) {
+        const existing = await getFollowingByTarget(runtime.db, target.kind, target.targetId);
+        if (existing) {
+          const candidate = { ...existing, ...target, source, displayName: input.displayName || target.displayName };
+          if (hasWebsiteFeed(candidate) && !await runtime.db.first("SELECT 1 FROM website_discovery WHERE actor_id = ?", [existing.id])) {
+            items.push(existing);
+            websiteCandidates.push(candidate);
+            continue;
+          }
+        }
+      }
       const res = await applyAtprotoFollow(runtime, site, target, fallbackOrigin, source, input.displayName);
+      websiteCandidates.push(res.record);
       items.push(res.record);
       if (res.created) created++;
+      if (res.created && !res.reused) createdProfiles.add(res.record.id);
     } else if (target.kind === "activitypub") {
       const res = await applyActivityPubFollow(runtime, site, target, fallbackOrigin, source, input.displayName);
+      websiteCandidates.push(res.record);
       items.push(res.record);
-      if (res.created) created++;
+      if (res.created) {
+        created++;
+        createdProfiles.add(res.record.id);
+      }
     } else {
       const res = await upsertFollowing(runtime.db, {
         kind: "rss",
@@ -287,7 +312,16 @@ export async function followTarget(
     }
   }
 
-  return { items, created, discovered: targets.length };
+  if (hasProtocolTargets && source === "api" && !explicitActor) {
+    const blogs = await storeWebsites(runtime.db, websiteCandidates, createdProfiles);
+    items.push(...blogs.items);
+    created += blogs.created;
+  } else {
+    for (const actor of items.filter(item => item.kind !== "rss")) {
+      await runtime.db.execute("DELETE FROM website_discovery WHERE actor_id = ?", [actor.id]);
+    }
+  }
+  return { items, created, discovered: items.length };
 }
 
 async function undoSingleFollow(
@@ -325,6 +359,48 @@ async function undoSingleFollow(
   await deleteFollowingById(runtime.db, record.id);
 }
 
+export function registerWebsiteCleanup() {
+  registerJobHandler(CLEANUP_WEBSITE_FOLLOW, async ({ payload }, runtime) => {
+    if (typeof payload.id !== "string") return;
+    const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? "");
+    const actor = await getFollowingById(runtime.db, payload.id);
+    if (!actor || actor.kind !== "atproto" || actor.importDecision !== "website" ||
+        actor.inBlogroll || actor.status !== "active" || !hasWebsiteFeed(actor) ||
+        actor.updatedAt !== payload.revision || actor.targetId !== payload.target ||
+        actor.rkey !== payload.rkey || actor.feedUrl !== payload.feed) return;
+    const linked = await runtime.db.first(
+      "SELECT 1 FROM following WHERE kind = 'rss' AND feed_url = ? UNION ALL SELECT 1 FROM website_discovery WHERE actor_id = ? LIMIT 1",
+      [actor.feedUrl, actor.id]
+    );
+    if (linked) return;
+    if (actor.rkey) {
+      if (!site.features.atprotoPds) return;
+      const account = await ensurePdsAccount(runtime.db, site, site.url);
+      if (!account.active) return;
+      const record = await runtime.db.first<{ value_json: string }>(
+        "SELECT value_json FROM pds_records WHERE collection = 'app.bsky.graph.follow' AND rkey = ?", [actor.rkey]
+      );
+      if (!record || JSON.parse(record.value_json)?.subject !== actor.targetId) return;
+    }
+    await undoSingleFollow(runtime, site, actor, site.url);
+  });
+}
+
+async function unlinkWebsite(runtime: SumiRuntime, site: SiteSettings, id: string, origin: string) {
+  const exclusive = await runtime.db.query<{ actor_id: string }>(
+    `SELECT actor_id FROM website_discovery WHERE website_id = ?
+       AND actor_id NOT IN (SELECT actor_id FROM website_discovery WHERE website_id != ?)`,
+    [id, id]
+  );
+  for (const { actor_id } of exclusive) {
+    const actor = await getFollowingById(runtime.db, actor_id);
+    if (actor && actor.kind !== "rss" && actor.source === "api") {
+      await undoSingleFollow(runtime, site, actor, origin);
+    }
+  }
+  await runtime.db.execute("DELETE FROM website_discovery WHERE website_id = ?", [id]);
+}
+
 export async function unfollowById(
   runtime: SumiRuntime,
   id: string,
@@ -333,6 +409,9 @@ export async function unfollowById(
   const existing = await getFollowingById(runtime.db, id);
   if (!existing) return { deleted: false, id };
   const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? fallbackOrigin);
+  if (existing.kind === "rss" && existing.role === "standalone") {
+    await unlinkWebsite(runtime, site, existing.id, fallbackOrigin);
+  }
   await undoSingleFollow(runtime, site, existing, fallbackOrigin);
   return { deleted: true, id };
 }

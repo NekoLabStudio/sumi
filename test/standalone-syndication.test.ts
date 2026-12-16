@@ -56,16 +56,16 @@ describe("Standalone cross-posting", () => {
     const { db } = handle.runtime;
     const fallback = "https://example.test";
     await updateSiteSettings(db, { features: { ...(await getSiteSettings(db, fallback)).features, syndication: true, activitypub: false }, syndicationConfig: { targets: ["mastodon"], settings: {} } }, fallback);
-    await upsertProviderCredential(db, { provider: "mastodon", credentials: { instanceUrl: "https://mastodon.social", accessToken: "tok" } });
+    await upsertProviderCredential(db, { provider: "mastodon", credentials: { instanceUrl: "https://social.example.org", accessToken: "tok" } });
 
     const post = await createPost(db, { kind: "post", markdown: "Gone soon.", status: "published" }, "dated");
     const deleted: string[] = [];
     handle.runtime.fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url === "https://mastodon.social/api/v1/statuses" && init?.method === "POST") {
+      if (url === "https://social.example.org/api/v1/statuses" && init?.method === "POST") {
         // The owner deletes the post while Mastodon is still answering
         await db.execute("UPDATE posts SET status = 'deleted' WHERE id = ?", [post.id]);
-        return Response.json({ id: "s1", url: "https://mastodon.social/@me/s1" });
+        return Response.json({ id: "s1", url: "https://social.example.org/@me/s1" });
       }
       if (init?.method === "DELETE") {
         deleted.push(url);
@@ -77,7 +77,7 @@ describe("Standalone cross-posting", () => {
     await triggerPostPublishedHooks(post, handle.runtime, { firstPublish: true });
     expect((await handle.runScheduled()).failedJobs).toBe(0);
     await handle.runScheduled();
-    expect(deleted).toEqual(["https://mastodon.social/api/v1/statuses/s1"]);
+    expect(deleted).toEqual(["https://social.example.org/api/v1/statuses/s1"]);
     expect((await getPostById(db, post.id))?.syndication).toEqual({});
   });
 });
