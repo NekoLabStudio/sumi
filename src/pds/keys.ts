@@ -34,22 +34,21 @@ function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
 }
 
 export async function importP256SigningKey(jwk: JsonWebKey): Promise<P256PrivateKeyExportable> {
-  const privateKey = await crypto.subtle.importKey(
-    "jwk",
-    jwk,
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign"]
+  // Keep Web Crypto's JWK validation (including permitted key usages).
+  await crypto.subtle.importKey(
+    "jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]
   );
-  const { d: _d, key_ops: _ops, ...pubJwk } = jwk;
-  const publicKey = await crypto.subtle.importKey(
-    "jwk",
-    { ...pubJwk, ext: true, key_ops: ["verify"] },
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["verify"]
-  );
-  return P256PrivateKeyExportable.importCryptoKeyPair({ privateKey, publicKey });
+  const { d } = jwk;
+  if (!d) throw new Error("Missing P-256 private key");
+  const scalar = base64UrlToBytes(d);
+  try {
+    const key = await P256PrivateKeyExportable.importRaw(scalar);
+    const { x, y } = await key.exportPublicKey("jwk");
+    if (x !== jwk.x || y !== jwk.y) throw new Error("P-256 public key mismatch");
+    return key;
+  } finally {
+    scalar.fill(0);
+  }
 }
 
 /**

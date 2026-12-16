@@ -97,9 +97,10 @@ export async function handleDeleteFollowingByUrlApi(c: AppContext): Promise<Resp
 
 export async function handleFailedImportApi(c: AppContext): Promise<Response> {
   const id = c.req.param("id");
-  const body = await c.req.json().catch(() => null);
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
   if (!id || typeof body?.feedUrl !== "string" || typeof body.targetId !== "string" ||
-      typeof body.updatedAt !== "string" || !["gone", "missing", "blueskyUnavailable", "blueskyRestricted"].includes(body.reason)) {
+      typeof body.updatedAt !== "string" || typeof body.reason !== "string" ||
+      !["gone", "missing", "blueskyUnavailable", "blueskyRestricted"].includes(body.reason)) {
     return c.json({ error: "invalid_request" }, 400);
   }
   const deleted = await reconcileFailedImport(c.get("runtime"), new URL(c.req.url).origin,
@@ -109,7 +110,7 @@ export async function handleFailedImportApi(c: AppContext): Promise<Response> {
 
 export async function handleImportReviewApi(c: AppContext): Promise<Response> {
   const id = c.req.param("id");
-  const body = await c.req.json().catch(() => null);
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
   if (!id || typeof body?.feedUrl !== "string" || typeof body.targetId !== "string" ||
       typeof body.updatedAt !== "string" || body.action !== "imported") {
     return c.json({ error: "invalid_request" }, 400);
