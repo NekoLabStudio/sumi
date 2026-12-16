@@ -7,7 +7,7 @@ COPY scripts ./scripts
 COPY docs ./docs
 RUN bun scripts/generate-embedded-docs.mjs && bun build --compile --minify src/cli.ts --outfile /app/sumi
 
-FROM alpine:3.21
+FROM alpine:3.24
 RUN apk add --no-cache libstdc++ libgcc ca-certificates wget \
   && addgroup -g 10001 -S sumi \
   && adduser -u 10001 -S -G sumi -h /data sumi \
