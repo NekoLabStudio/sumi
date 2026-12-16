@@ -53,6 +53,7 @@ Check the running version in **Updates**. Open an existing post, load a photo, s
 ## Versions
 
 <!-- newest-first -->
+- [Sumi 3.0.0](/upgrading/3.0.0/)
 - [Sumi 2.6.0](/upgrading/2.6.0/)
 - [Sumi 2.5.0](/upgrading/2.5.0/)
 - [Sumi 2.4.1](/upgrading/2.4.1/)

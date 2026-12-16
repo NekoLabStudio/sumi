@@ -1,4 +1,4 @@
-export const SUMI_VERSION = "3.0.0-alpha.1";
+export const SUMI_VERSION = "3.0.0";
 
 export interface SiteFeatures {
   syndication: boolean;
