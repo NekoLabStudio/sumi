@@ -2,15 +2,15 @@ import { decodeBase64ToBytes } from "../github/client.js";
 
 /**
  * Pinned Ed25519 SPKI public key used to verify Sumi release checksum manifests (`SHA256SUMS.txt.sig`).
- * The corresponding private key is stored exclusively in the `release` GitHub Actions environment
+ * The corresponding private key is stored exclusively in the `release-signing` GitHub Actions environment
  * (`SUMI_RELEASE_SIGNING_KEY`).
  */
 export const SUMI_RELEASE_PUBLIC_KEY_SPKI_B64 =
-  "MCowBQYDK2VwAyEARnCzkjWc3l6tf8OIR088mUPv+U4QnAkZPWotAcOhKds=";
+  "MCowBQYDK2VwAyEA88zJ50LjKTbcqV5WkIkJuo59TWlkNL4d4LbNVxApNxE=";
 
 export const SUMI_RELEASE_DOWNLOAD_BASE = "https://github.com/NekoLabStudio/sumi/releases/download";
 
-const VALID_RELEASE_TAG_RE = /^v?3\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
+const VALID_RELEASE_TAG_RE = /^v?([3-9]|[1-9][0-9]+)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
 const SAFE_ASSET_FILENAME_RE = /^[A-Za-z0-9._-]+$/;
 
 export function isValidReleaseTag(raw: string): boolean {

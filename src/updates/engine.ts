@@ -256,9 +256,11 @@ export async function fetchLatestCompatibleReleaseFromNetwork(
       const data = (await res.json()) as {
         version?: string;
         prerelease?: boolean;
+        byMajor?: Record<string, string>;
       };
-      if (data.version) {
-        const cleanVersion = normalizeReleaseVersion(data.version);
+      const version = data.byMajor?.[current.major] ?? data.version;
+      if (version) {
+        const cleanVersion = normalizeReleaseVersion(version);
         const parsed = cleanVersion ? parseSemVer(cleanVersion) : null;
         if (cleanVersion && parsed && isCompatibleRelease(parsed, current)) {
           return {

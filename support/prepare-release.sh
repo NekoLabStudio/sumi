@@ -17,9 +17,14 @@ cd "$(dirname "$0")/.."
 
 VERSION="${1:-}"
 
-if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+pattern='^([3-9]|[1-9][0-9]+)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+if [[ ! "$VERSION" =~ $pattern || ${#VERSION} -gt 128 ]]; then
   echo "usage: support/prepare-release.sh <MAJOR.MINOR.PATCH[-prerelease]>" >&2
   exit 1
+fi
+
+if [ "${2:-}" = "--check-version" ]; then
+  exit 0
 fi
 
 ENV_FILE="src/env.ts"

@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v3.*"
+      - "v*.*.*"
 
 permissions:
   contents: read
@@ -17,6 +17,7 @@ jobs:
       - name: Verify version matches tag
         run: |
           TAG_VER="${GITHUB_REF_NAME#v}"
+          bash support/prepare-release.sh "$TAG_VER" --check-version
           PKG_VER="$(node -p "require('./package.json').version")"
           ENV_VER="$(sed -n 's/.*SUMI_VERSION = "\([^"]*\)".*/\1/p' src/env.ts)"
           if [ "$TAG_VER" != "$PKG_VER" ] || [ "$TAG_VER" != "$ENV_VER" ]; then
@@ -81,7 +82,7 @@ jobs:
           path: dist/sumi-worker.js
 
   publish-docker:
-    needs: [verify-version]
+    needs: [publish]
     name: Build & publish GHCR Docker image
     runs-on: ubuntu-latest
     permissions:
@@ -118,15 +119,18 @@ jobs:
           cache-to: type=gha,mode=max
 
   publish:
-    needs: [build-binaries, build-worker, publish-docker]
+    needs: [build-binaries, build-worker]
     runs-on: ubuntu-latest
-    environment: release
+    environment: release-signing
     permissions:
       contents: write
     steps:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
@@ -136,6 +140,9 @@ jobs:
           SUMI_RELEASE_SIGNING_KEY: ${{ secrets.SUMI_RELEASE_SIGNING_KEY }}
         run: |
           cd dist
+          for asset in sumi-darwin-arm64 sumi-linux-arm64 sumi-linux-x64 sumi-windows-x64.exe sumi-worker.js; do
+            test -s "$asset"
+          done
           sha256sum sumi-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
           node -e '
@@ -145,6 +152,12 @@ jobs:
             (async () => {
               const pkcs8 = Buffer.from(b64, "base64");
               const key = await crypto.subtle.importKey("pkcs8", pkcs8, "Ed25519", false, ["sign"]);
+              const {createPrivateKey, createPublicKey} = require("node:crypto");
+              const pub = createPublicKey(createPrivateKey({key: pkcs8, type: "pkcs8", format: "der"}));
+              const pin = pub.export({type: "spki", format: "der"}).toString("base64");
+              for (const file of ["../src/updates/signing.ts", "../support/install.sh"]) {
+                if (!fs.readFileSync(file, "utf8").includes(pin)) throw Error("Signing key mismatch in " + file);
+              }
               const payload = fs.readFileSync("SHA256SUMS.txt");
               const sig = Buffer.from(await crypto.subtle.sign("Ed25519", key, payload)).toString("base64");
               fs.writeFileSync("SHA256SUMS.txt.sig", sig + "\n", "utf8");
@@ -162,6 +175,7 @@ jobs:
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           prerelease: ${{ steps.rel.outputs.prerelease }}
+          fail_on_unmatched_files: true
           generate_release_notes: true
           files: |
             dist/sumi-*

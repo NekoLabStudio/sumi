@@ -35,8 +35,12 @@ jobs:
           fetch-depth: 0
 
       - name: Build site
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 docs-site/build.py --output dist/docs-site
+          set -o pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq 'add // []' > "$RUNNER_TEMP/releases.json"
+          python3 docs-site/build.py --releases "$RUNNER_TEMP/releases.json" --output dist/docs-site
           test -s dist/docs-site/install.sh
           test -s dist/docs-site/latest.json
           test -s dist/docs-site/self-hosting/index.html

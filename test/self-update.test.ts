@@ -3,10 +3,18 @@ import { createTestHarness, type TestHarness } from "./setup.js";
 import { encodeBase64Bytes } from "../src/github/client.js";
 import {
   compareSemVer,
+  fetchLatestCompatibleReleaseFromNetwork,
   isCompatibleRelease,
   parseSemVer,
   sha256HexBytes,
 } from "../src/updates/engine.js";
+
+it("selects the installed major from the published release manifest", async () => {
+  const manifest = { version: "10.0.0", byMajor: { "3": "3.2.1", "10": "10.0.0" } };
+  const fetchRelease = async () => Response.json(manifest);
+  expect((await fetchLatestCompatibleReleaseFromNetwork(fetchRelease, "3.0.0"))?.version).toBe("3.2.1");
+  expect((await fetchLatestCompatibleReleaseFromNetwork(fetchRelease, "10.0.0-rc.1"))?.version).toBe("10.0.0");
+});
 
 async function makeTestReleaseSigner() {
   const kp = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;

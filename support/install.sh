@@ -210,7 +210,7 @@ case "$REPOSITORY" in
     exit 1
     ;;
 esac
-if ! printf '%s\n' "$VERSION" | grep -Eq '^3\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+if ! printf '%s\n' "$VERSION" | grep -Eq '^([3-9]|[1-9][0-9]+)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
   echo "Invalid Sumi version: $VERSION" >&2
   exit 1
 fi
@@ -242,7 +242,7 @@ if [ "$REPOSITORY" = "NekoLabStudio/sumi" ] && command -v openssl >/dev/null 2>&
     openssl base64 -d -A -in "$SIG_B64_PATH" -out "$SIG_BIN_PATH" 2>/dev/null || openssl base64 -d -in "$SIG_B64_PATH" -out "$SIG_BIN_PATH"
     cat >"$PUBKEY_PATH" <<'EOF'
 -----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEARnCzkjWc3l6tf8OIR088mUPv+U4QnAkZPWotAcOhKds=
+MCowBQYDK2VwAyEA88zJ50LjKTbcqV5WkIkJuo59TWlkNL4d4LbNVxApNxE=
 -----END PUBLIC KEY-----
 EOF
     if ! openssl pkeyutl -verify -pubin -inkey "$PUBKEY_PATH" -rawin -in "$SUMS_PATH" -sigfile "$SIG_BIN_PATH" >/dev/null 2>&1; then

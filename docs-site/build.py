@@ -22,6 +22,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the Sumi documentation site.")
+    parser.add_argument("--releases", type=Path, help="GitHub releases and uploaded assets as JSON")
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", type=Path, default=Path("dist/docs-site"))
     args = parser.parse_args()
@@ -33,6 +34,8 @@ def main() -> None:
 
     reset_output(output)
     copy_static(repo, output)
+    releases = json.loads(args.releases.read_text(encoding="utf-8")) if args.releases else []
+    write_latest_release_manifest(releases, output)
     build_all_versions(repo, output)
     write_not_found(output)
 
@@ -265,61 +268,38 @@ def reset_output(output: Path) -> None:
     output.mkdir(parents=True)
 
 
-def _semver_sort_key(version: str) -> tuple[int, int, int, int, str]:
-    core, _, pre = version.partition("-")
-    parts = core.split(".")
-    major = int(parts[0]) if len(parts) > 0 and parts[0].isdigit() else 0
-    minor = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-    patch = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-    # Stable releases sort higher than prereleases of the same core version.
-    is_stable = 1 if not pre else 0
-    return (major, minor, patch, is_stable, pre)
-
-
-def write_latest_release_manifest(repo: Path, output: Path) -> None:
-    """Write /sumi/latest.json so clients (like Inkstead) can check the latest Sumi v3 release without GitHub API rate limits."""
-    listing = subprocess.run(
-        ["git", "-C", str(repo), "tag", "--list", "v3.*"],
-        check=False, capture_output=True, text=True,
-    )
-    stable_versions: list[str] = []
-    pre_versions: list[str] = []
-    for tag in listing.stdout.split():
-        m = re.fullmatch(r"v(3\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?", tag)
-        if not m:
+def write_latest_release_manifest(releases: list[dict], output: Path) -> None:
+    """Use stable, published releases with complete downloads. A tag can precede its assets."""
+    required = {"sumi-worker.js", "SHA256SUMS.txt", "SHA256SUMS.txt.sig", "sumi-darwin-arm64",
+                "sumi-linux-x64", "sumi-linux-arm64", "sumi-windows-x64.exe"}
+    latest: dict[int, tuple[int, int, int]] = {}
+    for release in releases:
+        if release["draft"] or release["prerelease"] or not release["published_at"]:
             continue
-        version = tag[1:]
-        if m.group(2):
-            pre_versions.append(version)
-        else:
-            stable_versions.append(version)
+        match = re.fullmatch(r"v([3-9]|[1-9][0-9]+)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", release["tag_name"])
+        if not match:
+            continue
+        assets = {a["name"] for a in release["assets"] if a["state"] == "uploaded" and a["size"] > 0}
+        if not required <= assets:
+            continue
+        major, minor, patch = map(int, match.groups())
+        latest[major] = max(latest.get(major, (0, 0, 0)), (major, minor, patch))
 
-    chosen: str | None = None
-    if stable_versions:
-        chosen = sorted(stable_versions, key=_semver_sort_key)[-1]
-    elif pre_versions:
-        chosen = sorted(pre_versions, key=_semver_sort_key)[-1]
-    else:
-        pkg_path = repo / "package.json"
-        if pkg_path.exists():
-            pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
-            ver = str(pkg.get("version", "")).strip()
-            if ver.startswith("3."):
-                chosen = ver
-
-    if not chosen:
-        return
-
-    tag = f"v{chosen}"
-    release_base = f"https://github.com/NekoLabStudio/sumi/releases/download/{tag}"
-    manifest = {
-        "version": chosen,
-        "major": 3,
-        "tag": tag,
-        "prerelease": "-" in chosen,
-        "workerUrl": f"{release_base}/sumi-worker.js",
-        "checksumsUrl": f"{release_base}/SHA256SUMS.txt",
-    }
+    versions = {str(k): ".".join(map(str, latest[k])) for k in sorted(latest)}
+    manifest = {}
+    if latest:
+        major = max(latest)
+        version = versions[str(major)]
+        base = f"{REPOSITORY_URL}/releases/download/v{version}"
+        manifest = {
+            "version": version,
+            "major": major,
+            "tag": f"v{version}",
+            "prerelease": False,
+            "workerUrl": f"{base}/sumi-worker.js",
+            "checksumsUrl": f"{base}/SHA256SUMS.txt",
+        }
+    manifest["byMajor"] = versions
     (output / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
@@ -330,8 +310,6 @@ def copy_static(repo: Path, output: Path) -> None:
         shutil.copy2(repo / "docs" / "assets" / name, output / "static" / name)
     # The documented install command is `curl -fsSL <origin>/sumi/install.sh | sh`.
     shutil.copy2(repo / "support" / "install.sh", output / "install.sh")
-    # Static release manifest for clients checking for newer Sumi v3 Worker bundles.
-    write_latest_release_manifest(repo, output)
     # sumi.json's $schema points here for v2 sites if present.
     schema_src = repo / "support" / "sumi.schema.json"
     if schema_src.exists():

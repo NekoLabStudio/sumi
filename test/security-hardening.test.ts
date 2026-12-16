@@ -358,6 +358,9 @@ describe("Security hardening regressions (C-01..C-06, H-01..H-10, M-01..M-09)", 
 
   it("C-06: rejects unpinned update URLs, invalid tags, missing signatures and forged Ed25519 signatures", async () => {
     expect(isValidReleaseTag("v3.1.0")).toBe(true);
+    expect(isValidReleaseTag("v2.6.0")).toBe(false);
+    expect(isValidReleaseTag("v10.1.0-rc.2")).toBe(true);
+    expect(isValidReleaseTag("v4.1.0-rc.")).toBe(false);
     expect(isValidReleaseTag("3.1.0-rc.1")).toBe(true);
     expect(isValidReleaseTag("../evil")).toBe(false);
     expect(isValidReleaseTag("v3.1.0/../../foo")).toBe(false);
