@@ -1,3 +1,5 @@
+import { isMediaPost } from "../syndication/presentation.js";
+import { blueskyPresentation } from "../syndication/bluesky-presentation.js";
 import type { SumiRuntime } from "../ports/index.js";
 import { getPostById, type PostRecord } from "../db/posts.js";
 import { effectiveSiteAuthor, getSiteSettings, type SiteSettings } from "../db/site.js";
@@ -6,8 +8,6 @@ import { enqueueJob } from "../db/jobs.js";
 import { inferMimeType } from "../media/dimensions.js";
 import {
   canonicalPostUrl,
-  extractBlueskyFacets,
-  formatSyndicationText,
   htmlToPlainText,
 } from "../syndication/text.js";
 import { isBskyTargetUrl, resolveBskyReplyRefs } from "../syndication/reply-resolver.js";
@@ -265,11 +265,9 @@ export async function publishPostToEmbeddedPds(
   //    - For titled long-form articles: just the title and canonical link (with UTF-8 link facet).
   //    - For untitled notes/photos/videos: full text + uploaded media blobs.
   if (site.pdsConfig.publishBskyPost) {
-    const text = formatSyndicationText(post, canonicalUrl, { maxLength: 300 });
-    const facets = extractBlueskyFacets(text);
     let embed: Record<string, unknown> | undefined;
 
-    if (!post.title && runtime.media) {
+    if (isMediaPost(post) && runtime.media) {
       if (post.videos.length > 0) {
         const video = post.videos[0]!;
         const loaded = await loadLocalMediaForBlob(runtime, site.url, video.url);
@@ -327,6 +325,7 @@ export async function publishPostToEmbeddedPds(
       replyRef = resolved;
     }
 
+    const { text, facets, attachment } = await blueskyPresentation(runtime, post, canonicalUrl, embed);
     const existingRkey = existingByCollection.get("app.bsky.feed.post");
     writes.push({
       action: existingRkey ? "update" : "create",
@@ -338,7 +337,7 @@ export async function publishPostToEmbeddedPds(
         text,
         createdAt,
         ...(facets.length > 0 ? { facets } : {}),
-        ...(embed ? { embed } : {}),
+        ...(attachment ? { embed: attachment } : {}),
         ...(replyRef ? { reply: replyRef } : {}),
       },
     });

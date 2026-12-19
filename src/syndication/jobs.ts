@@ -142,7 +142,7 @@ export function registerSyndicationHooks(): void {
     // "Share now" retries skips too, since some (such as a reconnect being needed) can clear up
     const retrySkipped = job.payload.retrySkipped === true;
 
-    for (const target of requestedTargets) {
+    for (const target of new Set(requestedTargets)) {
       const existing = post.syndication[target];
       if (existing?.status === "published" || (existing?.status === "skipped" && !retrySkipped)) {
         continue;
@@ -152,6 +152,7 @@ export function registerSyndicationHooks(): void {
         const saved = await mergePostSyndication(runtime.db, post.id, {
           [target]: {
             status: result.status,
+            ...(target.startsWith("buffer:") && result.id && !result.url ? { awaitingDelivery: true } : {}),
             id: result.id,
             url: result.url,
             publishedAt: new Date().toISOString(),
@@ -167,7 +168,12 @@ export function registerSyndicationHooks(): void {
           return;
         }
         if (target.startsWith("buffer:") && result.status === "published" && result.id && !result.url) {
-          await scheduleBufferLinkCheck(runtime, { postId: post.id, target, bufferPostId: result.id }, 0);
+          // Buffer already owns the post. A polling failure must never cause a second share.
+          try {
+            await scheduleBufferLinkCheck(runtime, { postId: post.id, target, bufferPostId: result.id }, 0);
+          } catch {
+            // The delivery endpoint reports an unconfirmed outcome when no check is queued.
+          }
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -199,12 +205,12 @@ export function registerSyndicationHooks(): void {
     const site = await getSiteSettings(runtime.db, runtime.config.siteUrl ?? "");
     const outcome = await fetchBufferPostOutcome(runtime, site, bufferPostId);
     if (outcome.status === "sent") {
-      if (outcome.url) await mergePostSyndication(runtime.db, post.id, { [target]: { ...entry, url: outcome.url } });
+      await mergePostSyndication(runtime.db, post.id, { [target]: { ...entry, awaitingDelivery: false, url: outcome.url } });
       return;
     }
     if (outcome.status === "error") {
       await mergePostSyndication(runtime.db, post.id, {
-        [target]: { ...entry, status: "failed", error: outcome.error ?? "Buffer couldn't send this post." },
+        [target]: { ...entry, awaitingDelivery: false, status: "failed", error: outcome.error ?? "Buffer couldn't send this post." },
       });
       return;
     }

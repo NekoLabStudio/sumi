@@ -10,7 +10,6 @@ export interface BufferServiceInfo {
   bufferService: string;
   requiresMedia: boolean;
   requiresVideo: boolean;
-  longForm: boolean;
   excluded: boolean;
   characterLimit: number;
 }
@@ -43,7 +42,6 @@ const BUFFER_TO_CANONICAL: Record<string, string> = {
 const EXCLUDED_BUFFER_SERVICES = new Set(["googlebusiness", "mastodon", "bluesky", "pixelfed", "flickr"]);
 const MEDIA_REQUIRED_SERVICES = new Set(["instagram", "pinterest"]);
 const VIDEO_REQUIRED_SERVICES = new Set(["tiktok", "youtube"]);
-const LONG_FORM_SERVICES = new Set(["linkedin"]);
 const CHARACTER_LIMITS: Record<string, number> = {
   linkedin: 3000,
   threads: 500,
@@ -79,7 +77,6 @@ export function resolveBufferService(service: string): BufferServiceInfo {
     bufferService,
     requiresMedia: MEDIA_REQUIRED_SERVICES.has(canonical) || VIDEO_REQUIRED_SERVICES.has(canonical),
     requiresVideo: VIDEO_REQUIRED_SERVICES.has(canonical),
-    longForm: LONG_FORM_SERVICES.has(canonical),
     excluded: EXCLUDED_BUFFER_SERVICES.has(bufferService) || EXCLUDED_BUFFER_SERVICES.has(canonical),
     characterLimit: CHARACTER_LIMITS[canonical] ?? 500,
   };
