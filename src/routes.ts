@@ -1,3 +1,5 @@
+import { handlePostDelivery, handleRetryDelivery } from "./syndication/delivery.js";
+import { handleSyndicationPreview } from "./syndication/preview.js";
 import { registerWebsiteCleanup } from "./following/service.js";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -418,6 +420,9 @@ export function createApp(runtime: SumiRuntime, options: CreateAppOptions = {}):
   app.get("/api/v1/posts/:id", requireAuth("admin"), handleGetPostApi);
   app.patch("/api/v1/posts/:id", requireAuth("update"), handleUpdatePostApi);
   app.delete("/api/v1/posts/:id", requireAuth("delete"), handleDeletePostApi);
+  app.post("/api/v1/syndication/preview", requireAuth("admin"), handleSyndicationPreview);
+  app.get("/api/v1/posts/:id/delivery", requireAuth("admin"), handlePostDelivery);
+  app.post("/api/v1/posts/:id/delivery/retry", requireAuth("admin"), handleRetryDelivery);
   app.post("/api/v1/posts/:id/syndicate", requireAuth("admin"), handleTriggerSyndicationApi);
   app.get("/api/v1/syndication/providers", requireAuth("admin"), handleListSyndicationProvidersApi);
   app.put("/api/v1/syndication/providers/:provider", requireAuth("admin"), handlePutSyndicationProviderApi);

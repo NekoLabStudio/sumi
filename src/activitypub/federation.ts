@@ -43,6 +43,7 @@ import {
 import { getPostById, getPostByUrlPath, listPosts, type PostRecord } from "../db/posts.js";
 import { inferMimeType } from "../media/dimensions.js";
 import { registerJobHandler, registerPostDeletedHook, registerPostPublishedHook } from "../jobs/runner.js";
+import { isMediaPost } from "../syndication/presentation.js";
 import { canonicalPostUrl, htmlToPlainText } from "../syndication/text.js";
 import { isBskyTargetUrl } from "../syndication/reply-resolver.js";
 import { upsertWebmention } from "../webmentions/db.js";
@@ -99,12 +100,13 @@ export function buildNoteForPost(
   let contentHtml: string;
   const attachments: Array<Image | Document> = [];
 
-  if (post.title && post.title.trim()) {
+  if (post.title && !isMediaPost(post)) {
     const safeTitle = escapeHtml(post.title.trim());
     const safeUrl = escapeHtml(canonicalUrl);
     contentHtml = `<p>${safeTitle}</p><p><a href="${safeUrl}">${safeUrl}</a></p>`;
   } else {
     contentHtml = (post.html && absolutizeHtmlUrls(post.html, site.url)) || `<p><a href="${escapeHtml(canonicalUrl)}">${escapeHtml(canonicalUrl)}</a></p>`;
+    if (post.title?.trim()) contentHtml = "<p>" + escapeHtml(post.title.trim()) + "</p>" + contentHtml;
     for (const photo of post.photos) {
       const url = canonicalPostUrl(site.url, photo.url);
       attachments.push(
