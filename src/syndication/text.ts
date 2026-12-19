@@ -1,29 +1,8 @@
-import { decodeHTML } from "entities";
+import { plainBody } from "./prose.js";
+import { present, urlsIn, type Presentation } from "./presentation.js";
 import type { PostRecord } from "../db/posts.js";
 
-/**
- * Plain text for networks that don't take HTML. Links keep their address, as
- * "text (url)" unless the text already is the address, a #hashtag or an @mention.
- */
-export function htmlToPlainText(html: string): string {
-  return decodeHTML(
-    html
-      .replace(/<a\b[^>]*\bhref\s*=\s*(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi, (_m, _q: string, rawHref: string, inner: string) => {
-        const href = decodeHTML(rawHref).trim();
-        const text = inner.replace(/<[^>]+>/g, "").trim();
-        // Hashtags and @mentions are links in Mastodon's HTML but read as themselves
-        if (!/^https?:\/\//i.test(href) || /^[#@]/.test(decodeHTML(text))) return inner;
-        const bare = (value: string) => decodeHTML(value).replace(/^https?:\/\//i, "").replace(/\/$/, "");
-        return !text || bare(text) === bare(href) ? href : `${inner} (${href})`;
-      })
-      .replace(/<\/(p|div|li|blockquote|h[1-6])>/gi, "\n\n")
-      .replace(/<br\s*\/?>\r?\n?/gi, "\n")
-      .replace(/<[^>]+>/g, "")
-  )
-    .replace(/[ \t\u00a0]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
+export const htmlToPlainText = plainBody;
 
 export function canonicalPostUrl(siteUrl: string, urlPath: string): string {
   const trimmed = urlPath.trim();
@@ -60,30 +39,8 @@ export function truncateSyndicationText(text: string, max: number): string {
   return `${out.trimEnd()}…`;
 }
 
-/**
- * Formats a Sumi post for syndication, ActivityPub, and Bluesky/ATProto feed posts.
- * For titled long-form articles: just the title and canonical link.
- * For untitled notes/photos/videos: plain body text, trimmed with a link back when it doesn't fit.
- */
-export function formatSyndicationText(
-  post: PostRecord,
-  canonicalUrl: string,
-  options: { maxLength?: number } = {}
-): string {
-  const maxLength = options.maxLength ?? 500;
-  const withLink = (text: string): string => {
-    const combined = `${text}\n\n${canonicalUrl}`;
-    if (syndicationTextLength(combined) <= maxLength) return combined;
-    const budget = Math.max(10, maxLength - syndicationTextLength(canonicalUrl) - 2);
-    return `${truncateSyndicationText(text, budget)}\n\n${canonicalUrl}`;
-  };
-
-  const title = post.title?.trim();
-  if (title) return withLink(title);
-
-  const body = htmlToPlainText(post.html);
-  if (!body) return "";
-  return syndicationTextLength(body) <= maxLength ? body : withLink(body);
+export function formatSyndicationText(post: PostRecord, canonicalUrl: string, options: { maxLength?: number } = {}): string {
+  return present(post, canonicalUrl, "plain", options.maxLength ?? 500).text;
 }
 
 export interface BlueskyFacet {
@@ -97,37 +54,25 @@ export interface BlueskyFacet {
 /**
  * Extracts UTF-8 byte-indexed link and hashtag facets for ATProto/Bluesky posts.
  */
-export function extractBlueskyFacets(text: string): BlueskyFacet[] {
+export function extractBlueskyFacets(text: string, links: Presentation["links"] = urlsIn(text)): BlueskyFacet[] {
   const encoder = new TextEncoder();
+  const sorted = [...links].sort((a, b) => a.start - b.start);
   const facets: BlueskyFacet[] = [];
-
-  const urlRegex = /https?:\/\/[^\s<>()]+/g;
-  let match: RegExpExecArray | null;
-  while ((match = urlRegex.exec(text)) !== null) {
-    let uri = match[0];
-    while (/[.,;:!?)]$/.test(uri)) {
-      uri = uri.slice(0, -1);
-    }
-    const byteStart = encoder.encode(text.slice(0, match.index)).byteLength;
-    const byteEnd = byteStart + encoder.encode(uri).byteLength;
-    facets.push({
-      index: { byteStart, byteEnd },
-      features: [{ $type: "app.bsky.richtext.facet#link", uri }],
+  const range = (start: number, end: number) => ({
+    byteStart: encoder.encode(text.slice(0, start)).length,
+    byteEnd: encoder.encode(text.slice(0, end)).length,
+  });
+  for (const { start, end, uri } of sorted) {
+    if (start < end && end <= text.length) facets.push({
+      index: range(start, end), features: [{ $type: "app.bsky.richtext.facet#link", uri }],
     });
   }
-
-  const tagRegex = /(^|\s)#([A-Za-z][A-Za-z0-9_-]{0,63})/g;
-  while ((match = tagRegex.exec(text)) !== null) {
-    const prefixLen = match[1]!.length;
-    const tagStart = match.index + prefixLen;
-    const fullTag = `#${match[2]!}`;
-    const byteStart = encoder.encode(text.slice(0, tagStart)).byteLength;
-    const byteEnd = byteStart + encoder.encode(fullTag).byteLength;
-    facets.push({
-      index: { byteStart, byteEnd },
-      features: [{ $type: "app.bsky.richtext.facet#tag", tag: match[2]! }],
-    });
+  for (const match of text.matchAll(/(?:^|\s)#([\p{L}\p{N}_-]{1,64})(?![\p{L}\p{N}_-])/gu)) {
+    const tag = match[1]!;
+    const end = match.index + match[0].length;
+    const start = end - tag.length - 1;
+    if (sorted.some(link => start < link.end && end > link.start)) continue;
+    facets.push({ index: range(start, end), features: [{ $type: "app.bsky.richtext.facet#tag", tag }] });
   }
-
-  return facets;
+  return facets.sort((a, b) => a.index.byteStart - b.index.byteStart);
 }

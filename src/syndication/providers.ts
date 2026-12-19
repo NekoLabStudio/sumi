@@ -1,3 +1,6 @@
+import { bufferPresentation } from "./buffer-presentation.js";
+import { isMediaPost, present } from "../syndication/presentation.js";
+import { blueskyPresentation } from "../syndication/bluesky-presentation.js";
 import type { SumiRuntime } from "../ports/index.js";
 import type { PostRecord } from "../db/posts.js";
 import type { SiteSettings } from "../db/site.js";
@@ -11,8 +14,6 @@ import {
 } from "./buffer-channels.js";
 import {
   canonicalPostUrl,
-  extractBlueskyFacets,
-  formatSyndicationText,
   htmlToPlainText,
   truncateSyndicationText,
 } from "./text.js";
@@ -181,7 +182,7 @@ async function publishMastodonLike(
   }
 
   const canonicalUrl = canonicalPostUrl(site.url, post.urlPath);
-  const statusText = formatSyndicationText(post, canonicalUrl, { maxLength: 500 });
+  const statusText = present(post, canonicalUrl, "mastodon", 500).text;
 
   const mediaIds: string[] = [];
   for (const item of mediaList) {
@@ -353,12 +354,10 @@ async function publishBluesky(
   }
 
   const canonicalUrl = canonicalPostUrl(site.url, post.urlPath);
-  const text = formatSyndicationText(post, canonicalUrl, { maxLength: 300 });
-  const facets = extractBlueskyFacets(text);
 
   let embed: Record<string, unknown> | undefined;
 
-  if (!post.title && post.videos.length > 0) {
+  if (isMediaPost(post) && post.videos.length > 0) {
     const video = post.videos[0]!;
     const asset = await loadMediaAsset(runtime, site.url, video.url);
     const blob = await uploadBlueskyVideo(runtime, session, asset);
@@ -367,7 +366,7 @@ async function publishBluesky(
       video: blob,
       ...(video.alt ? { alt: video.alt } : {}),
     };
-  } else if (!post.title && post.photos.length > 0) {
+  } else if (isMediaPost(post) && post.photos.length > 0) {
     const images: Array<{
       image: unknown;
       alt: string;
@@ -397,6 +396,7 @@ async function publishBluesky(
     embed = { $type: "app.bsky.embed.images", images };
   }
 
+  const { text, facets, attachment } = await blueskyPresentation(runtime, post, canonicalUrl, embed);
   const record: Record<string, unknown> = {
     $type: "app.bsky.feed.post",
     text,
@@ -404,7 +404,7 @@ async function publishBluesky(
     // saw the post, so an older post shared now would otherwise land out of sight
     createdAt: new Date().toISOString(),
     ...(facets.length > 0 ? { facets } : {}),
-    ...(embed ? { embed } : {}),
+    ...(attachment ? { embed: attachment } : {}),
     ...(replyRef ? { reply: replyRef } : {}),
   };
 
@@ -553,7 +553,7 @@ async function publishFlickr(
   // Flickr substitutes the filename if title is omitted, so always send explicit title="" for untitled notes.
   const title = post.title?.trim() ?? "";
   // The description is the post's own text, with no link back (as in Sumi v2)
-  const description = htmlToPlainText(post.html);
+  const description = htmlToPlainText(post.html, canonicalPostUrl(site.url, post.urlPath));
 
   const oauthParams: Record<string, string> = {
     oauth_consumer_key: consumerKey,
@@ -679,46 +679,39 @@ async function publishBuffer(
   const channel = matched[0]!;
   if (channel.isDisconnected) throw new Error("Buffer channel is disconnected.");
 
-  if (info.longForm && !post.title?.trim()) {
-    return { status: "skipped", reason: `${info.canonical} skips untitled notes.` };
-  }
-
   const canonicalUrl = canonicalPostUrl(site.url, post.urlPath);
-  const text = formatSyndicationText(post, canonicalUrl, { maxLength: info.characterLimit });
-
-  const assets: Record<string, unknown> = {};
-  if (hasVideos) {
-    assets.videos = post.videos.slice(0, 1).map((v) => ({
-      url: canonicalPostUrl(site.url, v.url),
-      ...(v.poster || post.poster
-        ? { thumbnail: canonicalPostUrl(site.url, v.poster || post.poster!) }
-        : {}),
-    }));
-  } else if (hasPhotos) {
-    const bufferImages: Array<{ url: string; metadata?: { altText: string } }> = [];
+  const { text, metadata } = bufferPresentation(post, canonicalUrl, service);
+  const assets: Record<string, unknown>[] = [];
+  const video = post.videos[0];
+  if (video) {
+    const poster = video.poster || post.poster;
+    assets.push({ video: {
+      url: canonicalPostUrl(site.url, video.url),
+      ...(poster ? { thumbnailUrl: canonicalPostUrl(site.url, poster) } : {}),
+    } });
+  } else {
     for (const p of post.photos.slice(0, 4)) {
-      let imageUrl = canonicalPostUrl(site.url, p.url);
+      let url = canonicalPostUrl(site.url, p.url);
       try {
         const loaded = await loadMediaAsset(runtime, site.url, p.url);
-        imageUrl = await resolveBufferCompatibleImageUrl(runtime, site.url, loaded);
+        url = await resolveBufferCompatibleImageUrl(runtime, site.url, loaded);
       } catch {
-        // Fall back to canonical URL if local load is unavailable
+        // A public original is still useful when the local derivative is unavailable.
       }
-      bufferImages.push({
-        url: imageUrl,
-        ...(p.alt ? { metadata: { altText: p.alt } } : {}),
-      });
+      assets.push({ image: { url, ...(p.alt ? { metadata: { altText: p.alt } } : {}) } });
     }
-    assets.images = bufferImages;
   }
-
-  const metadata: Record<string, unknown> = {};
-  if (info.canonical === "youtube" && hasVideos) {
-    metadata.youtube = { type: "short" };
-  } else if (info.canonical === "tiktok" && hasVideos) {
-    metadata.tiktok = { type: "post" };
-  } else if (info.canonical === "instagram" && hasVideos) {
-    metadata.instagram = { type: "reel", shouldShareToFeed: true };
+  if (info.canonical === "pinterest") {
+    const data = await graphql(
+      "query PinBoards($input: ChannelInput!) { channel(input: $input) { metadata { ... on PinterestMetadata { boards { serviceId } } } } }",
+      { input: { id: channel.id } }
+    );
+    const boards = (data.channel as { metadata?: { boards?: { serviceId: string }[] } })?.metadata?.boards ?? [];
+    const board = site.syndicationConfig.settings?.["pinterest_board_" + channel.id] ?? (boards.length === 1 ? boards[0]?.serviceId : undefined);
+    if (!board || !boards.some(b => b.serviceId === board)) {
+      return { status: "skipped", reason: "Choose a Pinterest board before sharing." };
+    }
+    metadata.pinterest = { boardServiceId: board, url: canonicalUrl, ...(post.title ? { title: post.title } : {}) };
   }
 
   const createData = await graphql(
@@ -732,9 +725,10 @@ async function publishBuffer(
       input: {
         channelId: channel.id,
         text,
-        schedulingType: "automaticPublishing",
+        schedulingType: "automatic",
+        needsApproval: false,
         mode: "shareNow",
-        ...(Object.keys(assets).length > 0 ? { assets } : {}),
+        assets,
         ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
       },
     }
@@ -746,9 +740,10 @@ async function publishBuffer(
   if (outcome?.message) {
     throw new Error(`Buffer rejected post: ${outcome.message}`);
   }
+  if (!outcome?.post?.id) throw new Error("Buffer did not confirm the post.");
   return {
     status: "published",
-    id: outcome?.post?.id,
+    id: outcome.post.id,
     url: safeHttpUrl(outcome?.post?.externalLink) ?? undefined,
   };
 }

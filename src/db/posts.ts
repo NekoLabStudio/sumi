@@ -34,6 +34,7 @@ export interface PostVideo {
 }
 
 export interface SyndicationEntry {
+  awaitingDelivery?: boolean;
   status: string;
   id?: string;
   uri?: string;

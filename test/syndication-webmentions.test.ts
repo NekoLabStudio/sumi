@@ -20,6 +20,37 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
     await h.cleanup();
   });
 
+  it("previews without publishing and retries just one recorded failure once", async () => {
+    const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
+    const preview = "/api/v1/syndication/preview";
+    const body = JSON.stringify({ markdown: "See [this](/here/)", targets: ["bluesky", "buffer:instagram"] });
+    expect((await h.request(preview, { method: "POST", body })).ok).toBe(false);
+    const before = await h.queryDb("SELECT id FROM posts");
+    const res = await h.request(preview, { method: "POST", headers, body });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ previews: [
+      { target: "bluesky", text: "See this", links: [{ start: 4, end: 8 }] },
+      { target: "buffer:instagram", requires: "media" },
+    ] });
+    expect(await h.queryDb("SELECT id FROM posts")).toEqual(before);
+    const created = await h.request("/api/v1/posts", { method: "POST", headers, body: JSON.stringify({ markdown: "A note" }) });
+    const { id } = await created.json() as { id: string };
+    const url = "/api/v1/posts/" + id + "/delivery";
+    await h.executeDb("UPDATE posts SET syndication_json = ? WHERE id = ?", [
+      JSON.stringify({ "buffer:x@sample": { status: "failed" }, mastodon: { status: "published" } }), id,
+    ]);
+    const retry = (target: string) => h.request(url + "/retry", { method: "POST", headers, body: JSON.stringify({ target }) });
+    expect((await h.request(url)).ok).toBe(false);
+    expect((await retry("mastodon")).status).toBe(409);
+    expect((await retry("unknown")).status).toBe(409);
+    const attempts = await Promise.all([retry("buffer:x@sample"), retry("buffer:x@sample")]);
+    expect(attempts.map(r => r.status).sort()).toEqual([202, 409]);
+    const status = await h.request(url, { headers });
+    expect(await status.json()).toMatchObject({ deliveries: expect.arrayContaining([
+      { target: "buffer:x@sample", status: "pending" }, { target: "mastodon", status: "published" },
+    ]) });
+  });
+
   it("shares article links and multiline notes on Mastodon, Bluesky and Buffer", async () => {
     await h.setSecret("MASTODON_ACCESS_TOKEN", "masto-token");
     await h.setSecret("BLUESKY_APP_PASSWORD", "bsky-pass");
@@ -111,7 +142,7 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
     const bufferVars = JSON.parse(bufferCreate.body!).variables.input;
     expect(bufferVars.channelId).toBe("ch_x_1");
     expect(bufferVars.text).toBe(expectedText);
-    expect(bufferVars.schedulingType).toBe("automaticPublishing");
+    expect(bufferVars.schedulingType).toBe("automatic");
 
     calls.length = 0;
     const caption = "📍 Port, Coast\n📷 Film camera\n🔭 Prime 35mm f/2\n🎞️ Colour film 200";
@@ -280,7 +311,10 @@ describe("Outbound syndication and bidirectional Webmentions", () => {
     expect(igInput.metadata?.instagram).toEqual({ type: "reel", shouldShareToFeed: true });
 
     const ytInput = bufferInputs.find((i) => i.channelId === "ch_yt") as { metadata?: { youtube?: unknown } };
-    expect(ytInput.metadata?.youtube).toEqual({ type: "short" });
+    expect(ytInput.metadata?.youtube).toEqual({ type: "short", title: "Quick clip and frame.", categoryId: "22" });
+    expect(ytInput).toMatchObject({ assets: [
+      { video: { url: "https://cdn.example.test/clip.mp4", thumbnailUrl: "https://cdn.example.test/frame.jpg" } }
+    ] });
 
     // Flickr explicitly received title="" for an untitled post
     expect(flickrTitle).toBe("");
